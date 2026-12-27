@@ -1,0 +1,17 @@
+# Stands in for rfd 0.18.0 on Android (`[patch.crates-io]`, port/scripts/prepare.sh):
+# the part of its API BAE uses, over BaeActivity's dialogs.
+[package]
+name = "rfd"
+version = "0.18.0"
+edition = "2021"
+license = "Apache-2.0"
+publish = false
+
+# The names BAE's manifests ask for.
+[features]
+default = []
+xdg-portal = []
+wayland = []
+
+[target.'cfg(target_os = "android")'.dependencies]
+bae-android-host = { path = "../android-host" }

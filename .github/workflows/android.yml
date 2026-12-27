@@ -1,0 +1,84 @@
+name: Android
+on:
+  push:
+    branches: [port]
+    paths-ignore: ['**.md', '.github/workflows/linux.yml', 'port/scripts/package-linux.sh', 'port/scripts/test-linux.sh']
+  workflow_dispatch:
+
+concurrency:
+  group: android-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: write # publish-log.sh
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    defaults:
+      run:
+        shell: bash
+    env:
+      ARCH: aarch64
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Packages
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q nasm ninja-build meson
+          echo "NDK: $ANDROID_NDK_HOME"
+
+      - name: Upstream source with the port
+        run: bash port/scripts/prepare.sh android
+
+      - name: Rust
+        working-directory: upstream
+        run: rustup toolchain install && rustup target add "$ARCH-linux-android"
+
+      - uses: Swatinem/rust-cache@v2.9.3
+        with:
+          workspaces: upstream
+          shared-key: android
+          cache-on-failure: true
+
+      - uses: actions/cache@v4
+        id: ffmpeg
+        with:
+          path: build/ffmpeg/android-${{ env.ARCH }}
+          key: ffmpeg-android-${{ env.ARCH }}-${{ hashFiles('port/scripts/build-ffmpeg.sh') }}
+
+      - name: FFmpeg
+        if: steps.ffmpeg.outputs.cache-hit != 'true'
+        run: bash port/scripts/build-ffmpeg.sh android "$ARCH" 2>&1 | tee ffmpeg.log | tail -60
+
+      - name: Build
+        run: |
+          source port/scripts/env.sh
+          android_env "$ARCH"
+          set -o pipefail
+          cd upstream
+          cargo build --release -p bae --lib --target "$RUST_TARGET" --keep-going 2>&1 | tee ../build.log
+
+      - uses: actions/cache@v4
+        with:
+          path: build/keystore
+          key: debug-keystore-v1
+
+      - name: Package
+        run: |
+          export VERSION_CODE="$GITHUB_RUN_NUMBER"
+          bash port/scripts/package-android.sh "$ARCH" 2>&1 | tee package.log
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: BAE-android-arm64
+          path: build/dist/*.apk
+          if-no-files-found: error
+
+      - name: Publish the log
+        if: always()
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: bash port/scripts/publish-log.sh log/android ffmpeg.log build.log package.log upstream/Cargo.lock

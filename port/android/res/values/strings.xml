@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="files_title">Access to files</string>
+    <string name="files_message">Projects refer to footage by its path. BAE needs access to all files to open and save them.</string>
+    <string name="files_allow">Allow</string>
+    <string name="new_folder">New folder</string>
+</resources>

@@ -1,0 +1,388 @@
+diff --git a/apps/bae/Cargo.toml b/apps/bae/Cargo.toml
+index d8513f8..3bfae49 100644
+--- a/apps/bae/Cargo.toml
++++ b/apps/bae/Cargo.toml
+@@ -68,6 +68,20 @@ rfd.workspace = true
+ # CEP panels (`shell::cep_views`): the system WebView, no bundled browser.
+ wry.workspace = true
+ 
++# Port: file dialogs through the XDG desktop portal, Vulkan, X11 and Wayland windows.
++[target.'cfg(target_os = "linux")'.dependencies]
++rfd = { workspace = true, features = ["xdg-portal", "wayland"] }
++bae-gpu = { workspace = true, features = ["vulkan"] }
++winit = { workspace = true, features = ["x11", "wayland", "wayland-dlopen", "wayland-csd-adwaita"] }
++egui-winit = { workspace = true, features = ["accesskit", "x11", "wayland"] }
++
++# Port: `rfd` is replaced by a shim over the activity's own dialogs (port/crates/rfd).
++[target.'cfg(target_os = "android")'.dependencies]
++rfd.workspace = true
++bae-android-host = { path = "../../../port/crates/android-host" }
++bae-gpu = { workspace = true, features = ["vulkan"] }
++winit = { workspace = true, features = ["android-native-activity"] }
++
+ # Save As on Windows drives IFileSaveDialog itself (`shell::win_save`, issue #126).
+ # Same 0.62 line wgpu-hal already links; only the shell dialog bindings are added.
+ [target.'cfg(windows)'.dependencies]
+diff --git a/apps/bae/src/main.rs b/apps/bae/src/main.rs
+index e4c5668..eaedb08 100644
+--- a/apps/bae/src/main.rs
++++ b/apps/bae/src/main.rs
+@@ -18,6 +18,8 @@ mod ae_prefs;
+ mod agent_feed;
+ mod agent_host;
+ mod agent_render;
++#[cfg(target_os = "android")]
++mod android;
+ mod autosave;
+ mod cep;
+ mod collab;
+diff --git a/apps/bae/src/shell/dialogs.rs b/apps/bae/src/shell/dialogs.rs
+index 055bc4e..737718a 100644
+--- a/apps/bae/src/shell/dialogs.rs
++++ b/apps/bae/src/shell/dialogs.rs
+@@ -138,11 +138,11 @@ pub(super) fn hwnd(window: &Window) -> Option<windows::Win32::Foundation::HWND>
+ #[cfg(not(any(target_os = "macos", windows)))]
+ impl FileDialogs for Native {
+     fn pick_project(&mut self) -> Option<PathBuf> {
+-        NoDialogs.pick_project()
++        super::port_dialogs::pick_project()
+     }
+ 
+     fn pick_save_path(&mut self, name: &str, dir: Option<&Path>) -> Option<PathBuf> {
+-        NoDialogs.pick_save_path(name, dir)
++        super::port_dialogs::pick_save_path(name, dir)
+     }
+ 
+     fn ask_unsaved(&mut self, name: &str) -> UnsavedChoice {
+@@ -213,8 +213,18 @@ impl bae_ui::files::FilePicker for NativePicker {
+     }
+ 
+     #[cfg(not(any(target_os = "macos", windows)))]
+-    fn open(&self, _request: &bae_ui::files::OpenRequest) -> Vec<PathBuf> {
+-        Vec::new()
++    fn open(&self, request: &bae_ui::files::OpenRequest) -> Vec<PathBuf> {
++        super::port_dialogs::open(request)
++    }
++
++    #[cfg(not(any(target_os = "macos", windows)))]
++    fn pick_folder(&self, title: &str) -> Option<PathBuf> {
++        super::port_dialogs::pick_folder(title)
++    }
++
++    #[cfg(not(any(target_os = "macos", windows)))]
++    fn save(&self, request: &bae_ui::files::SaveRequest) -> Option<PathBuf> {
++        super::port_dialogs::save(request)
+     }
+ 
+     #[cfg(any(target_os = "macos", windows))]
+diff --git a/apps/bae/src/shell/menu.rs b/apps/bae/src/shell/menu.rs
+index 23a7f98..2f4e490 100644
+--- a/apps/bae/src/shell/menu.rs
++++ b/apps/bae/src/shell/menu.rs
+@@ -422,6 +422,12 @@ pub struct AppMenu {
+ }
+ 
+ impl AppMenu {
++    /// The menus themselves, for the bar drawn in the window ([`super::menu_bar`]).
++    #[cfg(not(any(target_os = "macos", windows)))]
++    pub(super) fn native(&self) -> &Menu {
++        &self.menu
++    }
++
+     /// Builds the menu bar from the registered menus (`contributed`, AE order);
+     /// `actions` are the action ids modules handle.
+     pub fn new(contributed: MenuTree, actions: HashSet<String>) -> muda::Result<Self> {
+diff --git a/apps/bae/src/shell/mod.rs b/apps/bae/src/shell/mod.rs
+index fb34fb3..7b6297d 100644
+--- a/apps/bae/src/shell/mod.rs
++++ b/apps/bae/src/shell/mod.rs
+@@ -30,11 +30,15 @@ mod import_options;
+ #[cfg(target_os = "macos")]
+ mod mac_panels;
+ pub(crate) mod menu;
++#[cfg(not(any(target_os = "macos", windows)))]
++mod menu_bar;
+ mod native_menus;
+ mod numpad;
+ #[cfg(target_os = "macos")]
+ mod open_documents;
+ mod play_report;
++#[cfg(not(any(target_os = "macos", windows)))]
++mod port_dialogs;
+ mod project_read;
+ #[cfg(any(windows, test))]
+ mod save_guard;
+@@ -391,6 +395,11 @@ pub fn run(mut app: App, global: &GlobalOptions, prefs: Arc<bae_prefs::PrefsStor
+         use winit::platform::windows::EventLoopBuilderExtWindows as _;
+         builder.with_msg_hook(win_keys::hook());
+     }
++    #[cfg(target_os = "android")]
++    {
++        use winit::platform::android::EventLoopBuilderExtAndroid as _;
++        builder.with_android_app(crate::android::app());
++    }
+     let event_loop = match builder.build() {
+         Ok(event_loop) => event_loop,
+         Err(error) => {
+@@ -403,6 +412,15 @@ pub fn run(mut app: App, global: &GlobalOptions, prefs: Arc<bae_prefs::PrefsStor
+         }
+     };
+     let proxy = event_loop.create_proxy();
++    #[cfg(target_os = "android")]
++    {
++        let proxy = std::sync::Mutex::new(proxy.clone());
++        crate::android::set_waker(move || {
++            let _ = proxy.lock().unwrap().send_event(UserEvent::Repaint {
++                delay: Duration::ZERO,
++            });
++        });
++    }
+     {
+         let proxy = proxy.clone();
+         muda::MenuEvent::set_event_handler(Some(move |event| {
+@@ -1084,6 +1102,8 @@ impl Shell {
+ 
+         let egui_ctx = egui::Context::default();
+         bae_ui::theme::apply(&egui_ctx);
++        #[cfg(target_os = "android")]
++        egui_ctx.set_zoom_factor(crate::android::zoom(&window));
+         // Double-clicks follow the system setting, as in AE (egui's 0.3 s,
+         // measured between frames, missed ordinary double-clicks, #735).
+         egui_ctx.options_mut(|o| o.input_options.max_double_click_delay = double_click_time());
+@@ -3668,6 +3688,8 @@ impl Shell {
+             view.egui_ctx.request_repaint();
+         }
+         let mut input = view.egui_state.take_egui_input(&view.window);
++        #[cfg(target_os = "android")]
++        crate::android::take_input(&mut input.events);
+         input
+             .viewports
+             .insert(egui::ViewportId::ROOT, view.viewport_info.clone());
+@@ -3721,7 +3743,15 @@ impl Shell {
+         let resources = self.app.resources();
+         let mut invocations = Vec::new();
+         let opening = self.reading.as_ref().map(|job| job.path.as_path());
++        #[cfg(not(any(target_os = "macos", windows)))]
++        let (menu_bar, mut menu_chosen) = (self.menu.as_ref(), None);
+         let output = view.egui_ctx.run_ui(input, |ui| {
++            #[cfg(not(any(target_os = "macos", windows)))]
++            if let Some(id) = menu_bar.and_then(|menu| menu_bar::show(ui, menu, resources)) {
++                menu_chosen = Some(id);
++            }
++            #[cfg(not(any(target_os = "macos", windows)))]
++            let ui = &mut menu_bar::below(ui);
+             invocations = workspace.ui(ui, status, document, resources);
+             // A project dropped where no panel took it opens (#866).
+             if let Some(path) = bae_ui_motion::import::untaken_project_drop(ui.ctx()) {
+@@ -3732,6 +3762,14 @@ impl Shell {
+             }
+         });
+         self.ui_passes += 1;
++        #[cfg(not(any(target_os = "macos", windows)))]
++        if let Some(id) = menu_chosen {
++            let _ = self
++                .proxy
++                .send_event(UserEvent::Menu(muda::MenuEvent { id }, None));
++        }
++        #[cfg(target_os = "android")]
++        crate::android::set_ime(output.platform_output.ime.is_some());
+         // The floating windows' passes (run inside the main one).
+         let (float_passes, float_textures) = {
+             let mut floats = self.floats.borrow_mut();
+@@ -4606,7 +4644,29 @@ fn with_exe_icon(attributes: winit::window::WindowAttributes) -> winit::window::
+ }
+ 
+ impl ApplicationHandler<UserEvent> for Shell {
++    /// Android takes the window's surface away while BAE is in the background: nothing is
++    /// drawn until `resumed` has the next one.
++    #[cfg(target_os = "android")]
++    fn suspended(&mut self, _event_loop: &ActiveEventLoop) {
++        if let Some(view) = self.view.as_mut() {
++            view.surface.resize(0, 0);
++        }
++    }
++
+     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
++        // Android made a new surface for the window: draw on it from now on.
++        #[cfg(target_os = "android")]
++        if let Some(view) = self.view.as_mut() {
++            match view.gpu.create_surface(view.window.clone()) {
++                Ok(surface) => {
++                    view.surface.replace_surface(surface);
++                    let size = view.window.inner_size();
++                    view.surface.resize(size.width, size.height);
++                    view.window.request_redraw();
++                }
++                Err(error) => tracing::error!("cannot recreate the surface: {error}"),
++            }
++        }
+         if self.view.is_some() {
+             return;
+         }
+diff --git a/apps/bae/src/ui/workspace.rs b/apps/bae/src/ui/workspace.rs
+index 98d8480..9c1b609 100644
+--- a/apps/bae/src/ui/workspace.rs
++++ b/apps/bae/src/ui/workspace.rs
+@@ -966,7 +966,11 @@ impl Workspace {
+             });
+             let screen = ui.ctx().content_rect();
+             let area = egui::Rect::from_min_max(
+-                egui::pos2(screen.left(), screen.top() + bae_ui::titlebar::height()),
++                // (Port: below the menu bar drawn in the window.)
++                egui::pos2(
++                    screen.left(),
++                    ui.max_rect().top() + bae_ui::titlebar::height(),
++                ),
+                 screen.max,
+             );
+             let now = std::time::SystemTime::now()
+diff --git a/crates/bae-ipc/Cargo.toml b/crates/bae-ipc/Cargo.toml
+index ca62287..1e63346 100644
+--- a/crates/bae-ipc/Cargo.toml
++++ b/crates/bae-ipc/Cargo.toml
+@@ -17,6 +17,10 @@ serde_json.workspace = true
+ memmap2.workspace = true
+ rustix.workspace = true
+ 
++# Port: Android has no `shm_open`; frames are shared through a memfd.
++[target.'cfg(target_os = "android")'.dependencies]
++rustix = { workspace = true, features = ["fs"] }
++
+ [target.'cfg(windows)'.dependencies]
+ uuid.workspace = true
+ windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_Security", "Win32_System_Console", "Win32_System_Memory"] }
+diff --git a/crates/bae-ipc/src/shm.rs b/crates/bae-ipc/src/shm.rs
+index 1f467c1..74d4071 100644
+--- a/crates/bae-ipc/src/shm.rs
++++ b/crates/bae-ipc/src/shm.rs
+@@ -27,6 +27,7 @@ mod platform {
+         RecvAncillaryBuffer, RecvAncillaryMessage, RecvFlags, SendAncillaryBuffer,
+         SendAncillaryMessage, SendFlags, recvmsg, sendmsg,
+     };
++    #[cfg(not(target_os = "android"))]
+     use rustix::shm::{self, Mode, OFlags};
+ 
+     use super::ShmSpec;
+@@ -49,11 +50,16 @@ mod platform {
+                 std::process::id(),
+                 NEXT.fetch_add(1, Ordering::Relaxed)
+             );
++            #[cfg(target_os = "android")]
++            let fd =
++                rustix::fs::memfd_create(&name[1..], rustix::fs::MemfdFlags::CLOEXEC)?;
++            #[cfg(not(target_os = "android"))]
+             let fd = shm::open(
+                 &*name,
+                 OFlags::CREATE | OFlags::EXCL | OFlags::RDWR,
+                 Mode::RUSR | Mode::WUSR,
+             )?;
++            #[cfg(not(target_os = "android"))]
+             shm::unlink(&*name)?;
+             let file = File::from(fd);
+             file.set_len(len as u64)?;
+diff --git a/crates/bae-media/src/component.rs b/crates/bae-media/src/component.rs
+index 4f58dd4..a240584 100644
+--- a/crates/bae-media/src/component.rs
++++ b/crates/bae-media/src/component.rs
+@@ -27,6 +27,10 @@ use reader::Reader;
+ pub(crate) use sound::Sound;
+ /// Directory for the separately installed shared libraries.
+ pub fn directory() -> Option<PathBuf> {
++    // Port: the Linux and Android packages bring the libraries with them.
++    if let Some(dir) = std::env::var_os("BAE_FFMPEG_DIR").filter(|v| !v.is_empty()) {
++        return Some(dir.into());
++    }
+     bae_platform::dirs::AppDirs::resolve()
+         .ok()
+         .map(|d| d.data.join("Decoders").join("ffmpeg"))
+diff --git a/crates/bae-media/src/component/ffi.rs b/crates/bae-media/src/component/ffi.rs
+index d980109..c287c20 100644
+--- a/crates/bae-media/src/component/ffi.rs
++++ b/crates/bae-media/src/component/ffi.rs
+@@ -211,9 +211,23 @@ unsafe fn library(dir: &Path, name: &str, major: u32) -> Option<Library> {
+             .ok()
+             .map(Into::into)
+     }
+-    #[cfg(not(windows))]
++    #[cfg(target_vendor = "apple")]
+     // SAFETY: the trusted component uses an absolute path and loader-relative install names.
+     unsafe { Library::new(dir.join("lib").join(format!("lib{name}.{major}.dylib"))) }.ok()
++    #[cfg(not(any(windows, target_vendor = "apple")))]
++    {
++        // An APK holds only files named `lib*.so`, all in one folder.
++        let path = if cfg!(target_os = "android") {
++            dir.join(format!("lib{name}.so"))
++        } else {
++            dir.join("lib").join(format!("lib{name}.so.{major}"))
++        };
++        // SAFETY: the trusted component uses an absolute path; its libraries find each other
++        // through `$ORIGIN` (Linux) or the app's own library folder (Android).
++        unsafe { Library::new(path) }
++            .map_err(|error| tracing::warn!("FFmpeg not loaded: {error}"))
++            .ok()
++    }
+ }
+ 
+ macro_rules! api {
+diff --git a/crates/bae-ui/src/theme.rs b/crates/bae-ui/src/theme.rs
+index 6725fcc..e070ff6 100644
+--- a/crates/bae-ui/src/theme.rs
++++ b/crates/bae-ui/src/theme.rs
+@@ -685,11 +685,36 @@ fn find_system_ui_fonts_uncached() -> Vec<SystemFont> {
+     let ui = ui
+         .first()
+         .copied()
+-        .or_else(|| named(&mut collection, &["SF Pro", "Helvetica Neue", "Segoe UI"]));
++        .or_else(|| {
++            named(
++                &mut collection,
++                &[
++                    "SF Pro",
++                    "Helvetica Neue",
++                    "Segoe UI",
++                    "Roboto",
++                    "Noto Sans",
++                    "Ubuntu",
++                    "Cantarell",
++                    "DejaVu Sans",
++                    "Liberation Sans",
++                ],
++            )
++        });
+     let cjk = cjk.first().copied().or_else(|| {
+         named(
+             &mut collection,
+-            &["PingFang SC", "Microsoft YaHei UI", "Microsoft YaHei"],
++            &[
++                "PingFang SC",
++                "Microsoft YaHei UI",
++                "Microsoft YaHei",
++                "Noto Sans CJK SC",
++                "Noto Sans SC",
++                "Source Han Sans SC",
++                "WenQuanYi Micro Hei",
++                "WenQuanYi Zen Hei",
++                "Droid Sans Fallback",
++            ],
+         )
+     });
+     let ja_locale = Language::parse("ja").ok();
+@@ -724,7 +749,17 @@ fn find_system_ui_fonts_uncached() -> Vec<SystemFont> {
+         .find(|id| Some(*id) != cjk && Some(*id) != japanese)
+         .or_else(|| named(&mut collection, &["Apple SD Gothic Neo", "Malgun Gothic"]))
+         .filter(|id| Some(*id) != cjk && Some(*id) != japanese);
+-    let symbols = named(&mut collection, &["Apple Symbols", "Segoe UI Symbol"]);
++    let symbols = named(
++        &mut collection,
++        &[
++            "Apple Symbols",
++            "Segoe UI Symbol",
++            "Noto Sans Symbols2",
++            "Noto Sans Symbols 2",
++            "Noto Sans Symbols",
++            "DejaVu Sans",
++        ],
++    );
+ 
+     let mut out = Vec::new();
+     for (name, id) in [

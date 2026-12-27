@@ -1,0 +1,12 @@
+[package]
+name = "bae-android-host"
+description = "What the Rust side asks of BaeActivity (port/android/java): dialogs, clipboard, keyboard"
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+publish = false
+
+[target.'cfg(target_os = "android")'.dependencies]
+# The versions already in BAE's Cargo.lock.
+jni = "0.21.1"
+ndk-context = "0.1.1"

@@ -211,9 +211,26 @@ unsafe fn library(dir: &Path, name: &str, major: u32) -> Option<Library> {
             .ok()
             .map(Into::into)
     }
-    #[cfg(not(windows))]
-    // SAFETY: the trusted component uses an absolute path and loader-relative install names.
-    unsafe { Library::new(dir.join("lib").join(format!("lib{name}.{major}.dylib"))) }.ok()
+    #[cfg(target_vendor = "apple")]
+    {
+        // SAFETY: the trusted component uses an absolute path and loader-relative install names.
+        unsafe { Library::new(dir.join("lib").join(format!("lib{name}.{major}.dylib"))) }.ok()
+    }
+    #[cfg(target_os = "android")]
+    {
+        // An APK holds only files named `lib*.so`, all in one folder.
+        let path = dir.join(format!("lib{name}.so"));
+        // SAFETY: the trusted component uses an absolute path; its libraries find each other
+        // through the app's native library directory.
+        unsafe { Library::new(path) }
+            .map_err(|error| tracing::warn!("FFmpeg not loaded: {error}"))
+            .ok()
+    }
+    #[cfg(not(any(windows, target_vendor = "apple", target_os = "android")))]
+    {
+        // SAFETY: the trusted component uses an absolute path and loader-relative install names.
+        unsafe { Library::new(dir.join("lib").join(format!("lib{name}.{major}.dylib"))) }.ok()
+    }
 }
 
 macro_rules! api {

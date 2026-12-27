@@ -237,6 +237,7 @@ Windows 上如果出现“Windows 已保护你的电脑”，点“更多信息�
 - `wiggle()` 和 `random()` 晃动的幅度、快慢和 AE 一样，但同一帧的具体数值不同。
 - 浮动面板在 Windows 上还画在主窗口里，独立窗口目前只有 Mac 版。
 - 还没有 Intel Mac 和 Linux 的安装包。
+- Android（arm64）可以从源码构建（见[编译和运行](docs/BUILDING.md)），还没有安装包；目前没有 CEP 面板，也不能把画面复制成图片。
 
 ## 遇到问题
 

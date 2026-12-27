@@ -1,6 +1,6 @@
 # 应用外壳（apps/bae）
 
-本文说明桌面应用 `bae` 的启动流程、模块注册、窗口与事件循环、GPU 共享和视口纹理。负责工作流：01 `core/foundation`。
+本文说明桌面应用 `bae`（以及 Android 入口）的启动流程、模块注册、窗口与事件循环、GPU 共享和视口纹理。负责工作流：01 `core/foundation`。
 
 ## 1. 组成
 
@@ -9,7 +9,9 @@
 | `crates/bae-app` | `AppBuilder`、`AppModule`、资源类型表（`Resources`）、运行时注册表（`Registry<T>`）。不依赖界面、GPU 和平台，任何 crate 都可以实现 `AppModule`。 |
 | `crates/bae-platform` | 目录、日志、崩溃报告与紧急保存、单实例、设置文件、命令行（子命令注册表）。`PlatformModule` 注册保留子命令的占位。 |
 | `crates/bae-gpu` | 全进程唯一的 `GpuContext`、窗口表面、能力报告、计时、回读/上传、原生句柄、`ViewportTextureRegistry`。`GpuModule` 注册 `bae gpu-info`。 |
-| `apps/bae/src/main.rs` | **只做组装**：按顺序 `add_module(...)`，然后交给 `startup::run`。 |
+| `apps/bae/src/lib.rs` | **只做组装**：按顺序 `add_module(...)`，然后交给 `startup::run`；桌面和 Android 共用。 |
+| `apps/bae/src/main.rs` | 桌面入口：调用 `bae::run()`。 |
+| `apps/bae-android/` + `apps/bae/android/` | Android 入口：cdylib（`android_main`、JNI 输入）、Activity / 文件浏览器、清单和资源。 |
 | `apps/bae/src/startup.rs` | 解析命令行 → 目录 → 日志 → 崩溃钩子 → 分派到界面 / 无界面 / 子命令。 |
 | `apps/bae/src/shell/` | winit 窗口、事件循环、原生菜单（muda）、窗口位置记忆、设备丢失恢复、`--smoke-test`。 |
 | `apps/bae/src/ui/` | egui-wgpu 渲染器（与渲染共用设备）、视口纹理桥接、占位工作区（egui_dock）和状态栏。 |
@@ -25,7 +27,7 @@ pub trait AppModule: Send + Sync + 'static {
 }
 ```
 
-- 每个功能 crate 提供一个模块，在 `build` 里注册命令、面板、工作区、导入器、导出器、效果、CLI 子命令等。`apps/bae/src/main.rs` 只多加一行 `add_module`。依赖关系由模块自己 `app.add_module(Dep)` 声明，重复添加是空操作。
+- 每个功能 crate 提供一个模块，在 `build` 里注册命令、面板、工作区、导入器、导出器、效果、CLI 子命令等。`apps/bae/src/lib.rs` 只多加一行 `add_module`。依赖关系由模块自己 `app.add_module(Dep)` 声明，重复添加是空操作。
 - 注册表是 `Registry<T>`（`T` 可以是 `dyn Trait`）：读取无锁（`arc-swap` 快照），写入可以在**启动后任何时候**进行，也可以按 `Owner` 整体撤销。`App::unregister_owner(&Owner::plugin(id))` 一次清掉某个插件在所有注册表里的条目——19 号插件宿主在运行时加载 / 卸载第三方插件就走这条路。
 - 命名：内部的是**应用模块**（`AppModule`，`Owner::Module`），面向用户的是**插件**（`bae-plugin`，`Owner::Plugin`）。代码里不要混用。
 - 具体的条目类型由拥有它的工作流定义：命令（02 `bae-model`）、面板与工作区（11 `bae-ui`）、效果（04/07）、导入导出器（08/15/16）。外壳只提供机制。
@@ -66,6 +68,7 @@ bae render | mcp …          其他工作流实现
 - 窗口位置、大小、最大化、全屏保存在 `<state>/window.json`（版本化设置文件），只有仍在某个显示器上的位置才会恢复；`--smoke-test` 不写入。
 - 单实例：界面模式在 `<state>/bae-gui.lock` 上加锁，第二个实例提示后退出（以后改为把参数转给已运行的实例）。`--smoke-test` 和 `--headless` 不加锁。
 - 原生菜单栏：muda。菜单项 id 就是命令 id（`file.open_project`、`app.quit` …）。"文件"菜单的项和各模块的菜单一样注册在 `Registry<MenuItemSpec>`（`shell::menu::file_items`），菜单上显示当前键位表绑定的快捷键；编辑菜单不设置原生快捷键，避免在 macOS 上抢走 egui 的 Cmd+Z / Cmd+C，快捷键由 11 的快捷键系统处理。
+- Android 没有系统菜单栏：`shell::menu_bar` 用 egui 画同一套 muda 项（标题、勾选、禁用），点击按菜单 id 走 `UserEvent::Menu`；快捷键仍由 11 的快捷键系统处理。
 - egui 的根视口命令（自绘标题栏的拖动、最小化、最大化、关闭）通过 `egui_winit::process_viewport_commands` 执行；`ViewportCommand::Close` 会关闭应用（除非同一帧有 `CancelClose`）。
 - 额外视口（浮动面板）：暂时 `ctx.set_embed_viewports(true)`，egui 把它们画成主窗口内的浮动窗。原生多窗口（每个视口一个 winit 窗口 + 一个 surface，共用同一设备）是后续工作。
 

@@ -114,40 +114,59 @@ pub(crate) const COPY_FRAME: &str = "motion.viewer.copy_frame_to_clipboard";
 /// Put a read-back frame (premultiplied RGBA8) on the system clipboard as an
 /// image, on a thread of its own: the clipboard encodes it (PNG/TIFF).
 fn clipboard_image(image: bae_gpu::transfer::ImageData, actions: Option<bae_ui::Actions>) {
-    let failed = move |error: &dyn std::fmt::Display| {
-        let error = error.to_string();
-        why::tell(actions.as_ref(), COPY_FRAME, why::NOT_ON_CLIPBOARD, &error);
-    };
-    let not_started = failed.clone();
-    let (width, height) = (image.width as usize, image.height as usize);
-    let mut pixels = Vec::with_capacity(width * height * 4);
-    for y in 0..image.height {
-        for px in image.row(y)[..width * 4].as_chunks::<4>().0 {
-            let a = u32::from(px[3]);
-            let straight = |c: u8| {
-                (u32::from(c) * 255 + a / 2)
-                    .checked_div(a)
-                    .unwrap_or(0)
-                    .min(255) as u8
-            };
-            pixels.extend_from_slice(&[straight(px[0]), straight(px[1]), straight(px[2]), px[3]]);
-        }
+    #[cfg(target_os = "android")]
+    {
+        let _ = image;
+        why::tell(
+            actions.as_ref(),
+            COPY_FRAME,
+            why::NOT_ON_CLIPBOARD,
+            "copying images to the clipboard is not available on Android",
+        );
+        return;
     }
-    let copied = std::thread::Builder::new()
-        .name("bae-copy-frame".into())
-        .spawn(move || {
-            let image = arboard::ImageData {
-                width,
-                height,
-                bytes: pixels.into(),
-            };
-            let _alone = bae_platform::clipboard::alone();
-            if let Err(e) = arboard::Clipboard::new().and_then(|mut c| c.set_image(image)) {
-                failed(&e);
+    #[cfg(not(target_os = "android"))]
+    {
+        let failed = move |error: &dyn std::fmt::Display| {
+            let error = error.to_string();
+            why::tell(actions.as_ref(), COPY_FRAME, why::NOT_ON_CLIPBOARD, &error);
+        };
+        let not_started = failed.clone();
+        let (width, height) = (image.width as usize, image.height as usize);
+        let mut pixels = Vec::with_capacity(width * height * 4);
+        for y in 0..image.height {
+            for px in image.row(y)[..width * 4].as_chunks::<4>().0 {
+                let a = u32::from(px[3]);
+                let straight = |c: u8| {
+                    (u32::from(c) * 255 + a / 2)
+                        .checked_div(a)
+                        .unwrap_or(0)
+                        .min(255) as u8
+                };
+                pixels.extend_from_slice(&[
+                    straight(px[0]),
+                    straight(px[1]),
+                    straight(px[2]),
+                    px[3],
+                ]);
             }
-        });
-    if let Err(e) = copied {
-        not_started(&e);
+        }
+        let copied = std::thread::Builder::new()
+            .name("bae-copy-frame".into())
+            .spawn(move || {
+                let image = arboard::ImageData {
+                    width,
+                    height,
+                    bytes: pixels.into(),
+                };
+                let _alone = bae_platform::clipboard::alone();
+                if let Err(e) = arboard::Clipboard::new().and_then(|mut c| c.set_image(image)) {
+                    failed(&e);
+                }
+            });
+        if let Err(e) = copied {
+            not_started(&e);
+        }
     }
 }
 

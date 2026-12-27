@@ -27,6 +27,7 @@ mod platform {
         RecvAncillaryBuffer, RecvAncillaryMessage, RecvFlags, SendAncillaryBuffer,
         SendAncillaryMessage, SendFlags, recvmsg, sendmsg,
     };
+    #[cfg(not(target_os = "android"))]
     use rustix::shm::{self, Mode, OFlags};
 
     use super::ShmSpec;
@@ -49,11 +50,15 @@ mod platform {
                 std::process::id(),
                 NEXT.fetch_add(1, Ordering::Relaxed)
             );
+            #[cfg(target_os = "android")]
+            let fd = rustix::fs::memfd_create(&name[1..], rustix::fs::MemfdFlags::CLOEXEC)?;
+            #[cfg(not(target_os = "android"))]
             let fd = shm::open(
                 &*name,
                 OFlags::CREATE | OFlags::EXCL | OFlags::RDWR,
                 Mode::RUSR | Mode::WUSR,
             )?;
+            #[cfg(not(target_os = "android"))]
             shm::unlink(&*name)?;
             let file = File::from(fd);
             file.set_len(len as u64)?;

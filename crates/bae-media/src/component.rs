@@ -27,6 +27,11 @@ use reader::Reader;
 pub(crate) use sound::Sound;
 /// Directory for the separately installed shared libraries.
 pub fn directory() -> Option<PathBuf> {
+    // The Android package ships the decoder component beside the program.
+    #[cfg(target_os = "android")]
+    if let Some(dir) = std::env::var_os("BAE_FFMPEG_DIR").filter(|v| !v.is_empty()) {
+        return Some(dir.into());
+    }
     bae_platform::dirs::AppDirs::resolve()
         .ok()
         .map(|d| d.data.join("Decoders").join("ffmpeg"))

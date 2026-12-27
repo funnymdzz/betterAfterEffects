@@ -1,14 +1,14 @@
-//! Native file dialogs for the file commands (rfd): NSOpenPanel / NSSavePanel
-//! sheets on macOS, IFileOpenDialog / IFileSaveDialog on Windows, owned by the
-//! main window. Other platforms fall back to [`NoDialogs`]. Save As on Windows
-//! is our own IFileSaveDialog ([`super::win_save`]), which treats a `.bae`
-//! folder as the project it is instead of walking into it. Questions and errors
-//! are AE-style alerts, not native message boxes ([`crate::files::Asking`]).
+//! Native file dialogs for the file commands: NSOpenPanel / NSSavePanel sheets on macOS,
+//! IFileOpenDialog / IFileSaveDialog on Windows, and the activity's browser on Android.
+//! They are owned by the main window. Save As on Windows is our
+//! own IFileSaveDialog ([`super::win_save`]), which treats a `.bae` folder as the project it is
+//! instead of walking into it. Questions and errors are AE-style alerts, not native message
+//! boxes ([`crate::files::Asking`]).
 //!
-//! A project is one file; an earlier version saved a `.bae` as a folder. macOS
-//! panels can pick a file or a folder, so the open panel accepts both; Windows
-//! dialogs pick one or the other, so there the user picks the `project.json`
-//! inside such a folder (`document::project_path` maps it back).
+//! A project is one file; an earlier version saved a `.bae` as a folder. macOS panels can pick
+//! a file or a folder, so the open panel accepts both; Windows dialogs pick one or the other,
+//! so there the user picks the `project.json` inside such a folder (`document::project_path`
+//! maps it back).
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -21,7 +21,7 @@ use crate::i18n::tr;
 
 /// The native dialogs, as sheets / owned windows of `parent`.
 pub struct Native {
-    #[cfg_attr(not(any(target_os = "macos", windows)), allow(dead_code))]
+    #[cfg_attr(target_os = "android", allow(dead_code))]
     parent: Option<Arc<Window>>,
 }
 
@@ -135,14 +135,14 @@ pub(super) fn hwnd(window: &Window) -> Option<windows::Win32::Foundation::HWND> 
     }
 }
 
-#[cfg(not(any(target_os = "macos", windows)))]
+#[cfg(target_os = "android")]
 impl FileDialogs for Native {
     fn pick_project(&mut self) -> Option<PathBuf> {
-        NoDialogs.pick_project()
+        super::android_dialogs::pick_project()
     }
 
     fn pick_save_path(&mut self, name: &str, dir: Option<&Path>) -> Option<PathBuf> {
-        NoDialogs.pick_save_path(name, dir)
+        super::android_dialogs::pick_save_path(name, dir)
     }
 
     fn ask_unsaved(&mut self, name: &str) -> UnsavedChoice {
@@ -161,7 +161,7 @@ impl FileDialogs for Native {
 /// The native open panel for modules ([`bae_ui::files::FilePicker`]): File >
 /// Import and other choosers, owned by the main window.
 pub struct NativePicker {
-    #[cfg_attr(not(any(target_os = "macos", windows)), allow(dead_code))]
+    #[cfg_attr(target_os = "android", allow(dead_code))]
     parent: Option<Arc<Window>>,
 }
 
@@ -212,9 +212,19 @@ impl bae_ui::files::FilePicker for NativePicker {
         }
     }
 
-    #[cfg(not(any(target_os = "macos", windows)))]
-    fn open(&self, _request: &bae_ui::files::OpenRequest) -> Vec<PathBuf> {
-        Vec::new()
+    #[cfg(target_os = "android")]
+    fn pick_folder(&self, title: &str) -> Option<PathBuf> {
+        super::android_dialogs::pick_folder(title, None)
+    }
+
+    #[cfg(target_os = "android")]
+    fn open(&self, request: &bae_ui::files::OpenRequest) -> Vec<PathBuf> {
+        super::android_dialogs::open(request)
+    }
+
+    #[cfg(target_os = "android")]
+    fn save(&self, request: &bae_ui::files::SaveRequest) -> Option<PathBuf> {
+        super::android_dialogs::save(request)
     }
 
     #[cfg(any(target_os = "macos", windows))]
@@ -231,4 +241,102 @@ impl bae_ui::files::FilePicker for NativePicker {
         }
         dialog.save_file()
     }
+}
+
+/// The extension of the chosen type when the dialog did not append one.
+#[cfg(target_os = "android")]
+pub(super) fn with_extension(path: PathBuf, known: &[&str]) -> Option<PathBuf> {
+    let has = path
+        .extension()
+        .and_then(|extension| extension.to_str())
+        .is_some_and(|extension| {
+            known
+                .iter()
+                .any(|known| known.eq_ignore_ascii_case(extension))
+        });
+    match known.first() {
+        Some(first) if !has => {
+            let mut name = path.file_name()?.to_os_string();
+            name.push(".");
+            name.push(first);
+            Some(path.with_file_name(name))
+        }
+        _ => Some(path),
+    }
+}
+
+/// Shows a message box for a failure that happens after the main window is gone.
+#[cfg(target_os = "android")]
+pub(super) fn show_message(title: &str, description: &str) {
+    super::android_dialogs::show_message(title, description);
+}
+
+/// Shows a message box for a failure that happens after the main window is gone.
+#[cfg(any(target_os = "macos", windows))]
+pub(super) fn show_message(title: &str, description: &str) {
+    rfd::MessageDialog::new()
+        .set_title(title)
+        .set_description(description)
+        .show();
+}
+
+/// Picks a folder for a preference; `initial` is where the dialog starts.
+#[cfg(target_os = "android")]
+pub(super) fn pick_folder(
+    _parent: Option<&Window>,
+    title: &str,
+    initial: Option<&Path>,
+) -> Option<PathBuf> {
+    super::android_dialogs::pick_folder(title, initial)
+}
+
+/// Picks a folder for a preference; `initial` is where the dialog starts.
+#[cfg(any(target_os = "macos", windows))]
+pub(super) fn pick_folder(
+    parent: Option<&Window>,
+    title: &str,
+    initial: Option<&Path>,
+) -> Option<PathBuf> {
+    let mut dialog = rfd::FileDialog::new().set_title(title);
+    if let Some(parent) = parent {
+        dialog = dialog.set_parent(parent);
+    }
+    if let Some(initial) = initial {
+        dialog = dialog.set_directory(initial);
+    }
+    dialog.pick_folder()
+}
+
+/// Picks a `.toml` skin file to import.
+#[cfg(target_os = "android")]
+pub(super) fn pick_skin(_parent: Option<&Window>) -> Option<PathBuf> {
+    super::android_dialogs::pick_skin()
+}
+
+/// Picks a `.toml` skin file to import.
+#[cfg(any(target_os = "macos", windows))]
+pub(super) fn pick_skin(parent: Option<&Window>) -> Option<PathBuf> {
+    let mut dialog = rfd::FileDialog::new().add_filter(tr("BAE Skin"), &["toml"]);
+    if let Some(parent) = parent {
+        dialog = dialog.set_parent(parent);
+    }
+    dialog.pick_file()
+}
+
+/// Saves a skin file under `name`.
+#[cfg(target_os = "android")]
+pub(super) fn save_skin(_parent: Option<&Window>, name: &str) -> Option<PathBuf> {
+    super::android_dialogs::save_skin(name)
+}
+
+/// Saves a skin file under `name`.
+#[cfg(any(target_os = "macos", windows))]
+pub(super) fn save_skin(parent: Option<&Window>, name: &str) -> Option<PathBuf> {
+    let mut dialog = rfd::FileDialog::new()
+        .add_filter(tr("BAE Skin"), &["toml"])
+        .set_file_name(name);
+    if let Some(parent) = parent {
+        dialog = dialog.set_parent(parent);
+    }
+    dialog.save_file()
 }

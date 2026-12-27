@@ -1042,8 +1042,12 @@ impl Workspace {
                 )
             });
             let screen = ui.ctx().content_rect();
+            #[cfg(not(target_os = "android"))]
+            let top = screen.top();
+            #[cfg(target_os = "android")]
+            let top = ui.max_rect().top();
             let area = egui::Rect::from_min_max(
-                egui::pos2(screen.left(), screen.top() + bae_ui::titlebar::height()),
+                egui::pos2(screen.left(), top + bae_ui::titlebar::height()),
                 screen.max,
             );
             let now = std::time::SystemTime::now()

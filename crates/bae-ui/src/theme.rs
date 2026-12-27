@@ -684,14 +684,36 @@ fn find_system_ui_fonts_uncached() -> Vec<SystemFont> {
             .iter()
             .find_map(|n| collection.family_by_name(n).map(|f| f.id()))
     };
-    let ui = ui
-        .first()
-        .copied()
-        .or_else(|| named(&mut collection, &["SF Pro", "Helvetica Neue", "Segoe UI"]));
+    let ui = ui.first().copied().or_else(|| {
+        named(
+            &mut collection,
+            &[
+                "SF Pro",
+                "Helvetica Neue",
+                "Segoe UI",
+                "Roboto",
+                "Noto Sans",
+                "Ubuntu",
+                "Cantarell",
+                "DejaVu Sans",
+                "Liberation Sans",
+            ],
+        )
+    });
     let cjk = cjk.first().copied().or_else(|| {
         named(
             &mut collection,
-            &["PingFang SC", "Microsoft YaHei UI", "Microsoft YaHei"],
+            &[
+                "PingFang SC",
+                "Microsoft YaHei UI",
+                "Microsoft YaHei",
+                "Noto Sans CJK SC",
+                "Noto Sans SC",
+                "Source Han Sans SC",
+                "WenQuanYi Micro Hei",
+                "WenQuanYi Zen Hei",
+                "Droid Sans Fallback",
+            ],
         )
     });
     let ja_locale = Language::parse("ja").ok();
@@ -726,7 +748,17 @@ fn find_system_ui_fonts_uncached() -> Vec<SystemFont> {
         .find(|id| Some(*id) != cjk && Some(*id) != japanese)
         .or_else(|| named(&mut collection, &["Apple SD Gothic Neo", "Malgun Gothic"]))
         .filter(|id| Some(*id) != cjk && Some(*id) != japanese);
-    let symbols = named(&mut collection, &["Apple Symbols", "Segoe UI Symbol"]);
+    let symbols = named(
+        &mut collection,
+        &[
+            "Apple Symbols",
+            "Segoe UI Symbol",
+            "Noto Sans Symbols2",
+            "Noto Sans Symbols 2",
+            "Noto Sans Symbols",
+            "DejaVu Sans",
+        ],
+    );
 
     let mut out = Vec::new();
     for (name, id) in [

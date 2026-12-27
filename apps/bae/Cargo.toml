@@ -72,6 +72,13 @@ rfd.workspace = true
 # CEP panels (`shell::cep_views`): the system WebView, no bundled browser.
 wry.workspace = true
 
+[target.'cfg(target_os = "android")'.dependencies]
+# Android: the activity's dialogs and clipboard (`shell::android_dialogs`), Vulkan and
+# the native-activity window.
+bae-android-host.workspace = true
+bae-gpu = { workspace = true, features = ["vulkan"] }
+winit = { workspace = true, features = ["android-native-activity"] }
+
 # Save As on Windows drives IFileSaveDialog itself (`shell::win_save`, issue #126).
 # Same 0.62 line wgpu-hal already links; only the shell dialog bindings are added.
 [target.'cfg(windows)'.dependencies]

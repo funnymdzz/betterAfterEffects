@@ -1,7 +1,7 @@
 //! 0.0.1 acceptance suite (macOS run, 2026-11-21): the real workbench, document
 //! and file commands driven through egui input, the way the window drives them.
 //!
-//! [`Gui`] is the shell without winit: the app is assembled like `main.rs`, every
+//! [`Gui`] is the shell without winit: the app is assembled like `run` in `lib.rs`, every
 //! frame runs [`Workspace::ui`], and the invocations it returns go through the
 //! same [`CommitGate`] and dispatch order as `shell::Shell::run_pending` /
 //! `dispatch` (focused panel and workbench first, then Quit / file commands,
@@ -131,7 +131,7 @@ use crate::ui::{StatusInfo, Workspace};
 /// Window size of the simulated GUI (logical points).
 const SIZE: [f32; 2] = [1600.0, 1000.0];
 
-/// Assembles the app exactly like `main.rs` (same modules, same layer sources).
+/// Assembles the app exactly like `run` in `lib.rs` (same modules, same layer sources).
 pub(crate) fn build_app() -> App {
     let mut builder = AppBuilder::new();
     builder

@@ -79,18 +79,18 @@ wgpu v30.0.2
 
 | crate | 关掉的默认 feature | 我们开的 | 原因 |
 |---|---|---|---|
-| wgpu | 默认里的 `gles`、`vulkan`、`webgpu` | `std`、`parking_lot`、`wgsl`、`metal`、`dx12` | 桌面首版只要 Metal（macOS）和 D3D12（Windows）。Vulkan 通过 `bae-gpu` 的 `vulkan` feature 打开（`wgpu/vulkan` + `wgpu-hal/vulkan`），留给 Linux / Android 或 Windows 备用；GLES、WebGPU 不编译 |
-| wgpu-hal | （无默认） | 由 `bae-gpu` 按平台开 `metal` / `dx12` | 原生 Metal / D3D12 句柄互操作（ARCHITECTURE §14、§15） |
+| wgpu | 默认里的 `gles`、`vulkan`、`webgpu` | `std`、`parking_lot`、`wgsl`、`metal`、`dx12` | 桌面默认用 Metal（macOS）和 D3D12（Windows）；Android 的 `apps/bae` 依赖通过 `bae-gpu` 的 `vulkan` feature 打开 Vulkan。GLES、WebGPU 不编译 |
+| wgpu-hal | （无默认） | 由 `bae-gpu` 按平台开 `metal` / `dx12`；Android 的 `bae-gpu/vulkan` 开 `vulkan` | 原生 Metal / D3D12 句柄互操作（ARCHITECTURE §14、§15） |
 | wgpu-types | 无实际差别（默认只有 `std`） | `std` | 只要类型、不要设备的 crate 用 |
 | vello | `wgpu_default`（= `wgpu/default`，会打开 wgpu 的全部后端） | `wgpu` | 防止 vello 把 Vulkan / GLES / WebGPU 带回来 |
 | parley、fontique | 无实际差别（默认就是 `system`） | `std`、`system` | 写明，避免上游改默认值时悄悄变化 |
 | egui-wgpu | `wgpu/default`、`wgpu/webgl`、`fragile-send-sync-non-atomic-wasm`、`macos-window-resize-jitter-fix` | 无；不开 `winit` | 默认值会打开 wgpu 全部后端。BAE 自己管理表面（`bae-gpu`），不用 `egui_wgpu::winit::Painter`；注意 `macos-window-resize-jitter-fix` 只作用于这个 Painter（macOS 缩放窗口时 `presentsWithTransaction` + 3 个 drawable），`bae-gpu` 需要自己实现同样的处理 |
-| egui-winit | `wayland`、`x11`、`winit/default` | `clipboard`、`links`；`apps/bae` 另开 `accesskit` | 只做 macOS / Windows。`accesskit`（读屏、UI 自动化）在 `apps/bae` 打开（#116，2026-11-21）：VoiceOver / 讲述人和 Windows 上的自动化验收读控件标签 |
-| winit | `x11`、`wayland`、`wayland-dlopen`、`wayland-csd-adwaita` | `rwh_06` | 同上，只保留 raw-window-handle 0.6 接口 |
+| egui-winit | `wayland`、`x11`、`winit/default` | `clipboard`、`links`；`apps/bae` 另开 `accesskit` | macOS / Windows 和 Android。`accesskit`（读屏、UI 自动化）在 `apps/bae` 打开（#116，2026-11-21）：VoiceOver / 讲述人和 Windows 上的自动化验收读控件标签 |
+| winit | `x11`、`wayland`、`wayland-dlopen`、`wayland-csd-adwaita` | `rwh_06` | 默认只保留 raw-window-handle 0.6 接口；Android 的 `apps/bae` 依赖开 android-native-activity |
 | egui | `default_fonts` | 无 | 不内嵌 egui 的 1.4 MB 字体（Ubuntu-Light、Hack、两个 emoji 字体）。界面全部用系统字体：系统界面字体、简体中文字体、符号字体，由 bae-ui `theme::system_ui_fonts` 经 fontique 查找（见 bae-ui 的 `ui_text` 覆盖测试）。测试也不打开它（bae-ui 示例用的 eframe 同样不带 `default_fonts`），所以单独测一个 crate 和整个工作区一起测看到的字体相同，都和发布产物一样；测试里的 egui 上下文用 `bae_ui::testing::ctx_with_fonts()` 装好系统字体 |
 | egui_kittest | （无默认） | 无 | 界面测试只用无窗口模式；需要截图对比的 crate 自己开 `wgpu` / `snapshot` |
-| muda | `gtk3` | 无 | Linux 菜单后端，不需要 |
-| rfd | `xdg-portal`、`wayland` | 无 | Linux 对话框后端，不需要；应用只在 macOS / Windows 上依赖它 |
+| muda | `gtk3` | 无 | Linux 无 GTK 时是空菜单后端，应用程序自己画菜单；Android 通过 `vendor/muda` 使用同一个空实现 |
+| rfd | `xdg-portal`、`wayland` | 无 | Linux 对话框后端，不需要；应用只在 macOS / Windows 上依赖它；Android 的文件对话框由 Activity 提供 |
 | tracing-subscriber | 无实际差别 | `std`、`fmt`、`ansi`、`registry`、`tracing-log`、`smallvec` | 明确**不开** `env-filter`（会带入 `regex-automata`）；日志过滤用 `tracing_subscriber::filter::Targets`（见 `bae-platform::logging`） |
 | clap | 无实际差别 | 默认那几个 + `string` | 不开 `derive`（不用过程宏，命令行用 builder 写，子命令在运行时注册）；`string` 用于运行时生成的子命令名和说明 |
 | image | `rayon`、`default-formats` | 无 | 08 只开需要的格式（PNG、JPEG、WebP…） |
@@ -135,10 +135,17 @@ wgpu v30.0.2
 | egui-winit | 0.36.2 | `clipboard`、`links` | bae | 跟 egui。要求 winit `^0.30.13`、raw-window-handle `^0.6.2` |
 | egui_dock | 0.21.1 | 默认 | bae；12、13、14 | 最新，要求 egui `^0.36`。`bae-ui`（11）用自己的停靠实现，不用它 |
 | egui_kittest | 0.36.2 | 无默认 | 11、12、13、14（测试） | 跟 egui |
-| winit | 0.30.13 | `rwh_06` | bae | 0.30 系列最新；egui-winit / egui-wgpu 0.36.2 要求 `^0.30.13`。0.31 仍是 beta（0.31.0-beta.4） |
+| winit | 0.30.13 | `rwh_06`；Android 的 `apps/bae` 依赖另开 `android-native-activity` | bae | 0.30 系列最新；egui-winit / egui-wgpu 0.36.2 要求 `^0.30.13`。0.31 仍是 beta（0.31.0-beta.4） |
 | raw-window-handle | 0.6.2 | 默认 | 01（bae-gpu 表面）、19 | 最新；wgpu 30 和 egui-winit 0.36 都要求 `^0.6.2` |
-| muda | 0.21.2 | 无默认 | bae；11 | 最新。要求 windows-sys `>=0.60, <=0.61`、objc2 `^0.6.1` |
+| muda | 0.21.2 | 无默认；Android 用根 `Cargo.toml` 的 `[patch.crates-io]` 换成 `vendor/muda` | bae；11 | 最新。Android 的改动只是把 Linux 空后端的 `cfg` 扩展到 Android（`vendor/muda/BAE-PATCH.md`）。要求 windows-sys `>=0.60, <=0.61`、objc2 `^0.6.1` |
 | rfd | 0.18.0 | 无默认（不编 Linux 的 GTK / xdg-portal 后端） | bae（只在 macOS 和 Windows 上依赖；文件 ▸ 打开 / 另存为、未保存修改提示） | 最新；用的 objc2 0.6 / objc2-app-kit 0.3 / windows-sys 0.61 都是树里已有的版本，只新增 objc2-uniform-type-identifiers 0.3.2（macOS）。不开 `common-controls-v6`：TaskDialog 需要可执行文件带 comctl32 v6 清单，否则启动时找不到入口 |
+
+### Android 平台
+
+| crate | 版本 | features | 使用方 | 版本原因 |
+|---|---|---|---|---|
+| jni | 0.21.1 | 默认 | bae-android-host、bae-android | Cargo.lock 里已有的版本（0.22.4 是 winit 的 android-activity 用）；只用来调用 `BaeActivity` |
+| ndk-context | 0.1.1 | 默认 | bae-android-host | android-activity 已设置上下文，这里只读 JVM 和 Activity 引用 |
 
 ### 文档模型、协同、脚本
 
@@ -146,6 +153,7 @@ wgpu v30.0.2
 |---|---|---|---|---|
 | loro | 1.18.0 | 默认（`counter`） | 02、09 | 1.21.1 已发布，未升级（1.19–1.21 对 mergeable 子容器只有正确性修复）。loro-common 用根 `Cargo.toml` 的 `[patch.crates-io]` 换成 `vendor/loro-common`（1.18.0，mergeable 标记的 CRC-32 查表、名字扫描逐字节、按驻留名字记忆解析和校验结果：结果和快照/更新字节不变，导入 .aep 从约 540 ms 到约 310 ms；见 `vendor/loro-common/BAE-PATCH.md`）；loro-internal 同样换成 `vendor/loro-internal`（1.18.0，加了分步把文档编码进 kv 存储的 `flush_for_export_step`：读入 .aep 后后台预先编码，每步只占文档不到 1 ms，有未提交的编辑时不动，界面线程的编辑不再等那约 100 ms；见 `vendor/loro-internal/BAE-PATCH.md`）。升级 loro 时按两处的步骤重新打补丁，并重新生成 `crates/bae-model/tests/loro_bytes.rs` 的哈希 |
 | rquickjs | 0.14.0 | 默认（`std`） | 03、19 | 最新 |
+| rquickjs-sys | 0.14.0 | 默认；Android 开 `bindgen` | 03、19 | = rquickjs 0.14.0 的要求。rquickjs-sys 没有带 Android 的预生成绑定，Android 构建时用 bindgen 从 QuickJS 头文件生成（需要 clang 和 libclang） |
 | unicode-normalization | 0.1.26 | 默认 | bae-model（工程层 ID 按文件名比较：先规范化再不分大小写，spec sync 4.1） | = rmcp 已经带进依赖树的版本，不新增 crate；纯计算 |
 
 ### 序列化、错误、日志、命令行

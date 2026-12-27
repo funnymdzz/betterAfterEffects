@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- upstream/assets/icons/app/bae.svg -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp" android:height="108dp"
+    android:viewportWidth="1024" android:viewportHeight="1024">
+    <path android:fillColor="#1b1f2e" android:pathData="M285,100 H739 A185,185 0 0 1 924,285 V739 A185,185 0 0 1 739,924 H285 A185,185 0 0 1 100,739 V285 A185,185 0 0 1 285,100 Z" />
+    <path android:strokeColor="#5c6684" android:strokeWidth="18" android:strokeLineCap="round" android:pathData="M264.8,709.8 L577.9,709.8 M759.2,314.2 L446.1,314.2" />
+    <path android:fillColor="#5c6684" android:pathData="M553.2,709.8 a24.7,24.7 0 1 0 49.4,0 a24.7,24.7 0 1 0 -49.4,0 Z M421.4,314.2 a24.7,24.7 0 1 0 49.4,0 a24.7,24.7 0 1 0 -49.4,0 Z" />
+    <path android:strokeColor="#f4f1ea" android:strokeWidth="57.7" android:strokeLineCap="round" android:pathData="M264.8,709.8 C577.9,709.8 446.1,314.2 759.2,314.2" />
+    <path android:fillColor="#ff8a3d" android:pathData="M264.8,639.7 L334.8,709.8 L264.8,779.8 L194.8,709.8 Z" />
+    <path android:fillColor="#2fd2b8" android:pathData="M759.2,244.2 L829.2,314.2 L759.2,384.3 L689.2,314.2 Z" />
+</vector>

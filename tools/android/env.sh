@@ -28,7 +28,11 @@ export "CARGO_TARGET_${upper}_LINKER=$TARGET_CC"
 # Android 15 devices may use 16 KB pages.
 export "CARGO_TARGET_${upper}_RUSTFLAGS=-Clink-arg=-Wl,-z,max-page-size=16384"
 
-# rquickjs-sys generates its bindings with libclang and the host's 64-bit data model.
+# rquickjs-sys runs bindgen from the host, so tell clang the Android target and sysroot.
+ndk_sysroot="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/sysroot"
+export BINDGEN_EXTRA_CLANG_ARGS="--target=${RUST_TARGET}${ANDROID_API} --sysroot=$ndk_sysroot"
+
+# rquickjs-sys generates its bindings with the host's libclang.
 if [[ -z "${LIBCLANG_PATH:-}" ]]; then
   for dir in /usr/lib/llvm-*/lib; do
     if compgen -G "$dir/libclang*.so" >/dev/null; then

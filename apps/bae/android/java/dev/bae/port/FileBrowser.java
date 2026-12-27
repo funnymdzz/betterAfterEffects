@@ -21,7 +21,7 @@ import java.util.Set;
 
 /** Chooses files by their real paths, which BAE's projects refer to. */
 final class FileBrowser {
-    /** The modes of `Pick` in port/crates/android-host. */
+    /** The modes of `Pick` in crates/bae-android-host. */
     private static final int FILE = 0;
     private static final int FILES = 1;
     private static final int FOLDER = 2;

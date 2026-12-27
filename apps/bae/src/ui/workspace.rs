@@ -1035,12 +1035,12 @@ impl Workspace {
                 )
             });
             let screen = ui.ctx().content_rect();
+            #[cfg(any(target_os = "macos", windows))]
+            let top = screen.top();
+            #[cfg(not(any(target_os = "macos", windows)))]
+            let top = ui.max_rect().top();
             let area = egui::Rect::from_min_max(
-                // (Port: below the menu bar drawn in the window.)
-                egui::pos2(
-                    screen.left(),
-                    ui.max_rect().top() + bae_ui::titlebar::height(),
-                ),
+                egui::pos2(screen.left(), top + bae_ui::titlebar::height()),
                 screen.max,
             );
             let now = std::time::SystemTime::now()

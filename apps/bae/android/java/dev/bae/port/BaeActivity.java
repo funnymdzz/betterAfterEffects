@@ -26,7 +26,7 @@ import java.util.concurrent.CountDownLatch;
 /**
  * Loads BAE (a NativeActivity) and gives it what only Java has: dialogs, the clipboard, an
  * input connection for the on-screen keyboard. The static methods are called from BAE's own
- * thread (port/crates/android-host).
+ * thread (crates/bae-android-host).
  */
 public final class BaeActivity extends NativeActivity {
     static {

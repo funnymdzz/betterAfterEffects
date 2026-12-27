@@ -19,6 +19,7 @@ use crate::files::{FileDialogs, NoDialogs, UnsavedChoice};
 #[cfg(not(target_os = "android"))]
 use crate::i18n::tr;
 
+#[cfg(target_os = "linux")]
 const SAVE_EXTENSIONS: &[&str] = &["bae", "baez", "aep"];
 
 /// The native dialogs, as sheets / owned windows of `parent`.

@@ -1,4 +1,4 @@
-//! Port: the menu bar drawn in the window, where the system has none (Linux, Android).
+//! The menu bar drawn in the window, where the system has none (Linux, Android).
 //!
 //! `menu::AppMenu` keeps the whole menu bar as muda items on every platform: titles, check
 //! marks, what is greyed. On Linux and Android muda draws nothing, so this draws those same

@@ -9,7 +9,7 @@ cd "$root"
 case "$arch" in aarch64) abi=arm64-v8a ;; x86_64) abi=x86_64 ;; *) exit 2 ;; esac
 version="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)"
 sdk="${ANDROID_HOME:?the Android SDK}"
-tools="$sdk/build-tools/$(ls "$sdk/build-tools" | sort -V | tail -1)"
+tools="$sdk/build-tools/$(ls -d "$sdk"/build-tools/*/ | xargs -n1 basename | sort -V | tail -1)"
 platform="$sdk/platforms/android-35/android.jar"
 [[ -f "$platform" ]] || platform="$sdk/platforms/android-$(ls "$sdk/platforms" | grep '^android-[0-9]' | sed 's/android-//' | sort -V | tail -1)/android.jar"
 work="target/apk-$abi"

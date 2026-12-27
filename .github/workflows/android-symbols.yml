@@ -1,0 +1,84 @@
+name: Android symbols of the crashed APK
+# One-off diagnosis: rebuild the APK's library of commit 94af6f7 with its line tables and
+# name the frames of the PowerVR crash in bae-warm-up (log/device).
+on:
+  push:
+    branches: [debug-symbols]
+
+permissions:
+  contents: write # publish-log.sh
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: bash
+    env:
+      ARCH: aarch64
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Sources of the APK that crashed
+        run: git show 94af6f72f9d12773a8a8f72e71aa8436e047942f:port/overlay/apps/bae/src/android.rs > port/overlay/apps/bae/src/android.rs
+
+      - name: Upstream source with the port
+        run: bash port/scripts/prepare.sh android
+
+      - name: Rust
+        working-directory: upstream
+        run: rustup toolchain install && rustup target add "$ARCH-linux-android"
+
+      - uses: Swatinem/rust-cache@v2.9.3
+        with:
+          workspaces: upstream
+          shared-key: android
+          cache-on-failure: true
+
+      - name: Build with line tables (same code as the APK, not stripped)
+        run: |
+          source port/scripts/env.sh
+          export CARGO_PROFILE_RELEASE_DEBUG=line-tables-only
+          export CARGO_PROFILE_RELEASE_STRIP=false
+          export CARGO_PROFILE_RELEASE_SPLIT_DEBUGINFO=off
+          android_env "$ARCH"
+          cd upstream
+          cargo build --release -p bae --lib --target "$RUST_TARGET" 2>&1 | tee ../build.log
+
+      - name: Name the frames
+        run: |
+          tool="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          lib="$PWD/upstream/target/aarch64-linux-android/release/libbae_android.so"
+          "$tool/llvm-addr2line" -f -C -i -e "$lib" \
+            0x33ab7cc 0x32f02f4 0x32c7f84 0x32c3a88 0x332d714 0x32839e8 \
+            0x201ade8 0x20262c0 0x1fbec64 0x1fcde7c 0x1506f00 0x152208c 0x31295c8 \
+            | tee symbols.txt
+          # The nearest symbol before each address, if the line tables do not match.
+          "$tool/llvm-nm" -n --defined-only -C "$lib" > nm.txt
+          python3 - > nearest.txt <<'PY'
+          frames = [0x33ab7cc, 0x32f02f4, 0x32c7f84, 0x32c3a88, 0x332d714, 0x32839e8,
+                    0x201ade8, 0x20262c0, 0x1fbec64, 0x1fcde7c, 0x1506f00, 0x152208c, 0x31295c8]
+          symbols = []
+          for line in open('nm.txt', errors='replace'):
+              parts = line.split(' ', 2)
+              if len(parts) == 3 and parts[0]:
+                  try:
+                      symbols.append((int(parts[0], 16), parts[2].strip()))
+                  except ValueError:
+                      pass
+          for frame in frames:
+              before = [s for s in symbols if s[0] <= frame]
+              if before:
+                  addr, name = max(before)
+                  print(f'{frame:#x}  {name}  +{frame - addr:#x}')
+              else:
+                  print(f'{frame:#x}  ?')
+          PY
+          cat nearest.txt
+
+      - name: Publish
+        if: always()
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: bash port/scripts/publish-log.sh log/android-symbols build.log symbols.txt nearest.txt

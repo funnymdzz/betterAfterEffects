@@ -25,15 +25,18 @@ static TAPPED: AtomicBool = AtomicBool::new(false);
 // SAFETY: the one symbol of this name; android-activity declares it with this signature.
 #[unsafe(no_mangle)]
 fn android_main(app: AndroidApp) {
+    // The app's own folder on the shared storage: the logs and crash reports stay readable
+    // without a computer.
     let files = app
-        .internal_data_path()
+        .external_data_path()
+        .or_else(|| app.internal_data_path())
         .unwrap_or_else(|| PathBuf::from("/data/local/tmp"));
     let cache = files.with_file_name("cache");
     let _ = std::fs::create_dir_all(&cache);
     let libraries = bae_android_host::library_dir().unwrap_or_default();
     // SAFETY: BAE has started no other thread yet.
     unsafe {
-        std::env::set_var("BAE_HOME", files.join("bae"));
+        std::env::set_var("BAE_HOME", &files);
         std::env::set_var("HOME", "/storage/emulated/0");
         std::env::set_var("TMPDIR", &cache);
         std::env::set_var("BAE_FFMPEG_DIR", libraries);

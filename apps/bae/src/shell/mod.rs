@@ -809,7 +809,7 @@ pub fn run(mut app: App, global: &GlobalOptions, prefs: Arc<bae_prefs::PrefsStor
         // (It waits until this process has ended, with all it still writes.)
         if let Err(problem) = updates.finish(true, project.clone()) {
             tracing::error!("the new version is not installed: {problem:?}");
-            dialogs::show_message(bae_platform::APP_NAME, problem.sentence());
+            dialogs::show_message(bae_platform::APP_NAME, &problem.sentence());
             drop(instance);
             let again = std::env::current_exe()
                 .and_then(|exe| std::process::Command::new(exe).args(project).spawn());

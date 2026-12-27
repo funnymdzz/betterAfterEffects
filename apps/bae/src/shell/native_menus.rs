@@ -83,8 +83,11 @@ fn add(
 /// Shows `menu` as a context menu of `window` at `at`; whether a line was
 /// chosen.
 fn popup(menu: &muda::Submenu, window: &winit::window::Window, at: muda::dpi::Position) -> bool {
+    #[cfg(any(target_os = "macos", windows))]
     use muda::ContextMenu as _;
-    use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    use winit::raw_window_handle::HasWindowHandle;
+    #[cfg(any(target_os = "macos", windows))]
+    use winit::raw_window_handle::RawWindowHandle;
     match window.window_handle().map(|h| h.as_raw()) {
         #[cfg(target_os = "macos")]
         // SAFETY: the window's own view, alive while the window is.

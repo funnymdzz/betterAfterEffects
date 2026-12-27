@@ -1,0 +1,48 @@
+name: Resolve lock file
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install
+      - name: Resolve dependencies
+        shell: pwsh
+        run: |
+          $before = (Get-FileHash Cargo.lock).Hash
+          $out = Join-Path $env:RUNNER_TEMP 'cargo-out.txt'
+          $err = Join-Path $env:RUNNER_TEMP 'cargo-err.txt'
+          $p = Start-Process -FilePath 'cargo' -ArgumentList 'check', '--workspace', '--all-targets' -PassThru -NoNewWindow -RedirectStandardOutput $out -RedirectStandardError $err
+          $changed = $false
+          for ($i = 0; $i -lt 90; $i++) {
+            Start-Sleep -Seconds 2
+            if (-not $p.HasExited) {
+              if ((Get-FileHash Cargo.lock).Hash -ne $before) {
+                $changed = $true
+                break
+              }
+            } else {
+              break
+            }
+          }
+          if (-not $p.HasExited) {
+            Stop-Process -Id $p.Id -Force
+          }
+          Get-Content $out -Tail 10 -ErrorAction SilentlyContinue
+          Get-Content $err -Tail 40 -ErrorAction SilentlyContinue
+          if (-not $changed) {
+            Write-Error 'Cargo.lock did not change within 180 seconds'
+          }
+          git status --short Cargo.lock
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: windows-cargo-lock
+          path: Cargo.lock
+          if-no-files-found: error

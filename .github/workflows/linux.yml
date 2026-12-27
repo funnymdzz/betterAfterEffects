@@ -28,7 +28,8 @@ jobs:
           sudo apt-get update -q
           sudo apt-get install -y -q pkg-config libasound2-dev libudev-dev libfontconfig1-dev \
             libxkbcommon-dev libxkbcommon-x11-0 libwayland-dev nasm ninja-build \
-            xvfb mesa-vulkan-drivers imagemagick x11-utils xdotool fonts-noto-cjk openbox patchelf
+            xvfb mesa-vulkan-drivers imagemagick x11-utils xdotool fonts-noto-cjk openbox patchelf \
+            desktop-file-utils
           pipx install meson || pip install meson
 
       - name: Upstream source with the port

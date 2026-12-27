@@ -227,6 +227,7 @@ impl FramePasses {
         })
     }
 
+    #[allow(clippy::wrong_self_convention)]
     fn from_ae_at(
         &self,
         gpu: &GpuContext,

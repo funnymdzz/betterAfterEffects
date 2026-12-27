@@ -118,14 +118,14 @@ fn choices(filters: &[(String, Vec<String>)]) -> Vec<String> {
     {
         return Vec::new();
     }
-    let mut extensions = Vec::new();
+    let mut chosen: Vec<String> = Vec::new();
     for extension in filters.iter().flat_map(|(_, extensions)| extensions) {
-        if !extensions
+        if !chosen
             .iter()
             .any(|known| known.eq_ignore_ascii_case(extension))
         {
-            extensions.push(extension.clone());
+            chosen.push(extension.clone());
         }
     }
-    extensions
+    chosen
 }

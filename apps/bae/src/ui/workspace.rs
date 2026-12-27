@@ -1035,9 +1035,9 @@ impl Workspace {
                 )
             });
             let screen = ui.ctx().content_rect();
-            #[cfg(any(target_os = "macos", windows))]
+            #[cfg(not(target_os = "android"))]
             let top = screen.top();
-            #[cfg(not(any(target_os = "macos", windows)))]
+            #[cfg(target_os = "android")]
             let top = ui.max_rect().top();
             let area = egui::Rect::from_min_max(
                 egui::pos2(screen.left(), top + bae_ui::titlebar::height()),

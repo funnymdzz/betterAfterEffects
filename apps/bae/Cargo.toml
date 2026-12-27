@@ -72,13 +72,6 @@ rfd.workspace = true
 # CEP panels (`shell::cep_views`): the system WebView, no bundled browser.
 wry.workspace = true
 
-[target.'cfg(target_os = "linux")'.dependencies]
-# Linux: the XDG desktop portal dialogs, Vulkan and X11 / Wayland windows.
-rfd = { workspace = true, features = ["xdg-portal", "wayland"] }
-bae-gpu = { workspace = true, features = ["vulkan"] }
-winit = { workspace = true, features = ["x11", "wayland", "wayland-dlopen", "wayland-csd-adwaita"] }
-egui-winit = { workspace = true, features = ["accesskit", "x11", "wayland"] }
-
 [target.'cfg(target_os = "android")'.dependencies]
 # Android: the activity's dialogs and clipboard (`shell::android_dialogs`), Vulkan and
 # the native-activity window.

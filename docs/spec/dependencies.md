@@ -79,18 +79,18 @@ wgpu v30.0.2
 
 | crate | 关掉的默认 feature | 我们开的 | 原因 |
 |---|---|---|---|
-| wgpu | 默认里的 `gles`、`vulkan`、`webgpu` | `std`、`parking_lot`、`wgsl`、`metal`、`dx12` | 桌面默认用 Metal（macOS）和 D3D12（Windows）；`apps/bae` 的 Linux / Android 依赖通过 `bae-gpu` 的 `vulkan` feature 打开 Vulkan。GLES、WebGPU 不编译 |
+| wgpu | 默认里的 `gles`、`vulkan`、`webgpu` | `std`、`parking_lot`、`wgsl`、`metal`、`dx12` | 桌面默认用 Metal（macOS）和 D3D12（Windows）；Android 的 `apps/bae` 依赖通过 `bae-gpu` 的 `vulkan` feature 打开 Vulkan。GLES、WebGPU 不编译 |
 | wgpu-hal | （无默认） | 由 `bae-gpu` 按平台开 `metal` / `dx12` | 原生 Metal / D3D12 句柄互操作（ARCHITECTURE §14、§15） |
 | wgpu-types | 无实际差别（默认只有 `std`） | `std` | 只要类型、不要设备的 crate 用 |
 | vello | `wgpu_default`（= `wgpu/default`，会打开 wgpu 的全部后端） | `wgpu` | 防止 vello 把 Vulkan / GLES / WebGPU 带回来 |
 | parley、fontique | 无实际差别（默认就是 `system`） | `std`、`system` | 写明，避免上游改默认值时悄悄变化 |
 | egui-wgpu | `wgpu/default`、`wgpu/webgl`、`fragile-send-sync-non-atomic-wasm`、`macos-window-resize-jitter-fix` | 无；不开 `winit` | 默认值会打开 wgpu 全部后端。BAE 自己管理表面（`bae-gpu`），不用 `egui_wgpu::winit::Painter`；注意 `macos-window-resize-jitter-fix` 只作用于这个 Painter（macOS 缩放窗口时 `presentsWithTransaction` + 3 个 drawable），`bae-gpu` 需要自己实现同样的处理 |
-| egui-winit | `wayland`、`x11`、`winit/default` | `clipboard`、`links`；`apps/bae` 另开 `accesskit` | macOS / Windows 默认；Linux 在 `apps/bae` 另开 `x11`、`wayland`，Android 用 winit 的 native-activity 后端。`accesskit`（读屏、UI 自动化）在 `apps/bae` 打开（#116，2026-11-21）：VoiceOver / 讲述人和 Windows 上的自动化验收读控件标签 |
-| winit | `x11`、`wayland`、`wayland-dlopen`、`wayland-csd-adwaita` | `rwh_06` | 默认只保留 raw-window-handle 0.6 接口；Linux 开 x11 / wayland 和 wayland-dlopen / csd-adwaita，Android 开 android-native-activity |
+| egui-winit | `wayland`、`x11`、`winit/default` | `clipboard`、`links`；`apps/bae` 另开 `accesskit` | macOS / Windows 和 Android。`accesskit`（读屏、UI 自动化）在 `apps/bae` 打开（#116，2026-11-21）：VoiceOver / 讲述人和 Windows 上的自动化验收读控件标签 |
+| winit | `x11`、`wayland`、`wayland-dlopen`、`wayland-csd-adwaita` | `rwh_06` | 默认只保留 raw-window-handle 0.6 接口；Android 的 `apps/bae` 依赖开 android-native-activity |
 | egui | `default_fonts` | 无 | 不内嵌 egui 的 1.4 MB 字体（Ubuntu-Light、Hack、两个 emoji 字体）。界面全部用系统字体：系统界面字体、简体中文字体、符号字体，由 bae-ui `theme::system_ui_fonts` 经 fontique 查找（见 bae-ui 的 `ui_text` 覆盖测试）。测试也不打开它（bae-ui 示例用的 eframe 同样不带 `default_fonts`），所以单独测一个 crate 和整个工作区一起测看到的字体相同，都和发布产物一样；测试里的 egui 上下文用 `bae_ui::testing::ctx_with_fonts()` 装好系统字体 |
 | egui_kittest | （无默认） | 无 | 界面测试只用无窗口模式；需要截图对比的 crate 自己开 `wgpu` / `snapshot` |
 | muda | `gtk3` | 无 | Linux 无 GTK 时是空菜单后端，应用程序自己画菜单；Android 通过 `vendor/muda` 使用同一个空实现 |
-| rfd | `xdg-portal`、`wayland` | 无 | Linux 用 XDG portal；Android 不用，文件对话框由 Activity 提供 |
+| rfd | `xdg-portal`、`wayland` | 无 | Linux 对话框后端，不需要；应用只在 macOS / Windows 上依赖它；Android 的文件对话框由 Activity 提供 |
 | tracing-subscriber | 无实际差别 | `std`、`fmt`、`ansi`、`registry`、`tracing-log`、`smallvec` | 明确**不开** `env-filter`（会带入 `regex-automata`）；日志过滤用 `tracing_subscriber::filter::Targets`（见 `bae-platform::logging`） |
 | clap | 无实际差别 | 默认那几个 + `string` | 不开 `derive`（不用过程宏，命令行用 builder 写，子命令在运行时注册）；`string` 用于运行时生成的子命令名和说明 |
 | image | `rayon`、`default-formats` | 无 | 08 只开需要的格式（PNG、JPEG、WebP…） |
@@ -132,13 +132,13 @@ wgpu v30.0.2
 |---|---|---|---|---|
 | egui | 0.36.2 | 关默认（不要 `default_fonts`） | bae、dep-probe；11、12、13、14、19 | 0.37.0 已发布，egui_dock 0.22.0（2026-11-20）也已支持 `^0.37`，但 epaint 0.37.0 仍用 skrifa 0.44 / harfrust 0.12，升级不能去掉字体重复。epaint 用根 `Cargo.toml` 的 `[patch.crates-io]` 换成 `vendor/epaint`（0.36.2 + 上游 egui#8874 的字体依赖升级，见 `vendor/epaint/BAE-PATCH.md`）；egui 组升到包含 #8874 的版本时删掉补丁 |
 | egui-wgpu | 0.36.2 | 无默认 | bae、dep-probe | 跟 egui。要求 wgpu `^30.0`、winit `^0.30.13`（可选） |
-| egui-winit | 0.36.2 | `clipboard`、`links` | bae（macOS / Windows / Linux / Android） | 跟 egui。要求 winit `^0.30.13`、raw-window-handle `^0.6.2`；Linux 的 target 依赖另开 `x11`、`wayland` |
+| egui-winit | 0.36.2 | `clipboard`、`links` | bae | 跟 egui。要求 winit `^0.30.13`、raw-window-handle `^0.6.2` |
 | egui_dock | 0.21.1 | 默认 | bae；12、13、14 | 最新，要求 egui `^0.36`。`bae-ui`（11）用自己的停靠实现，不用它 |
 | egui_kittest | 0.36.2 | 无默认 | 11、12、13、14（测试） | 跟 egui |
-| winit | 0.30.13 | `rwh_06`；Linux 开 `x11`、`wayland`、`wayland-dlopen`、`wayland-csd-adwaita`，Android 开 `android-native-activity` | bae | 0.30 系列最新；egui-winit / egui-wgpu 0.36.2 要求 `^0.30.13`。0.31 仍是 beta（0.31.0-beta.4） |
+| winit | 0.30.13 | `rwh_06`；Android 的 `apps/bae` 依赖另开 `android-native-activity` | bae | 0.30 系列最新；egui-winit / egui-wgpu 0.36.2 要求 `^0.30.13`。0.31 仍是 beta（0.31.0-beta.4） |
 | raw-window-handle | 0.6.2 | 默认 | 01（bae-gpu 表面）、19 | 最新；wgpu 30 和 egui-winit 0.36 都要求 `^0.6.2` |
 | muda | 0.21.2 | 无默认；Android 用根 `Cargo.toml` 的 `[patch.crates-io]` 换成 `vendor/muda` | bae；11 | 最新。Android 的改动只是把 Linux 空后端的 `cfg` 扩展到 Android（`vendor/muda/BAE-PATCH.md`）。要求 windows-sys `>=0.60, <=0.61`、objc2 `^0.6.1` |
-| rfd | 0.18.0 | 无默认（Linux 的 `apps/bae` 开 `xdg-portal`、`wayland`） | bae（macOS / Windows；Linux；Android 不用） | 最新；用的 objc2 0.6 / objc2-app-kit 0.3 / windows-sys 0.61 都是树里已有的版本，只新增 objc2-uniform-type-identifiers 0.3.2（macOS）。不开 `common-controls-v6`：TaskDialog 需要可执行文件带 comctl32 v6 清单，否则启动时找不到入口 |
+| rfd | 0.18.0 | 无默认（不编 Linux 的 GTK / xdg-portal 后端） | bae（只在 macOS 和 Windows 上依赖；文件 ▸ 打开 / 另存为、未保存修改提示） | 最新；用的 objc2 0.6 / objc2-app-kit 0.3 / windows-sys 0.61 都是树里已有的版本，只新增 objc2-uniform-type-identifiers 0.3.2（macOS）。不开 `common-controls-v6`：TaskDialog 需要可执行文件带 comctl32 v6 清单，否则启动时找不到入口 |
 
 ### Android 平台
 

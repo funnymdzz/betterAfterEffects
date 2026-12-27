@@ -35,7 +35,7 @@ mod mac_panels;
 #[cfg(target_os = "macos")]
 mod mac_quit;
 pub(crate) mod menu;
-#[cfg(not(any(target_os = "macos", windows)))]
+#[cfg(target_os = "android")]
 mod menu_bar;
 mod native_menus;
 mod numpad;
@@ -3976,14 +3976,14 @@ impl Shell {
         let resources = self.app.resources();
         let mut invocations = Vec::new();
         let opening = self.reading.as_ref().map(|job| job.path.as_path());
-        #[cfg(not(any(target_os = "macos", windows)))]
+        #[cfg(target_os = "android")]
         let (menu_bar, mut menu_chosen) = (self.menu.as_ref(), None);
         let output = view.egui_ctx.run_ui(input, |ui| {
-            #[cfg(not(any(target_os = "macos", windows)))]
+            #[cfg(target_os = "android")]
             if let Some(id) = menu_bar.and_then(|menu| menu_bar::show(ui, menu, resources)) {
                 menu_chosen = Some(id);
             }
-            #[cfg(not(any(target_os = "macos", windows)))]
+            #[cfg(target_os = "android")]
             let ui = &mut menu_bar::below(ui);
             invocations = workspace.ui(ui, status, document, resources);
             // A project dropped where no panel took it opens (#866).
@@ -3995,7 +3995,7 @@ impl Shell {
             }
         });
         self.ui_passes += 1;
-        #[cfg(not(any(target_os = "macos", windows)))]
+        #[cfg(target_os = "android")]
         if let Some(id) = menu_chosen {
             let _ = self
                 .proxy

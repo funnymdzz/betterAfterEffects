@@ -429,7 +429,7 @@ pub struct AppMenu {
 
 impl AppMenu {
     /// The menus themselves, for the bar drawn in the window ([`super::menu_bar`]).
-    #[cfg(not(any(target_os = "macos", windows)))]
+    #[cfg(target_os = "android")]
     pub(super) fn native(&self) -> &Menu {
         &self.menu
     }

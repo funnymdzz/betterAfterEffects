@@ -1,8 +1,8 @@
-//! The menu bar drawn in the window, where the system has none (Linux, Android).
+//! The menu bar drawn in the window on Android.
 //!
 //! `menu::AppMenu` keeps the whole menu bar as muda items on every platform: titles, check
-//! marks, what is greyed. On Linux and Android muda draws nothing, so this draws those same
-//! items with egui; a click goes the way of a native menu's (`UserEvent::Menu`). The keys
+//! marks, what is greyed. On Android muda draws nothing, so this draws those same items with
+//! egui; a click goes the way of a native menu's (`UserEvent::Menu`). The keys
 //! need nothing here: no native menu takes them, so they reach the UI's keymap.
 
 use egui::{Button, ScrollArea, Ui, UiBuilder};

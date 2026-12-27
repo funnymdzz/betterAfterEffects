@@ -1,11 +1,12 @@
 #!/usr/bin/env bash
-# The decoder component of tools/media/build-ffmpeg-macos.sh for Linux and Android:
-#   build-ffmpeg-linux-android.sh linux            -> target/ffmpeg-linux/lib/lib*.so.<major>
-#   build-ffmpeg-linux-android.sh android <arch>   -> target/ffmpeg-android-<arch>/lib*.so
-# LGPL, shared, decoders only; versions and checks follow the macOS script.
+# The optional FFmpeg decoder component for Android (LGPL, shared, decoders only):
+#   tools/media/build-ffmpeg-android.sh <aarch64|x86_64>
+# Output: target/ffmpeg-android-<arch>/lib{avutil,swresample,avcodec,avformat}.so
 set -euo pipefail
-platform="${1:?linux or android}"
+arch="${1:?aarch64 or x86_64}"
 root="$(cd "$(dirname "$0")/../.." && pwd)"
+source "$root/tools/android/env.sh" "$arch"
+out="$root/target/ffmpeg-android-$arch"
 version=8.1.3
 dav=dav1d-1.5.5
 work="$(mktemp -d)"
@@ -26,13 +27,7 @@ echo "ca96b1d0ba3f01f55de7231d775892b64994ba061aaeeaaa4f662a390b3abf9e  $dav.tar
 tar -xf "$dav.tar.xz"
 tar -xf source.tar.xz
 
-meson_args=()
-ffmpeg_args=()
-if [[ "$platform" == android ]]; then
-  arch="${2:?aarch64 or x86_64}"
-  source "$root/tools/android/env.sh" "$arch"
-  out="$root/target/ffmpeg-android-$arch"
-  cat > cross.txt <<EOF
+cat > cross.txt <<EOF
 [binaries]
 c = '$TARGET_CC'
 ar = '$TOOLCHAIN/llvm-ar'
@@ -44,25 +39,19 @@ cpu_family = '$arch'
 cpu = '$arch'
 endian = 'little'
 EOF
-  meson_args=(--cross-file cross.txt)
-  ffmpeg_args=(--enable-cross-compile --target-os=android "--arch=$arch" "--cc=$TARGET_CC"
-    "--ar=$TOOLCHAIN/llvm-ar" "--nm=$TOOLCHAIN/llvm-nm" "--ranlib=$TOOLCHAIN/llvm-ranlib"
-    "--strip=$TOOLCHAIN/llvm-strip" --pkg-config=pkg-config
-    "--extra-ldflags=-Wl,-z,max-page-size=16384")
-else
-  [[ "$platform" == linux ]] || { echo "unknown platform: $platform" >&2; exit 2; }
-  out="$root/target/ffmpeg-linux"
-fi
 
 meson setup dav-build "$dav" --prefix="$work/dav" --libdir=lib --buildtype=release \
   --default-library=static -Db_staticpic=true -Denable_tools=false \
-  -Denable_tests=false -Denable_examples=false -Denable_docs=false "${meson_args[@]}"
+  -Denable_tests=false -Denable_examples=false -Denable_docs=false --cross-file cross.txt
 meson install -C dav-build
 export PKG_CONFIG_LIBDIR="$work/dav/lib/pkgconfig"
 unset PKG_CONFIG_PATH
 
 cd "ffmpeg-$version"
-./configure --prefix="$work/ffmpeg" "${ffmpeg_args[@]}" \
+./configure --prefix="$work/ffmpeg" --enable-cross-compile --target-os=android \
+  "--arch=$arch" "--cc=$TARGET_CC" "--ar=$TOOLCHAIN/llvm-ar" "--nm=$TOOLCHAIN/llvm-nm" \
+  "--ranlib=$TOOLCHAIN/llvm-ranlib" "--strip=$TOOLCHAIN/llvm-strip" --pkg-config=pkg-config \
+  --extra-ldflags=-Wl,-z,max-page-size=16384 \
   --disable-everything --disable-static --enable-shared --enable-pic --disable-programs \
   --disable-doc --disable-debug --disable-autodetect --disable-network \
   --disable-gpl --disable-nonfree --disable-version3 --disable-avfilter \
@@ -82,24 +71,8 @@ make -j"$(nproc)"
 make install-libs
 
 rm -rf "$out"
-if [[ "$platform" == android ]]; then
-  mkdir -p "$out"
-  cp -L "$work"/ffmpeg/lib/lib{avutil,swresample,avcodec,avformat}.so "$out/"
-else
-  mkdir -p "$out/lib"
-  for name in avutil.so.60 swresample.so.6 avcodec.so.62 avformat.so.62; do
-    cp -L "$work/ffmpeg/lib/lib$name" "$out/lib/"
-    # The libraries find each other in their own folder.
-    patchelf --set-rpath '$ORIGIN' "$out/lib/lib$name"
-  done
-  readelf -d "$out/lib/libavformat.so.62" | grep -F 'ORIGIN' || exit 1
-  python3 - "$out/lib" <<'PY'
-import ctypes, sys
-for name, abi in [('avutil', 60), ('swresample', 6), ('avcodec', 62), ('avformat', 62)]:
-    lib = ctypes.CDLL(f'{sys.argv[1]}/lib{name}.so.{abi}')
-    assert getattr(lib, name + '_version')() >> 16 == abi
-PY
-fi
+mkdir -p "$out"
+cp -L "$work"/ffmpeg/lib/lib{avutil,swresample,avcodec,avformat}.so "$out/"
 cp COPYING.LGPLv2.1 "$out/LICENSE.txt"
 cp "$work/$dav/COPYING" "$out/LICENSE.dav1d.txt"
 ls -l "$out"

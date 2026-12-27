@@ -1,0 +1,30 @@
+//! The native-activity entry point of the Android application.
+//!
+//! `BaeActivity` loads this library and android-activity calls `android_main` on the
+//! thread that runs BAE. The application itself is the `bae` library, the same code as
+//! the desktop binary.
+
+#![cfg(target_os = "android")]
+
+use jni::JNIEnv;
+use jni::objects::{JClass, JString};
+use jni::sys::jint;
+use winit::platform::android::activity::AndroidApp;
+
+/// Starts BAE in the activity.
+#[unsafe(no_mangle)]
+pub fn android_main(app: AndroidApp) {
+    bae::android::android_main(app);
+}
+
+/// `BaeActivity.nativeInput(int kind, String text)`, on Android's UI thread.
+#[unsafe(no_mangle)]
+extern "system" fn Java_dev_bae_port_BaeActivity_nativeInput<'a>(
+    mut env: JNIEnv<'a>,
+    _class: JClass<'a>,
+    kind: jint,
+    text: JString<'a>,
+) {
+    let text: Option<String> = env.get_string(&text).ok().map(Into::into);
+    bae::android::input(kind, text.as_deref());
+}

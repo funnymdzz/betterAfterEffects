@@ -1036,7 +1036,11 @@ impl Workspace {
             });
             let screen = ui.ctx().content_rect();
             let area = egui::Rect::from_min_max(
-                egui::pos2(screen.left(), screen.top() + bae_ui::titlebar::height()),
+                // (Port: below the menu bar drawn in the window.)
+                egui::pos2(
+                    screen.left(),
+                    ui.max_rect().top() + bae_ui::titlebar::height(),
+                ),
                 screen.max,
             );
             let now = std::time::SystemTime::now()

@@ -25,6 +25,7 @@ exclude = [
     "vendor/epaint",
     "vendor/loro-common",
     "vendor/loro-internal",
+    "vendor/muda",
     "vendor/vello_common",
     "vendor/vello_shaders",
     "vendor/wgpu-core",
@@ -68,6 +69,7 @@ effectcraft-psd = "0.9.2" # Photoshop Type Tool EngineData reader
 rust-motion-psd = { version = "1.1.0", default-features = false }
 # ---- internal crates (path deps; add one line per crate as it lands) ----
 bae-actions = { path = "crates/bae-actions" }
+bae-android-host = { path = "crates/bae-android-host" }
 bae-app = { path = "crates/bae-app" }
 bae-catalog = { path = "crates/bae-catalog" }
 bae-host = { path = "crates/bae-host" }
@@ -105,8 +107,8 @@ bae-effects = { path = "crates/bae-effects" }
 bae-text = { path = "crates/bae-text" }
 
 # ---- GPU, rendering, text (one coherent Linebender/wgpu set) ----
-# Backends: Metal (macOS) + D3D12 (Windows). Vulkan/GLES are opt-in through the
-# `bae-gpu/vulkan` feature (Linux/Android later), not compiled by default.
+# Backends: Metal (macOS) + D3D12 (Windows). Vulkan is enabled by `bae-gpu/vulkan`
+# on Linux and Android; GLES is not compiled.
 wgpu = { version = "30.0.2", default-features = false, features = ["std", "parking_lot", "wgsl", "metal", "dx12"] }
 # Native Metal / D3D12 handle interop for plugins (ARCHITECTURE §14/§15). Must stay
 # on the exact major wgpu uses. Backend features are enabled per target by bae-gpu.
@@ -137,8 +139,8 @@ winit = { version = "0.30.13", default-features = false, features = ["rwh_06"] }
 raw-window-handle = "0.6.2"
 muda = { version = "0.21.2", default-features = false }
 # Native open / save / message dialogs (NSOpenPanel / NSSavePanel / NSAlert,
-# IFileDialog / MessageBoxW). No default features: the Linux GTK / portal backends
-# are not built; the app depends on it only on macOS and Windows.
+# IFileDialog / MessageBoxW; XDG desktop portal on Linux). No default features:
+# the Linux GTK backends are not built.
 rfd = { version = "0.18.0", default-features = false }
 # CEP extension panels in the system WebView (WKWebView / WebView2), created
 # only when a panel opens; no bundled browser (AGENTS.md, ARCHITECTURE §11).
@@ -297,6 +299,9 @@ loro-common = { path = "vendor/loro-common" }
 # just-imported project in the background never holds up an edit on the UI thread.
 # Re-apply on upgrade: vendor/loro-internal/BAE-PATCH.md.
 loro-internal = { path = "vendor/loro-internal" }
+# muda 0.21.2 with Android using its Linux no-op menu backend. Details:
+# vendor/muda/BAE-PATCH.md.
+muda = { path = "vendor/muda" }
 
 # ---------------------------------------------------------------------------
 # Profiles (ARCHITECTURE §11)

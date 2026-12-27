@@ -31,6 +31,10 @@ objc2.workspace = true
 objc2-app-kit = { workspace = true, features = ["NSPasteboard"] }
 objc2-foundation = { workspace = true, features = ["NSArray", "NSData", "NSEnumerator", "NSString"] }
 
+# Android's clipboard is the activity's clipboard (`bae-android-host`).
+[target.'cfg(target_os = "android")'.dependencies]
+bae-android-host.workspace = true
+
 [dev-dependencies]
 tempfile.workspace = true
 

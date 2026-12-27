@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="files_title">文件访问权限</string>
+    <string name="files_message">工程按路径引用素材。BAE 需要“所有文件访问权限”才能打开和保存它们。</string>
+    <string name="files_allow">去开启</string>
+    <string name="new_folder">新建文件夹</string>
+</resources>

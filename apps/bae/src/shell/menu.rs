@@ -428,6 +428,12 @@ pub struct AppMenu {
 }
 
 impl AppMenu {
+    /// The menus themselves, for the bar drawn in the window ([`super::menu_bar`]).
+    #[cfg(not(any(target_os = "macos", windows)))]
+    pub(super) fn native(&self) -> &Menu {
+        &self.menu
+    }
+
     /// Builds the menu bar from the registered menus (`contributed`, AE order);
     /// `actions` are the action ids modules handle.
     pub fn new(contributed: MenuTree, actions: HashSet<String>) -> muda::Result<Self> {

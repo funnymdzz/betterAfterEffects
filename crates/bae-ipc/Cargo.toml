@@ -17,6 +17,10 @@ serde_json.workspace = true
 memmap2.workspace = true
 rustix.workspace = true
 
+# Port: Android has no `shm_open`; frames are shared through a memfd.
+[target.'cfg(target_os = "android")'.dependencies]
+rustix = { workspace = true, features = ["fs"] }
+
 [target.'cfg(windows)'.dependencies]
 uuid.workspace = true
 windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_Security", "Win32_System_Console", "Win32_System_Memory"] }

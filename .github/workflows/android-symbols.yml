@@ -1,5 +1,5 @@
 name: Android symbols of the crashed APK
-# One-off diagnosis: rebuild the APK's library of commit 94af6f7 with its line tables and
+# One-off diagnosis: rebuild the APK's library of commit 94af6f7 with its symbol table and
 # name the frames of the PowerVR crash in bae-warm-up (log/device).
 on:
   push:
@@ -23,7 +23,7 @@ jobs:
           fetch-depth: 0
 
       - name: Sources of the APK that crashed
-        run: git show 94af6f72f9d12773a8a8f72e71aa8436e047942f:port/overlay/apps/bae/src/android.rs > port/overlay/apps/bae/src/android.rs
+        run: git restore --source=94af6f72f9d12773a8a8f72e71aa8436e047942f -- port
 
       - name: Upstream source with the port
         run: bash port/scripts/prepare.sh android
@@ -38,10 +38,10 @@ jobs:
           shared-key: android
           cache-on-failure: true
 
-      - name: Build with line tables (same code as the APK, not stripped)
+      - name: Keep the APK optimization settings and retain symbols
         run: |
           source port/scripts/env.sh
-          export CARGO_PROFILE_RELEASE_DEBUG=line-tables-only
+          sed -i '/^\[profile.release.package.bae\]$/,/^\[profile.release.package.bae-ui\]$/s/^strip = true/strip = false/' upstream/Cargo.toml
           export CARGO_PROFILE_RELEASE_STRIP=false
           export CARGO_PROFILE_RELEASE_SPLIT_DEBUGINFO=off
           android_env "$ARCH"
@@ -58,6 +58,7 @@ jobs:
             | tee symbols.txt
           # The nearest symbol before each address, if the line tables do not match.
           "$tool/llvm-nm" -n --defined-only -C "$lib" > nm.txt
+          test -s nm.txt
           python3 - > nearest.txt <<'PY'
           frames = [0x33ab7cc, 0x32f02f4, 0x32c7f84, 0x32c3a88, 0x332d714, 0x32839e8,
                     0x201ade8, 0x20262c0, 0x1fbec64, 0x1fcde7c, 0x1506f00, 0x152208c, 0x31295c8]

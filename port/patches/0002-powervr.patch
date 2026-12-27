@@ -1,0 +1,32 @@
+diff --git a/crates/bae-gpu/src/warm_up.rs b/crates/bae-gpu/src/warm_up.rs
+--- a/crates/bae-gpu/src/warm_up.rs
++++ b/crates/bae-gpu/src/warm_up.rs
+@@ -105,6 +105,19 @@
+ /// wait for the user last, logs the time of each and the total, and requests a
+ /// redraw after each task.
+ pub fn spawn(gpu: Arc<GpuContext>, mut tasks: Vec<Arc<dyn WarmUp>>) {
++    // Pixel 10: PowerVR's fragment compiler can segfault in vkCreateGraphicsPipelines.
++    // Avoid speculative batches; leave the on-demand pipeline caches and service
++    // initialization (audio, fonts, tracking, etc.) intact.
++    #[cfg(target_os = "android")]
++    if gpu.adapter_info().backend == wgpu::Backend::Vulkan
++        && (gpu.adapter_info().vendor == 0x1010
++            || gpu.adapter_info().name.to_ascii_lowercase().contains("powervr"))
++    {
++        tracing::info!("PowerVR: using on-demand compositor and effect pipelines");
++        tasks.retain(|task| !matches!(task.name(),
++            "compositor" | "compositor (blend modes)" | "effects"));
++    }
++
+     tasks.sort_by_key(|t| (t.waits(), t.priority()));
+     RUNNING.store(true, Ordering::Release);
+     let spawned = std::thread::Builder::new()
+@@ -119,6 +132,8 @@
+                     give_way();
+                 }
+                 let t = Instant::now();
++                #[cfg(target_os = "android")]
++                tracing::info!("warm-up starting: {}", task.name());
+                 if let Err(e) = task.run(&gpu) {
+                     tracing::warn!("warm-up {}: {e}", task.name());
+                 }

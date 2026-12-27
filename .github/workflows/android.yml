@@ -59,7 +59,7 @@ jobs:
       - name: Build
         run: |
           source tools/android/env.sh "$ARCH"
-          cargo build --release -p bae-android --target "$RUST_TARGET"
+          cargo build --release --locked -p bae-android --target "$RUST_TARGET"
 
       - uses: actions/cache@v4
         with:

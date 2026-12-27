@@ -52,8 +52,6 @@ EOF
     "--extra-ldflags=-Wl,-z,max-page-size=16384")
 else
   out="$root/build/ffmpeg/linux"
-  # The libraries find each other in their own folder.
-  ffmpeg_args=("--extra-ldsoflags=-Wl,-rpath,\\\$\$ORIGIN")
 fi
 
 meson setup dav-build "$dav" --prefix="$work/dav" --libdir=lib --buildtype=release \
@@ -91,8 +89,10 @@ else
   mkdir -p "$out/lib"
   for name in avutil.so.60 swresample.so.6 avcodec.so.62 avformat.so.62; do
     cp -L "$work/ffmpeg/lib/lib$name" "$out/lib/"
+    # The libraries find each other in their own folder.
+    patchelf --set-rpath '$ORIGIN' "$out/lib/lib$name"
   done
-  readelf -d "$out/lib/libavformat.so.62" | grep -F 'ORIGIN'
+  readelf -d "$out/lib/libavformat.so.62" | grep -F 'ORIGIN' || exit 1
   python3 - "$out/lib" <<'PY'
 import ctypes, sys
 for name, abi in [('avutil', 60), ('swresample', 6), ('avcodec', 62), ('avformat', 62)]:

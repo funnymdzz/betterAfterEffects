@@ -296,17 +296,21 @@ index 4f58dd4..a240584 100644
          .ok()
          .map(|d| d.data.join("Decoders").join("ffmpeg"))
 diff --git a/crates/bae-media/src/component/ffi.rs b/crates/bae-media/src/component/ffi.rs
-index d980109..c287c20 100644
+index d980109..aab7438 100644
 --- a/crates/bae-media/src/component/ffi.rs
 +++ b/crates/bae-media/src/component/ffi.rs
-@@ -211,9 +211,23 @@ unsafe fn library(dir: &Path, name: &str, major: u32) -> Option<Library> {
+@@ -211,9 +211,25 @@ unsafe fn library(dir: &Path, name: &str, major: u32) -> Option<Library> {
              .ok()
              .map(Into::into)
      }
 -    #[cfg(not(windows))]
+-    // SAFETY: the trusted component uses an absolute path and loader-relative install names.
+-    unsafe { Library::new(dir.join("lib").join(format!("lib{name}.{major}.dylib"))) }.ok()
 +    #[cfg(target_vendor = "apple")]
-     // SAFETY: the trusted component uses an absolute path and loader-relative install names.
-     unsafe { Library::new(dir.join("lib").join(format!("lib{name}.{major}.dylib"))) }.ok()
++    {
++        // SAFETY: the trusted component uses an absolute path and loader-relative install names.
++        unsafe { Library::new(dir.join("lib").join(format!("lib{name}.{major}.dylib"))) }.ok()
++    }
 +    #[cfg(not(any(windows, target_vendor = "apple")))]
 +    {
 +        // An APK holds only files named `lib*.so`, all in one folder.

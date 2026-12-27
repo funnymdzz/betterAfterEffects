@@ -1,6 +1,8 @@
 name: Resolve lock file
 
 on:
+  push:
+    branches: [wip-lock]
   workflow_dispatch:
 
 permissions:

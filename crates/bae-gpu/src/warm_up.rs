@@ -111,11 +111,19 @@ pub fn spawn(gpu: Arc<GpuContext>, mut tasks: Vec<Arc<dyn WarmUp>>) {
     #[cfg(target_os = "android")]
     if gpu.adapter_info().backend == wgpu::Backend::Vulkan
         && (gpu.adapter_info().vendor == 0x1010
-            || gpu.adapter_info().name.to_ascii_lowercase().contains("powervr"))
+            || gpu
+                .adapter_info()
+                .name
+                .to_ascii_lowercase()
+                .contains("powervr"))
     {
         tracing::info!("PowerVR: using on-demand compositor and effect pipelines");
-        tasks.retain(|task| !matches!(task.name(),
-            "compositor" | "compositor (blend modes)" | "effects"));
+        tasks.retain(|task| {
+            !matches!(
+                task.name(),
+                "compositor" | "compositor (blend modes)" | "effects"
+            )
+        });
     }
 
     tasks.sort_by_key(|t| (t.waits(), t.priority()));

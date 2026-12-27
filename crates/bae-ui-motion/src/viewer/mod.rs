@@ -143,7 +143,12 @@ fn clipboard_image(image: bae_gpu::transfer::ImageData, actions: Option<bae_ui::
                         .unwrap_or(0)
                         .min(255) as u8
                 };
-                pixels.extend_from_slice(&[straight(px[0]), straight(px[1]), straight(px[2]), px[3]]);
+                pixels.extend_from_slice(&[
+                    straight(px[0]),
+                    straight(px[1]),
+                    straight(px[2]),
+                    px[3],
+                ]);
             }
         }
         let copied = std::thread::Builder::new()

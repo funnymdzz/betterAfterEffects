@@ -51,8 +51,7 @@ mod platform {
                 NEXT.fetch_add(1, Ordering::Relaxed)
             );
             #[cfg(target_os = "android")]
-            let fd =
-                rustix::fs::memfd_create(&name[1..], rustix::fs::MemfdFlags::CLOEXEC)?;
+            let fd = rustix::fs::memfd_create(&name[1..], rustix::fs::MemfdFlags::CLOEXEC)?;
             #[cfg(not(target_os = "android"))]
             let fd = shm::open(
                 &*name,

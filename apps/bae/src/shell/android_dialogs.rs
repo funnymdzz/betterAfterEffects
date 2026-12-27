@@ -19,9 +19,15 @@ pub(super) fn pick_project() -> Option<PathBuf> {
 }
 
 pub(super) fn pick_save_path(name: &str, directory: Option<&Path>) -> Option<PathBuf> {
-    let path = pick(Pick::Save, tr("Save As"), &strings(SAVE), directory, Some(name))?
-        .into_iter()
-        .next()?;
+    let path = pick(
+        Pick::Save,
+        tr("Save As"),
+        &strings(SAVE),
+        directory,
+        Some(name),
+    )?
+    .into_iter()
+    .next()?;
     super::dialogs::with_extension(path, SAVE)
 }
 
@@ -31,18 +37,13 @@ pub(super) fn open(request: &OpenRequest) -> Vec<PathBuf> {
     } else {
         Pick::File
     };
-    pick(
-        mode,
-        &request.title,
-        &choices(&request.filters),
-        None,
-        None,
-    )
-    .unwrap_or_default()
+    pick(mode, &request.title, &choices(&request.filters), None, None).unwrap_or_default()
 }
 
 pub(super) fn pick_folder(title: &str, initial: Option<&Path>) -> Option<PathBuf> {
-    pick(Pick::Folder, title, &[], initial, None)?.into_iter().next()
+    pick(Pick::Folder, title, &[], initial, None)?
+        .into_iter()
+        .next()
 }
 
 pub(super) fn save(request: &SaveRequest) -> Option<PathBuf> {
@@ -69,9 +70,15 @@ pub(super) fn pick_skin() -> Option<PathBuf> {
 }
 
 pub(super) fn save_skin(name: &str) -> Option<PathBuf> {
-    let path = pick(Pick::Save, tr("BAE Skin"), &strings(&["toml"]), None, Some(name))?
-        .into_iter()
-        .next()?;
+    let path = pick(
+        Pick::Save,
+        tr("BAE Skin"),
+        &strings(&["toml"]),
+        None,
+        Some(name),
+    )?
+    .into_iter()
+    .next()?;
     super::dialogs::with_extension(path, &["toml"])
 }
 
@@ -106,7 +113,10 @@ fn pick(
 }
 
 fn strings(extensions: &[&str]) -> Vec<String> {
-    extensions.iter().map(|extension| (*extension).to_owned()).collect()
+    extensions
+        .iter()
+        .map(|extension| (*extension).to_owned())
+        .collect()
 }
 
 /// The extensions a picker request allows; empty means any file.

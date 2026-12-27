@@ -684,25 +684,22 @@ fn find_system_ui_fonts_uncached() -> Vec<SystemFont> {
             .iter()
             .find_map(|n| collection.family_by_name(n).map(|f| f.id()))
     };
-    let ui = ui
-        .first()
-        .copied()
-        .or_else(|| {
-            named(
-                &mut collection,
-                &[
-                    "SF Pro",
-                    "Helvetica Neue",
-                    "Segoe UI",
-                    "Roboto",
-                    "Noto Sans",
-                    "Ubuntu",
-                    "Cantarell",
-                    "DejaVu Sans",
-                    "Liberation Sans",
-                ],
-            )
-        });
+    let ui = ui.first().copied().or_else(|| {
+        named(
+            &mut collection,
+            &[
+                "SF Pro",
+                "Helvetica Neue",
+                "Segoe UI",
+                "Roboto",
+                "Noto Sans",
+                "Ubuntu",
+                "Cantarell",
+                "DejaVu Sans",
+                "Liberation Sans",
+            ],
+        )
+    });
     let cjk = cjk.first().copied().or_else(|| {
         named(
             &mut collection,

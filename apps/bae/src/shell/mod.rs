@@ -63,8 +63,8 @@ mod window_state;
 #[cfg(all(test, any(target_os = "macos", windows)))]
 pub(crate) use menu::undo_redo_text;
 
-use std::process::ExitCode;
 use std::path::PathBuf;
+use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -2788,14 +2788,12 @@ impl Shell {
                 let folder = self.workspace.chosen_folder();
                 folder.map(|f| folders::without(draft, &f))
             }
-            ADD => {
-                dialogs::pick_folder(
-                    self.view.as_ref().map(|view| view.window.as_ref()),
-                    tr("Choose Folder..."),
-                    None,
-                )
-                .map(|folder| folders::with(draft, &folder))
-            }
+            ADD => dialogs::pick_folder(
+                self.view.as_ref().map(|view| view.window.as_ref()),
+                tr("Choose Folder..."),
+                None,
+            )
+            .map(|folder| folders::with(draft, &folder)),
             _ => return false,
         };
         if let Some(text) = changed {

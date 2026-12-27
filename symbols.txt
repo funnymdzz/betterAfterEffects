@@ -1,0 +1,42 @@
+<wgpu_hal::vulkan::Device as wgpu_hal::Device>::get_acceleration_structure_build_sizes
+wgpu_hal.f8a5c4b60b9cb19f-cgu.00:0
+<wgpu_hal::vulkan::CommandEncoder as wgpu_hal::dynamic::command::DynCommandEncoder>::transition_textures
+wgpu_core.1b805e161d93bb9a-cgu.04:0
+<wgpu_core::device::resource::Device>::new
+wgpu_core.1b805e161d93bb9a-cgu.01:0
+<wgpu_core::device::resource::Device>::create_render_pipeline_inner
+wgpu_core.1b805e161d93bb9a-cgu.01:0
+<wgpu_core::global::Global>::adapter_drop
+wgpu_core.1b805e161d93bb9a-cgu.08:0
+<wgpu_core::pipeline::CreateShaderModuleError as core::clone::Clone>::clone
+wgpu.a35f05030a6ed0f0-cgu.00:0
+<bae_render::exec::area::Pyramids>::of
+bae_render.ca0cdf639e3b1937-cgu.09:0
+bae_render::display_color::lut_declarations
+bae_render.ca0cdf639e3b1937-cgu.09:0
+<bae_render::gpu::Pipelines>::textures
+bae_render.ca0cdf639e3b1937-cgu.06:0
+<bae_render::module::parse_bitrate as clap_builder::builder::value_parser::TypedValueParser>::parse_ref
+bae_render.ca0cdf639e3b1937-cgu.06:0
+<arc_swap::strategy::hybrid::HybridStrategy<arc_swap::strategy::hybrid::DefaultConfig> as arc_swap::strategy::sealed::InnerStrategy<alloc::sync::Arc<bae_app::registry::State<bae_platform::cli::CliSubcommand>>>>::load::{closure#0} (.llvm.8750039678259056581)
+bae_gpu.dc30c20dcb6fa0fe-cgu.04:0
+bae_gpu::warm_up::give_way
+bae_gpu.dc30c20dcb6fa0fe-cgu.12:0
+core::sync::atomic::atomic_load::<*mut core::io::error::OsFunctions, false>
+/rustc/20ddd01716a87c0fcf06ae4752d85a4abc15bcdf/library/core/src/sync/atomic.rs:4319
+<core::sync::atomic::Atomic<*mut core::io::error::OsFunctions>>::load
+/rustc/20ddd01716a87c0fcf06ae4752d85a4abc15bcdf/library/core/src/sync/atomic.rs:1855
+core::io::error::os_functions::set_functions
+/rustc/20ddd01716a87c0fcf06ae4752d85a4abc15bcdf/library/core/src/io/error/os_functions_atomic.rs:40
+<core::io::error::Error>::from_raw_os_error_with_functions
+/rustc/20ddd01716a87c0fcf06ae4752d85a4abc15bcdf/library/core/src/io/error.rs:281
+<core::io::error::Error>::from_raw_os_error
+/rustc/20ddd01716a87c0fcf06ae4752d85a4abc15bcdf/library/std/src/io/error.rs:81
+<core::io::error::Error>::last_os_error
+/rustc/20ddd01716a87c0fcf06ae4752d85a4abc15bcdf/library/std/src/io/error.rs:44
+std::sys::pal::unix::cvt::<isize>
+/rustc/20ddd01716a87c0fcf06ae4752d85a4abc15bcdf/library/std/src/sys/pal/unix/mod.rs:240
+<std::sys::net::connection::socket::TcpStream>::write
+/rustc/20ddd01716a87c0fcf06ae4752d85a4abc15bcdf/library/std/src/sys/net/connection/socket/mod.rs:445
+<&std::net::tcp::TcpStream as core::io::write::Write>::write
+/rustc/20ddd01716a87c0fcf06ae4752d85a4abc15bcdf/library/std/src/net/tcp.rs:741

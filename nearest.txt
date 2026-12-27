@@ -1,0 +1,13 @@
+0x33ab7cc  <wgpu_hal::vulkan::Device as wgpu_hal::Device>::get_acceleration_structure_build_sizes  +0x95c
+0x32f02f4  <wgpu_hal::vulkan::CommandEncoder as wgpu_hal::dynamic::command::DynCommandEncoder>::transition_textures  +0xe8
+0x32c7f84  <wgpu_core::device::resource::Device>::new  +0x300
+0x32c3a88  <wgpu_core::device::resource::Device>::create_render_pipeline_inner  +0x8f0
+0x332d714  <wgpu_core::global::Global>::adapter_drop  +0x10c
+0x32839e8  <wgpu_core::pipeline::CreateShaderModuleError as core::clone::Clone>::clone  +0x880
+0x201ade8  <bae_render::exec::area::Pyramids>::of  +0x1f8
+0x20262c0  bae_render::display_color::lut_declarations  +0x1d8
+0x1fbec64  <bae_render::gpu::Pipelines>::textures  +0x464
+0x1fcde7c  <bae_render::module::parse_bitrate as clap_builder::builder::value_parser::TypedValueParser>::parse_ref  +0x238
+0x1506f00  <arc_swap::strategy::hybrid::HybridStrategy<arc_swap::strategy::hybrid::DefaultConfig> as arc_swap::strategy::sealed::InnerStrategy<alloc::sync::Arc<bae_app::registry::State<bae_platform::cli::CliSubcommand>>>>::load::{closure#0} (.llvm.8750039678259056581)  +0xd0
+0x152208c  bae_gpu::warm_up::give_way  +0x38
+0x31295c8  <&std::net::tcp::TcpStream as core::io::write::Write>::write  +0x30

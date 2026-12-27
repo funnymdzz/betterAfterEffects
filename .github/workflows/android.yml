@@ -77,6 +77,20 @@ jobs:
           path: build/dist/*.apk
           if-no-files-found: error
 
+      - name: Publish the APK for phones
+        if: ${{ github.ref == 'refs/heads/port' && success() }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          apk="$(ls build/dist/*.apk)"
+          if gh release view android-latest >/dev/null 2>&1; then
+            gh release upload android-latest "$apk" --clobber
+          else
+            gh release create android-latest "$apk" --prerelease \
+              --title "Android (latest build)" \
+              --notes "The latest arm64 APK built by Actions."
+          fi
+
       - name: Publish the log
         if: always()
         env:

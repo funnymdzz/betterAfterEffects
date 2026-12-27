@@ -19,6 +19,8 @@ jobs:
       ARCH: aarch64
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Sources of the APK that crashed
         run: git show 94af6f72f9d12773a8a8f72e71aa8436e047942f:port/overlay/apps/bae/src/android.rs > port/overlay/apps/bae/src/android.rs

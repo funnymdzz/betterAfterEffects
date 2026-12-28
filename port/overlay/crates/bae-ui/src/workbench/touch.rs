@@ -6,16 +6,34 @@ static CLASSIC_ZOOM: OnceLock<f32> = OnceLock::new();
 
 /// Called once when the Android window obtains its density.
 pub fn init(zoom: f32) {
-    CLASSIC_ZOOM.get_or_init(|| {
-        crate::i18n::register(&[
+    let _ = CLASSIC_ZOOM.set(zoom);
+}
+
+// Short phone labels must not override the desktop menu's translations.
+fn phone_label(en: &str) -> &str {
+    if crate::i18n::lang() != crate::i18n::Lang::En {
+        const LABELS: &[(&str, &str)] = &[
             ("Classic UI", "经典界面"), ("Touch UI", "触控界面"),
             ("Canvas", "画布"), ("Media", "项目"), ("Tracks", "时间线"),
             ("Adjust", "属性"), ("FX", "效果"), ("FX Edit", "效果控件"),
             ("Expand", "展开"), ("Split view", "分屏"), ("Play/Stop", "播放/停"),
             ("+ Comp", "新建合成"), ("+ Media", "导入"),
-        ]);
-        zoom
-    });
+            ("Edit tools", "编辑"), ("New layer", "新建图层"), ("Layer edits", "剪辑"),
+            ("Keyframes", "关键帧"), ("Back", "返回"), ("Fit canvas", "适配画布"),
+            ("Text", "文本"), ("Solid", "纯色"), ("Shape", "形状"), ("Null", "空对象"),
+            ("Light", "灯光"), ("Camera", "摄像机"), ("Adjustment", "调整图层"),
+            ("Duplicate", "复制图层"), ("Split layer", "拆分图层"),
+            ("Trim start", "裁剪入点"), ("Trim end", "裁剪出点"),
+            ("To start", "到开头"), ("To end", "到末尾"),
+            ("Prev key", "上一关键帧"), ("Next key", "下一关键帧"),
+            ("+ Position", "+ 位置"), ("+ Scale", "+ 缩放"), ("+ Rotation", "+ 旋转"),
+            ("+ Opacity", "+ 不透明度"), ("+ Anchor", "+ 锚点"), ("Easy Ease", "缓动"),
+        ];
+        if let Some((_, text)) = LABELS.iter().find(|(key, _)| *key == en) {
+            return text;
+        }
+    }
+    tr(en)
 }
 
 fn classic_id() -> egui::Id { egui::Id::new("bae.classic") }
@@ -29,7 +47,7 @@ pub fn enabled(ctx: &Context) -> bool {
 pub fn switch(ui: &mut Ui) {
     let touch = enabled(ui.ctx());
     let label = if touch { "Classic UI" } else { "Touch UI" };
-    if ui.button(tr(label)).clicked() {
+    if ui.button(phone_label(label)).clicked() {
         ui.ctx().data_mut(|d| d.insert_temp(classic_id(), touch));
         ui.ctx().set_zoom_factor(if touch { CLASSIC_ZOOM.get().copied().unwrap_or(0.6) } else { 1.0 });
     }
@@ -47,8 +65,68 @@ const TABS: [(&str, &str); 5] = [
 ];
 
 fn key(ui: &mut Ui, label: &str, width: f32, active: bool) -> bool {
-    let text = egui::RichText::new(tr(label)).size(14.0);
+    let text = egui::RichText::new(phone_label(label)).size(14.0);
     ui.add(egui::Button::new(text).selected(active).min_size(vec2(width, 48.0))).clicked()
+}
+
+// A single page replaces the editing area, never the navigation strip. Closing a
+// page consumes the tap; the underlying timeline is not hit-tested that frame.
+fn edit_page(ui: &mut Ui, rect: Rect, tab: &mut usize, modal: bool) -> Option<Invocation> {
+    let mut page = ui.new_child(egui::UiBuilder::new().id_salt("touch-tools").max_rect(rect));
+    page.set_clip_rect(rect.intersect(ui.clip_rect()));
+    page.spacing_mut().item_spacing = vec2(4.0, 4.0);
+    page.spacing_mut().button_padding.x = 2.0;
+    if modal { page.disable(); }
+    page.horizontal(|ui| {
+        for (index, title) in ["New layer", "Layer edits", "Keyframes"].into_iter().enumerate() {
+            if key(ui, title, ((rect.width() - 8.0) / 3.0).floor(), index == *tab) {
+                *tab = index;
+            }
+        }
+    });
+    let commands = match *tab {
+        0 => [
+            ("Text", "text"), ("Shape", "shape"), ("Solid", "solid"), ("Null", "null"),
+            ("Adjustment", "adjustment"), ("Light", "light"), ("Camera", "camera"),
+            ("+ Comp", "motion.new_comp"),
+        ],
+        1 => [
+            ("Duplicate", "motion.duplicate"), ("Split layer", "motion.split"),
+            ("Trim start", "motion.trim_in"), ("Trim end", "motion.trim_out"),
+            ("To start", "motion.go_start"), ("To end", "motion.go_end"),
+            ("Fit canvas", "motion.viewer.fit_up_to_100"), ("+ Media", "motion.file.import_file"),
+        ],
+        _ => [
+            ("Prev key", "motion.prev_key"), ("Next key", "motion.next_key"),
+            ("+ Position", "transform:position"), ("+ Scale", "transform:scale"),
+            ("+ Rotation", "transform:rotation"), ("+ Opacity", "transform:opacity"),
+            ("+ Anchor", "transform:anchor_point"), ("Easy Ease", "motion.ease"),
+        ],
+    };
+    let mut choice = None;
+    egui::ScrollArea::vertical().id_salt(("tool-list", *tab)).show(&mut page, |ui| {
+        let cols = if rect.width() >= 500.0 { 4 } else { 2 };
+        let width = ((ui.available_width() + 4.0) / cols as f32).floor() - 4.0;
+        for row in commands.chunks(cols) {
+            ui.horizontal(|ui| {
+                for &(label, value) in row {
+                    if key(ui, label, width, false) {
+                        use serde_json::json;
+                        choice = Some(match value {
+                            "motion.ease" => Invocation::with_params(value, json!({"mode":"easy_ease"})),
+                            v if v.starts_with("motion.") => Invocation::new(v),
+                            // Add and reveal, never toggle off an existing key on a second tap.
+                            v if v.starts_with("transform:") => Invocation::with_params(
+                                "motion.toggle_key", json!({"attr":v, "only":true}),
+                            ),
+                            kind => Invocation::with_params("motion.new_layer", json!({"kind":kind})),
+                        });
+                    }
+                }
+            });
+        }
+    });
+    choice
 }
 
 impl Workbench {
@@ -58,6 +136,10 @@ impl Workbench {
             panel: "timeline", expanded: false,
         });
         let full = ui.max_rect();
+        let tools_id = id.with("tools");
+        let (mut tools, mut tab) = ui.ctx().data(|d| {
+            d.get_temp::<(bool, usize)>(tools_id).unwrap_or_default()
+        });
         let mut body = full;
         body.max.y -= 102.0;
         let bar = Rect::from_min_max(body.left_bottom(), full.max);
@@ -66,16 +148,22 @@ impl Workbench {
         nav.spacing_mut().item_spacing = vec2(2.0, 2.0);
         nav.spacing_mut().button_padding.x = 3.0;
         if modal { nav.disable(); }
-        egui::ScrollArea::horizontal().id_salt("commands").max_height(50.0).show(&mut nav, |ui| {
-            ui.horizontal(|ui| {
+        nav.horizontal(|ui| {
+            // Keep the tools toggle within reach even after scrolling to the frame keys.
+            if key(ui, if tools { "Back" } else { "Edit tools" }, 56.0, tools) {
+                tools = !tools;
+            }
+            egui::ScrollArea::horizontal().id_salt("commands").max_height(50.0).show(ui, |ui| {
                 let label = if view.expanded { "Split view" } else { "Expand" };
                 if key(ui, label, 62.0, view.expanded) {
+                    tools = false;
                     if view.panel == "composition" { view.panel = "timeline"; }
                     view.expanded = !view.expanded;
                 }
                 for (label, action) in [
                     ("Play/Stop", "motion.play"), ("Undo", ids::UNDO), ("Redo", ids::REDO),
-                    ("Save", ids::SAVE), ("+ Comp", "motion.new_comp"),
+                    ("Save", ids::SAVE), ("Fit canvas", "motion.viewer.fit_up_to_100"),
+                    ("+ Comp", "motion.new_comp"),
                     ("+ Media", "motion.file.import_file"),
                 ] {
                     if key(ui, label, 52.0, false) {
@@ -90,6 +178,7 @@ impl Workbench {
                     }
                 }
                 if key(ui, "FX Edit", 64.0, view.panel == "effect_controls") {
+                    tools = false;
                     view = View { panel: "effect_controls", expanded: false };
                 }
             });
@@ -99,12 +188,31 @@ impl Workbench {
             for (panel, label) in TABS {
                 let active = view.panel == panel || (panel == "effects" && view.panel == "effect_controls");
                 if key(ui, label, width, active) {
+                    tools = false;
                     view = View { panel, expanded: panel == "composition" };
                 }
             }
         });
-        ui.ctx().data_mut(|d| d.insert_temp(id, view));
         if body.height() < 1.0 { return; }
+        let showing_tools = tools;
+        let mut preview = None;
+        if showing_tools && body.height() >= 420.0 {
+            let mut canvas = body;
+            body.min.y = body.bottom() - 272.0;
+            canvas.max.y = body.top() - 2.0;
+            preview = Some(canvas);
+        }
+        if tools && let Some(inv) = edit_page(ui, body, &mut tab, modal) {
+            tools = false;
+            view = View { panel: "timeline", expanded: false };
+            self.requests.invocations.push(inv);
+            ui.ctx().request_repaint();
+        }
+        ui.ctx().data_mut(|d| {
+            d.insert_temp(id, view);
+            d.insert_temp(tools_id, (tools, tab));
+        });
+        self.touch_focus = Some(PanelId::new(view.panel));
 
         let kinds = self.kinds.snapshot();
         let mut host = Host {
@@ -123,6 +231,10 @@ impl Workbench {
             page.set_clip_rect(rect.intersect(ui.clip_rect()));
             host.ui(&mut page, &PanelId::new(name));
         };
+        if showing_tools {
+            if let Some(canvas) = preview { draw("composition", canvas); }
+            return;
+        }
         if !view.expanded && (body.width() >= 540.0 || body.height() >= 320.0) {
             let mut canvas = body;
             if body.width() > body.height() && body.width() >= 540.0 {

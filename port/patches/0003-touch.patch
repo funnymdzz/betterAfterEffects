@@ -40,7 +40,7 @@ index a9f4385356..006d2dbe75 100644
 +                    let (_, rect) = ui.allocate_space(vec2(width, row_height));
                      // Keyed by the item, so a press and its release (and the
 diff --git a/crates/bae-ui-motion/src/timeline/mod.rs b/crates/bae-ui-motion/src/timeline/mod.rs
-index 39987307ef..8443f3f3f4 100644
+index 39987307ef..d0ab865eb6 100644
 --- a/crates/bae-ui-motion/src/timeline/mod.rs
 +++ b/crates/bae-ui-motion/src/timeline/mod.rs
 @@ -76,2 +76,7 @@ const FRAME_INTERPOLATOR_ID: &str = "bae.render/frame-interpolator";
@@ -56,26 +56,54 @@ index 39987307ef..8443f3f3f4 100644
 -            let lines = ((height / ROW_H).ceil() as usize)
 +            let lines = ((height / row_height(ui)).ceil() as usize)
                  .max(hard_lines)
-@@ -1894,2 +1899,3 @@ impl TimelinePanel {
+@@ -1655,2 +1660,27 @@ impl TimelinePanel {
+         let graph_area = Rect::from_min_max(pos2(graph_left, full.top()), full.max);
++        #[cfg(target_os = "android")]
++        if bae_ui::workbench::touch::enabled(ui.ctx())
++            && !bae_ui::panel::modal_open(ui.ctx())
++            && let Some(touch) = ui.input(|i| {
++                i.pointer.press_origin().filter(|p| graph_area.contains(*p))?;
++                i.multi_touch()
++            })
++        {
++            // Keep the time under the previous midpoint beneath the moving fingers.
++            ui.disable();
++            let factor = touch.zoom_delta;
++            let duration = info.duration.0 as f64;
++            let minimum = (info.frame_duration().0 * 10) as f64;
++            if factor.is_finite() && factor > 0.0 && duration > minimum {
++                let x = touch.center_pos.x;
++                let time = axis.t(x - touch.translation_delta.x);
++                let span = axis.span.0 as f64 / f64::from(factor);
++                self.zoom = 1.0 - ((span - minimum) / (duration - minimum))
++                    .clamp(0.0, 1.0).cbrt() as f32;
++                let next = self.axis(&info, graph_left, graph_w);
++                self.scroll = time - (next.t(x) - next.start);
++                axis = self.axis(&info, graph_left, graph_w);
++                ui.ctx().request_repaint();
++            }
++        }
+         let notches = wheel::zoom_notches(ui, full);
+@@ -1894,2 +1924,3 @@ impl TimelinePanel {
          // X: the first selected layer's row at the top.
 +        let stride = row_height(ui);
          if std::mem::take(&mut self.scroll_to_selected) {
-@@ -1899,3 +1905,3 @@ impl TimelinePanel {
+@@ -1899,3 +1930,3 @@ impl TimelinePanel {
              }) {
 -                area = area.vertical_scroll_offset(i as f32 * ROW_H);
 +                area = area.vertical_scroll_offset(i as f32 * stride);
              }
-@@ -1908,3 +1914,3 @@ impl TimelinePanel {
+@@ -1908,3 +1939,3 @@ impl TimelinePanel {
          );
 -        let scrolled = area.show_rows(&mut child, ROW_H, rows.len(), |ui, range| {
 +        let scrolled = area.show_rows(&mut child, stride, rows.len(), |ui, range| {
              let mut outline = ui.new_child(egui::UiBuilder::new().id_salt("outline_rows"));
-@@ -1916,3 +1922,3 @@ impl TimelinePanel {
+@@ -1916,3 +1947,3 @@ impl TimelinePanel {
                  let row = &rows[i];
 -                let (rect, _) = ui.allocate_exact_size(vec2(full.width(), ROW_H), Sense::hover());
 +                let (rect, _) = ui.allocate_exact_size(vec2(full.width(), stride), Sense::hover());
                  if outline.rect_contains_pointer(rect.with_max_x(graph_left)) {
-@@ -1984,3 +1990,3 @@ impl TimelinePanel {
+@@ -1984,3 +2015,3 @@ impl TimelinePanel {
          let rows_bottom =
 -            scrolled.inner_rect.top() + rows.len() as f32 * ROW_H - scrolled.state.offset.y;
 +            scrolled.inner_rect.top() + rows.len() as f32 * stride - scrolled.state.offset.y;
@@ -99,6 +127,18 @@ index 67c26e3fb4..657c34afe8 100644
 -                Rect::from_min_max(pos2(field.left(), field.bottom() - ROW_H), field.max);
 +                Rect::from_min_max(pos2(field.left(), field.bottom() - stride), field.max);
              field.max.y = annotation.top();
+diff --git a/crates/bae-ui-motion/src/viewer/mod.rs b/crates/bae-ui-motion/src/viewer/mod.rs
+index bf328c364f..ce64073d77 100644
+--- a/crates/bae-ui-motion/src/viewer/mod.rs
++++ b/crates/bae-ui-motion/src/viewer/mod.rs
+@@ -1421,2 +1421,7 @@ impl Panel for CompositionViewer {
+         if let Some(touch) = pinch {
++            // Move the previous midpoint to the current one before zooming around it.
++            #[cfg(target_os = "android")]
++            if bae_ui::workbench::touch::enabled(ui.ctx()) {
++                self.pan += touch.translation_delta;
++            }
+             if touch.zoom_delta != 1.0 {
 diff --git a/crates/bae-ui/src/dialog.rs b/crates/bae-ui/src/dialog.rs
 index e290f1f006..acb39f8b35 100644
 --- a/crates/bae-ui/src/dialog.rs
@@ -114,7 +154,7 @@ index e290f1f006..acb39f8b35 100644
 +    };
      let shown = w.show(ctx, |ui| {
 diff --git a/crates/bae-ui/src/workbench.rs b/crates/bae-ui/src/workbench.rs
-index d2ff154c69..8af7ab7f20 100644
+index d2ff154c69..53bef1f61b 100644
 --- a/crates/bae-ui/src/workbench.rs
 +++ b/crates/bae-ui/src/workbench.rs
 @@ -17,2 +17,4 @@
@@ -122,7 +162,31 @@ index d2ff154c69..8af7ab7f20 100644
 +#[cfg(target_os = "android")]
 +pub mod touch;
  mod workspaces;
-@@ -754,2 +756,13 @@ impl Workbench {
+@@ -133,2 +135,4 @@ const AE_TOOLS: [(Icon, &str); 18] = [
+ pub struct Workbench {
++    #[cfg(target_os = "android")]
++    touch_focus: Option<PanelId>,
+     dock: Dock,
+@@ -334,2 +338,4 @@ impl Workbench {
+         let mut wb = Workbench {
++            #[cfg(target_os = "android")]
++            touch_focus: None,
+             dock: Dock::new(crate::dock::Node::tabs(&[])),
+@@ -429,2 +435,6 @@ impl Workbench {
+     pub fn focused_panel(&self) -> Option<&PanelId> {
++        #[cfg(target_os = "android")]
++        if self.touch_focus.is_some() {
++            return self.touch_focus.as_ref();
++        }
+         self.dock.focused_panel()
+@@ -742,2 +752,6 @@ impl Workbench {
+         ime_undo_before(ui.ctx());
++        #[cfg(target_os = "android")]
++        if !touch::enabled(ui.ctx()) {
++            self.touch_focus = None;
++        }
+         // A modal dialog (the welcome / role picker, an external window such as
+@@ -754,2 +768,13 @@ impl Workbench {
          ui.painter().rect_filled(full, 0.0, color::APP_BG);
 +        #[cfg(target_os = "android")]
 +        if touch::enabled(ui.ctx()) {
@@ -136,10 +200,19 @@ index d2ff154c69..8af7ab7f20 100644
 +            return self.finish_frame(ui, cx);
 +        }
          titlebar::show(ui, cx.title, cx.dirty);
-@@ -846,2 +859,6 @@ impl Workbench {
+@@ -846,2 +871,6 @@ impl Workbench {
          self.dock.show(&mut child, &mut host);
 +        self.finish_frame(ui, cx)
 +    }
 +
 +    fn finish_frame(&mut self, ui: &mut Ui, cx: &WorkbenchContext<'_>) -> Vec<Invocation> {
          self.apply_panel_requests(cx);
+@@ -1233,3 +1262,3 @@ impl Workbench {
+     pub fn handle(&mut self, inv: &Invocation, cx: &WorkbenchContext<'_>) -> bool {
+-        if let Some(id) = self.dock.focused_panel().cloned()
++        if let Some(id) = self.focused_panel().cloned()
+             && let Some(panel) = self.panels.get_mut(&id)
+@@ -1254,3 +1283,2 @@ impl Workbench {
+         let focused = self
+-            .dock
+             .focused_panel()

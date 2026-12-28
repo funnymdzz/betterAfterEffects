@@ -48,7 +48,7 @@ index b0d9ff7e6f..9521d544ab 100644
 +            }
              ui.add(hot)
 diff --git a/crates/bae-ui-motion/src/effects/browser.rs b/crates/bae-ui-motion/src/effects/browser.rs
-index f3d4d1c701..b62aa33cc2 100644
+index f3d4d1c701..7fe56dc3a2 100644
 --- a/crates/bae-ui-motion/src/effects/browser.rs
 +++ b/crates/bae-ui-motion/src/effects/browser.rs
 @@ -466,2 +466,12 @@ impl Panel for EffectsPanel {
@@ -93,7 +93,7 @@ index f3d4d1c701..b62aa33cc2 100644
 +            let button = egui::Button::new(
 +                egui::RichText::new(tr("Apply selected effect")).size(14.0),
 +            )
-+            .min_size(vec2(ui.available_width(), 44.0));
++            .min_size(egui::vec2(ui.available_width(), 44.0));
 +            if ui.add(button).clicked() {
 +                apply = Some(name.clone());
 +            }
@@ -103,6 +103,34 @@ index f3d4d1c701..b62aa33cc2 100644
          let searching = !query.is_empty();
 -        let mut apply: Option<String> = None;
          let mut apply_preset = None;
+@@ -571,12 +601,21 @@ impl Panel for EffectsPanel {
+                         let mut open = searching || self.open.contains(&category);
++                        let mut toggle = false;
+                         ui.horizontal(|ui| {
+-                            if widgets::disclosure(ui, &mut open).clicked() && !searching {
+-                                if open {
+-                                    self.open.insert(category.clone());
+-                                } else {
+-                                    self.open.remove(&category);
++                            toggle = widgets::disclosure(ui, &mut open).clicked();
++                            if touch {
++                                if ui.selectable_label(false, &shown).clicked() {
++                                    open = !open;
++                                    toggle = true;
+                                 }
++                            } else {
++                                ui.label(&shown);
+                             }
+-                            ui.label(&shown);
+                         });
++                        if toggle && !searching {
++                            if open {
++                                self.open.insert(category.clone());
++                            } else {
++                                self.open.remove(&category);
++                            }
++                        }
+                         if !open {
 diff --git a/crates/bae-ui-motion/src/panels.rs b/crates/bae-ui-motion/src/panels.rs
 index e1b97cb704..7693769f88 100644
 --- a/crates/bae-ui-motion/src/panels.rs
@@ -328,7 +356,7 @@ index a9f4385356..4402e9ce1c 100644
 +                    let (_, rect) = ui.allocate_space(vec2(width, row_height));
                      // Keyed by the item, so a press and its release (and the
 diff --git a/crates/bae-ui-motion/src/timeline/columns.rs b/crates/bae-ui-motion/src/timeline/columns.rs
-index 9b3736ba1d..06d28ed090 100644
+index 9b3736ba1d..6ac6bfd672 100644
 --- a/crates/bae-ui-motion/src/timeline/columns.rs
 +++ b/crates/bae-ui-motion/src/timeline/columns.rs
 @@ -139,2 +139,12 @@ impl Columns {
@@ -354,7 +382,12 @@ index 9b3736ba1d..06d28ed090 100644
 +            };
 +            let width = if shown {
                  self.widths[c as usize].clamp(c.spec().2, 640.0)
-@@ -158,2 +173,5 @@ impl Columns {
+@@ -155,5 +170,9 @@ impl Columns {
+         x += 15.0;
+-        let bounds = (full.width() - 200.0).max(full.width() * 0.4);
++        let reserve = if touch { 160.0 } else { 200.0 };
++        let bounds = (full.width() - reserve).max(full.width() * 0.4);
+         let min = 120.0_f32.min(bounds);
          let mut width = self.split.unwrap_or(x).clamp(min, bounds);
 +        if touch && self.split.is_none() {
 +            width = (full.width() * 0.42).max(168.0).clamp(min, bounds);
@@ -613,7 +646,7 @@ index 2d2bd882fe..572dce6b5b 100644
 +pub fn search_field_sized(ui: &mut Ui, text: &mut String, width: f32, height: f32) -> Response {
      let (rect, _) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
 diff --git a/crates/bae-ui/src/workbench.rs b/crates/bae-ui/src/workbench.rs
-index d2ff154c69..53bef1f61b 100644
+index d2ff154c69..03555aafe1 100644
 --- a/crates/bae-ui/src/workbench.rs
 +++ b/crates/bae-ui/src/workbench.rs
 @@ -17,2 +17,4 @@
@@ -645,7 +678,7 @@ index d2ff154c69..53bef1f61b 100644
 +            self.touch_focus = None;
 +        }
          // A modal dialog (the welcome / role picker, an external window such as
-@@ -754,2 +768,13 @@ impl Workbench {
+@@ -754,2 +768,16 @@ impl Workbench {
          ui.painter().rect_filled(full, 0.0, color::APP_BG);
 +        #[cfg(target_os = "android")]
 +        if touch::enabled(ui.ctx()) {
@@ -654,24 +687,27 @@ index d2ff154c69..53bef1f61b 100644
 +                .order(egui::Order::Foreground)
 +                .interactable(self.notice_clickable)
 +                .pivot(egui::Align2::LEFT_BOTTOM)
-+                .fixed_pos(pos2(full.left() + 8.0, full.bottom() - 108.0))
++                .fixed_pos(pos2(
++                    full.left() + 8.0,
++                    full.bottom() - 108.0 - touch::ime_inset(),
++                ))
 +                .show(ui.ctx(), status);
 +            return self.finish_frame(ui, cx);
 +        }
          titlebar::show(ui, cx.title, cx.dirty);
-@@ -846,2 +871,6 @@ impl Workbench {
+@@ -846,2 +874,6 @@ impl Workbench {
          self.dock.show(&mut child, &mut host);
 +        self.finish_frame(ui, cx)
 +    }
 +
 +    fn finish_frame(&mut self, ui: &mut Ui, cx: &WorkbenchContext<'_>) -> Vec<Invocation> {
          self.apply_panel_requests(cx);
-@@ -1233,3 +1262,3 @@ impl Workbench {
+@@ -1233,3 +1265,3 @@ impl Workbench {
      pub fn handle(&mut self, inv: &Invocation, cx: &WorkbenchContext<'_>) -> bool {
 -        if let Some(id) = self.dock.focused_panel().cloned()
 +        if let Some(id) = self.focused_panel().cloned()
              && let Some(panel) = self.panels.get_mut(&id)
-@@ -1254,3 +1283,2 @@ impl Workbench {
+@@ -1254,3 +1286,2 @@ impl Workbench {
          let focused = self
 -            .dock
              .focused_panel()

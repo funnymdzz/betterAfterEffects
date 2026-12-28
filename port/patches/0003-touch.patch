@@ -47,6 +47,62 @@ index b0d9ff7e6f..9521d544ab 100644
 +                hot = hot.large(true);
 +            }
              ui.add(hot)
+diff --git a/crates/bae-ui-motion/src/effects/browser.rs b/crates/bae-ui-motion/src/effects/browser.rs
+index f3d4d1c701..b62aa33cc2 100644
+--- a/crates/bae-ui-motion/src/effects/browser.rs
++++ b/crates/bae-ui-motion/src/effects/browser.rs
+@@ -466,2 +466,12 @@ impl Panel for EffectsPanel {
+         self.navigate();
++        let touch = {
++            #[cfg(target_os = "android")]
++            {
++                bae_ui::workbench::touch::enabled(ui.ctx())
++            }
++            #[cfg(not(target_os = "android"))]
++            {
++                false
++            }
++        };
+         // Browse Presets…: the presets folder open, on top, unfiltered.
+@@ -474,8 +484,29 @@ impl Panel for EffectsPanel {
+         ui.horizontal(|ui| {
+-            ui.add(
+-                egui::TextEdit::singleline(&mut self.search)
+-                    .hint_text(tr("Search"))
+-                    .desired_width(f32::INFINITY),
+-            );
++            let mut search = egui::TextEdit::singleline(&mut self.search)
++                .hint_text(tr("Search"))
++                .desired_width(f32::INFINITY);
++            if touch {
++                search = search.min_size(egui::vec2(0.0, 38.0));
++            }
++            ui.add(search);
+         });
++        if touch {
++            ui.label(
++                egui::RichText::new(tr("Double-tap an effect to apply it."))
++                    .size(12.0)
++                    .color(color::TEXT_DISABLED),
++            );
++        }
++        let mut apply: Option<String> = None;
++        if touch
++            && let Some(Selection::Effect(name)) = &self.selection
++        {
++            let button = egui::Button::new(
++                egui::RichText::new(tr("Apply selected effect")).size(14.0),
++            )
++            .min_size(vec2(ui.available_width(), 44.0));
++            if ui.add(button).clicked() {
++                apply = Some(name.clone());
++            }
++        }
+         ui.add_space(4.0);
+@@ -538,3 +569,2 @@ impl Panel for EffectsPanel {
+         let searching = !query.is_empty();
+-        let mut apply: Option<String> = None;
+         let mut apply_preset = None;
 diff --git a/crates/bae-ui-motion/src/panels.rs b/crates/bae-ui-motion/src/panels.rs
 index e1b97cb704..7693769f88 100644
 --- a/crates/bae-ui-motion/src/panels.rs
@@ -472,7 +528,7 @@ index e290f1f006..c00d107e7c 100644
 +    };
      let shown = w.show(ctx, |ui| {
 diff --git a/crates/bae-ui/src/widgets.rs b/crates/bae-ui/src/widgets.rs
-index 2d2bd882fe..755dfa102b 100644
+index 2d2bd882fe..572dce6b5b 100644
 --- a/crates/bae-ui/src/widgets.rs
 +++ b/crates/bae-ui/src/widgets.rs
 @@ -41,2 +41,4 @@ pub struct HotNumber<'a> {
@@ -511,15 +567,22 @@ index 2d2bd882fe..755dfa102b 100644
 +                ui.spacing().interact_size.y
 +            };
              register_hot(ui, id);
-@@ -324,2 +346,3 @@ impl Widget for HotNumber<'_> {
+@@ -241,2 +263,6 @@ impl Widget for HotNumber<'_> {
+             if let Some(mut buf) = state.editing.take() {
++                #[cfg(target_os = "android")]
++                if touch_large {
++                    crate::workbench::touch::set_numeric_field();
++                }
+                 let edit_id = id.with("edit");
+@@ -324,2 +350,3 @@ impl Widget for HotNumber<'_> {
                  };
 +                let margin = if touch_large { vec2(6.0, 6.0) } else { margin };
                  let edit = TextEdit::singleline(&mut buf)
-@@ -401,2 +424,3 @@ impl Widget for HotNumber<'_> {
+@@ -401,2 +428,3 @@ impl Widget for HotNumber<'_> {
                  .max(if self.mixed { 32.0 } else { 8.0 });
 +            let width = if touch_large { width.max(64.0) } else { width };
              let (rect, mut resp) =
-@@ -523,4 +547,9 @@ pub fn eval(s: &str) -> Option<f64> {
+@@ -523,4 +551,9 @@ pub fn eval(s: &str) -> Option<f64> {
  pub fn stopwatch_for(ui: &mut Ui, on: &mut bool, name: &str) -> Response {
 +    stopwatch_for_sized(ui, on, name, 16.0)
 +}
@@ -530,7 +593,7 @@ index 2d2bd882fe..755dfa102b 100644
 -        let (rect, mut resp) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::click());
 +        let (rect, mut resp) = ui.allocate_exact_size(Vec2::splat(size), Sense::click());
          if resp.clicked() {
-@@ -541,3 +570,8 @@ pub fn stopwatch_for(ui: &mut Ui, on: &mut bool, name: &str) -> Response {
+@@ -541,3 +574,8 @@ pub fn stopwatch_for(ui: &mut Ui, on: &mut bool, name: &str) -> Response {
          };
 -        icons::paint(ui.painter(), rect, Icon::Stopwatch, c);
 +        let icon = if size > 20.0 {
@@ -540,7 +603,7 @@ index 2d2bd882fe..755dfa102b 100644
 +        };
 +        icons::paint(ui.painter(), icon, Icon::Stopwatch, c);
          resp
-@@ -1222,3 +1256,7 @@ fn dropdown_field(ui: &mut Ui, width: f32, text: &str, label: &str) -> Response
+@@ -1222,3 +1260,7 @@ fn dropdown_field(ui: &mut Ui, width: f32, text: &str, label: &str) -> Response
  pub fn search_field(ui: &mut Ui, text: &mut String, width: f32) -> Response {
 -    let height = 20.0;
 +    search_field_sized(ui, text, width, 20.0)

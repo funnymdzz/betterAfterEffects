@@ -35,6 +35,7 @@ public final class BaeActivity extends NativeActivity {
     }
 
     private static volatile BaeActivity current;
+    private static volatile boolean numericKeyboard;
 
     private KeyboardView keyboard;
     /** Height of the on-screen keyboard in logical pixels, 0 when hidden. */
@@ -258,6 +259,25 @@ public final class BaeActivity extends NativeActivity {
         });
     }
 
+    /** Picks a number keypad for numeric fields; the next input connection uses it. */
+    static void setNumericKeyboard(boolean numeric) {
+        if (numericKeyboard == numeric) {
+            return;
+        }
+        numericKeyboard = numeric;
+        BaeActivity activity = current;
+        if (activity == null) {
+            return;
+        }
+        activity.runOnUiThread(() -> {
+            View view = activity.keyboard;
+            if (view != null && view.hasFocus()) {
+                InputMethodManager input = activity.getSystemService(InputMethodManager.class);
+                input.restartInput(view);
+            }
+        });
+    }
+
     /**
      * What the on-screen keyboard types into. A NativeActivity alone hears only single keys,
      * so no Chinese could be entered. Text arrives when it is committed; the keyboard shows
@@ -277,7 +297,10 @@ public final class BaeActivity extends NativeActivity {
 
         @Override
         public InputConnection onCreateInputConnection(EditorInfo info) {
-            info.inputType = InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS;
+            info.inputType = BaeActivity.numericKeyboard
+                    ? InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_FLAG_DECIMAL
+                            | InputType.TYPE_NUMBER_FLAG_SIGNED
+                    : InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS;
             info.imeOptions = EditorInfo.IME_FLAG_NO_EXTRACT_UI | EditorInfo.IME_FLAG_NO_FULLSCREEN
                     | EditorInfo.IME_ACTION_DONE;
             return new Connection(this);

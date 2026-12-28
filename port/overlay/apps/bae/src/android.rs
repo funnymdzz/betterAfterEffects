@@ -21,6 +21,8 @@ static WAKER: OnceLock<Box<dyn Fn() + Send + Sync>> = OnceLock::new();
 static EDITING: AtomicBool = AtomicBool::new(false);
 /// The screen was touched since the last frame.
 static TAPPED: AtomicBool = AtomicBool::new(false);
+/// The keyboard shown last was the number keypad.
+static NUMERIC_IME: AtomicBool = AtomicBool::new(false);
 
 // SAFETY: the one symbol of this name; android-activity declares it with this signature.
 #[unsafe(no_mangle)]
@@ -81,6 +83,11 @@ pub(crate) fn take_input(events: &mut Vec<egui::Event>) {
 pub(crate) fn set_ime(editing: bool) {
     let before = EDITING.swap(editing, Ordering::Relaxed);
     let tapped = TAPPED.swap(false, Ordering::Relaxed);
+    let numeric = bae_ui::workbench::touch::take_numeric_field();
+    let before_numeric = NUMERIC_IME.swap(numeric, Ordering::Relaxed);
+    if numeric != before_numeric {
+        bae_android_host::set_numeric_keyboard(editing && numeric);
+    }
     if editing != before || (editing && tapped) {
         bae_android_host::show_keyboard(editing);
     }

@@ -97,6 +97,19 @@ pub fn show_keyboard(show: bool) {
     });
 }
 
+/// Switches the on-screen keyboard between text and a number keypad.
+pub fn set_numeric_keyboard(numeric: bool) {
+    with(|env, class| {
+        env.call_static_method(
+            class,
+            "setNumericKeyboard",
+            "(Z)V",
+            &[JValue::Bool(numeric.into())],
+        )?;
+        Ok(())
+    });
+}
+
 /// Where Android unpacked the APK's `lib*.so`.
 pub fn library_dir() -> Option<String> {
     string("libraryDir")

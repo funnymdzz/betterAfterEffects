@@ -1,11 +1,22 @@
 //! Android presentation only. Keep the saved dock and all panel instances intact.
 use super::*;
-use std::sync::atomic::{AtomicI32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 use std::sync::{Once, OnceLock};
 
 static CLASSIC_ZOOM: OnceLock<f32> = OnceLock::new();
 static STRINGS: Once = Once::new();
 static IME_HEIGHT: AtomicI32 = AtomicI32::new(0);
+static NUMERIC_INPUT: AtomicBool = AtomicBool::new(false);
+
+/// Marks that the field drawn this frame wants the on-screen number keypad.
+pub fn set_numeric_field() {
+    NUMERIC_INPUT.store(true, Ordering::Relaxed);
+}
+
+/// What the frame drew last: true while a numeric field is being edited.
+pub fn take_numeric_field() -> bool {
+    NUMERIC_INPUT.swap(false, Ordering::Relaxed)
+}
 
 /// Height of Android's on-screen keyboard in logical pixels, set from the activity.
 pub fn set_ime(height: i32) {
@@ -24,6 +35,12 @@ pub fn init(zoom: f32) {
         crate::i18n::register(&[(
             "Select a layer in the timeline to edit its properties.",
             "在时间线中选择图层，即可在这里调整属性。",
+        ), (
+            "Apply selected effect",
+            "应用所选效果",
+        ), (
+            "Double-tap an effect to apply it.",
+            "双击效果即可应用到所选图层。",
         )]);
     });
 }
@@ -277,6 +294,10 @@ impl Workbench {
             ui.painter().rect_filled(rect, 0.0, color::PANEL);
             let mut page = ui.new_child(egui::UiBuilder::new().id_salt(name).max_rect(rect));
             page.set_clip_rect(rect.intersect(ui.clip_rect()));
+            if name == "effects" {
+                page.spacing_mut().interact_size.y = 36.0;
+                page.spacing_mut().button_padding = vec2(8.0, 6.0);
+            }
             host.ui(&mut page, &PanelId::new(name));
             if name == "composition"
                 && !modal

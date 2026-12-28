@@ -1,13 +1,19 @@
 diff --git a/apps/bae/src/ui/home.rs b/apps/bae/src/ui/home.rs
-index 954e658957..df809efe16 100644
+index 954e658957..33150dabcd 100644
 --- a/apps/bae/src/ui/home.rs
 +++ b/apps/bae/src/ui/home.rs
-@@ -88,2 +88,23 @@ pub(super) fn show(ctx: &egui::Context, area: Rect, recent: &[Row], now: u64) ->
+@@ -88,2 +88,29 @@ pub(super) fn show(ctx: &egui::Context, area: Rect, recent: &[Row], now: u64) ->
              ui.interact(area, ui.id().with("block"), Sense::click_and_drag());
 +            #[cfg(target_os = "android")]
 +            if bae_ui::workbench::touch::enabled(ctx) {
 +                ui.painter().rect_filled(area, 0.0, BG);
-+                let mut page = ui.new_child(egui::UiBuilder::new().max_rect(area.shrink(14.0)));
++                let width = (area.width() - 28.0).clamp(200.0, 560.0);
++                let left = area.center().x - width / 2.0;
++                let page_rect = Rect::from_min_max(
++                    pos2(left, area.top() + 14.0),
++                    pos2(left + width, area.bottom() - 14.0),
++                );
++                let mut page = ui.new_child(egui::UiBuilder::new().max_rect(page_rect));
 +                egui::ScrollArea::vertical().show(&mut page, |ui| {
 +                    ui.heading("betterAfterEffects");
 +                    ui.add_space(10.0);
@@ -50,7 +56,7 @@ index e1b97cb704..7693769f88 100644
 +                    ..Default::default()
                  };
 diff --git a/crates/bae-ui-motion/src/panels/properties.rs b/crates/bae-ui-motion/src/panels/properties.rs
-index b913e635f9..65e48c5b1b 100644
+index b913e635f9..67c0fa8660 100644
 --- a/crates/bae-ui-motion/src/panels/properties.rs
 +++ b/crates/bae-ui-motion/src/panels/properties.rs
 @@ -88,2 +88,12 @@ impl PropertiesPanel {
@@ -74,7 +80,7 @@ index b913e635f9..65e48c5b1b 100644
 +            return;
 +        }
          let stage = cx.stage;
-@@ -166,2 +181,145 @@ impl PropertiesPanel {
+@@ -166,2 +181,158 @@ impl PropertiesPanel {
  
 +    /// Thumb-sized transform rows for the Android touch workbench: one card
 +    /// per property, a large stopwatch, and numbers stretched across the row.
@@ -144,6 +150,8 @@ index b913e635f9..65e48c5b1b 100644
 +                .as_ref()
 +                .is_some_and(|e| e.enabled);
 +            let animated = spec.is_animated();
++            let key_now = query::to_key_time(stage, &lead, now);
++            let on_key = animated && spec.keyframes.contains_key(&key_now);
 +            egui::Frame::new()
 +                .stroke(Stroke::new(1.0, color::SEPARATOR))
 +                .corner_radius(6)
@@ -168,8 +176,19 @@ index b913e635f9..65e48c5b1b 100644
 +                                );
 +                            }
 +                        }
++                        if animated {
++                            let symbol = if on_key { "◆" } else { "◇" };
++                            let button = egui::Button::new(
++                                egui::RichText::new(symbol).size(18.0),
++                            )
++                            .min_size(vec2(40.0, 36.0));
++                            if ui.add(button).clicked() {
++                                cx.invoke_with(ids::TOGGLE_KEY, json!({ "attr": attr }));
++                            }
++                        }
 +                        ui.add(
-+                            egui::Label::new(egui::RichText::new(label).size(13.0)).truncate(),
++                            egui::Label::new(egui::RichText::new(label.clone()).size(13.0))
++                                .truncate(),
 +                        );
 +                    });
 +                    ui.allocate_ui_with_layout(
@@ -221,10 +240,29 @@ index b913e635f9..65e48c5b1b 100644
 +
      /// A section of plain rows (Camera Options, Light Options) for every
 diff --git a/crates/bae-ui-motion/src/project.rs b/crates/bae-ui-motion/src/project.rs
-index a9f4385356..006d2dbe75 100644
+index a9f4385356..4402e9ce1c 100644
 --- a/crates/bae-ui-motion/src/project.rs
 +++ b/crates/bae-ui-motion/src/project.rs
-@@ -852,4 +852,7 @@ impl Panel for ProjectPanel {
+@@ -757,3 +757,13 @@ impl Panel for ProjectPanel {
+             ui.add_space(6.0);
+-            let field = widgets::search_field(
++            let touch = {
++                #[cfg(target_os = "android")]
++                {
++                    bae_ui::workbench::touch::enabled(ui.ctx())
++                }
++                #[cfg(not(target_os = "android"))]
++                {
++                    false
++                }
++            };
++            let field = widgets::search_field_sized(
+                 ui,
+@@ -761,2 +771,3 @@ impl Panel for ProjectPanel {
+                 (ui.available_width() - 12.0).max(60.0),
++                if touch { 40.0 } else { 20.0 },
+             );
+@@ -852,4 +863,7 @@ impl Panel for ProjectPanel {
                  let people = crate::presence::others(cx.resources);
 +                let row_height = ROW_H;
 +                #[cfg(target_os = "android")]
@@ -233,6 +271,61 @@ index a9f4385356..006d2dbe75 100644
 -                    let (_, rect) = ui.allocate_space(vec2(width, ROW_H));
 +                    let (_, rect) = ui.allocate_space(vec2(width, row_height));
                      // Keyed by the item, so a press and its release (and the
+diff --git a/crates/bae-ui-motion/src/timeline/columns.rs b/crates/bae-ui-motion/src/timeline/columns.rs
+index 9b3736ba1d..06d28ed090 100644
+--- a/crates/bae-ui-motion/src/timeline/columns.rs
++++ b/crates/bae-ui-motion/src/timeline/columns.rs
+@@ -139,2 +139,12 @@ impl Columns {
+     pub(super) fn layout(&mut self, ui: &Ui, full: Rect) -> Cols {
++        let touch = {
++            #[cfg(target_os = "android")]
++            {
++                bae_ui::workbench::touch::enabled(ui.ctx())
++            }
++            #[cfg(not(target_os = "android"))]
++            {
++                false
++            }
++        };
+         let mut edges = [(0.0, 0.0); 14];
+@@ -145,3 +155,8 @@ impl Columns {
+             } // The disclosure triangle always has its own cell.
+-            let width = if self.visible(c) {
++            let shown = if touch {
++                c == Column::Name
++            } else {
++                self.visible(c)
++            };
++            let width = if shown {
+                 self.widths[c as usize].clamp(c.spec().2, 640.0)
+@@ -158,2 +173,5 @@ impl Columns {
+         let mut width = self.split.unwrap_or(x).clamp(min, bounds);
++        if touch && self.split.is_none() {
++            width = (full.width() * 0.42).max(168.0).clamp(min, bounds);
++        }
+         let divider = Rect::from_min_max(
+diff --git a/crates/bae-ui-motion/src/timeline/header.rs b/crates/bae-ui-motion/src/timeline/header.rs
+index c85e074a71..5588ed7982 100644
+--- a/crates/bae-ui-motion/src/timeline/header.rs
++++ b/crates/bae-ui-motion/src/timeline/header.rs
+@@ -217,2 +217,13 @@ impl TimelinePanel {
+         // the time ruler; the other switches 24 pt apart.
++        let compact = {
++            #[cfg(target_os = "android")]
++            {
++                bae_ui::workbench::touch::enabled(ui.ctx()) && cols.viewport < 260.0
++            }
++            #[cfg(not(target_os = "android"))]
++            {
++                false
++            }
++        };
++        if !compact {
+         let ge = Rect::from_center_size(
+@@ -325,2 +336,3 @@ impl TimelinePanel {
+         }
++        }
+ 
 diff --git a/crates/bae-ui-motion/src/timeline/mod.rs b/crates/bae-ui-motion/src/timeline/mod.rs
 index 39987307ef..d0ab865eb6 100644
 --- a/crates/bae-ui-motion/src/timeline/mod.rs
@@ -379,7 +472,7 @@ index e290f1f006..c00d107e7c 100644
 +    };
      let shown = w.show(ctx, |ui| {
 diff --git a/crates/bae-ui/src/widgets.rs b/crates/bae-ui/src/widgets.rs
-index 2d2bd882fe..75e56f3a7c 100644
+index 2d2bd882fe..755dfa102b 100644
 --- a/crates/bae-ui/src/widgets.rs
 +++ b/crates/bae-ui/src/widgets.rs
 @@ -41,2 +41,4 @@ pub struct HotNumber<'a> {
@@ -447,6 +540,15 @@ index 2d2bd882fe..75e56f3a7c 100644
 +        };
 +        icons::paint(ui.painter(), icon, Icon::Stopwatch, c);
          resp
+@@ -1222,3 +1256,7 @@ fn dropdown_field(ui: &mut Ui, width: f32, text: &str, label: &str) -> Response
+ pub fn search_field(ui: &mut Ui, text: &mut String, width: f32) -> Response {
+-    let height = 20.0;
++    search_field_sized(ui, text, width, 20.0)
++}
++
++/// [`search_field`] with a chosen height (a taller field on phones).
++pub fn search_field_sized(ui: &mut Ui, text: &mut String, width: f32, height: f32) -> Response {
+     let (rect, _) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
 diff --git a/crates/bae-ui/src/workbench.rs b/crates/bae-ui/src/workbench.rs
 index d2ff154c69..53bef1f61b 100644
 --- a/crates/bae-ui/src/workbench.rs

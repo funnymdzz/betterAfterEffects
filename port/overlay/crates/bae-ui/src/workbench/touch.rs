@@ -47,7 +47,8 @@ fn phone_label(en: &str) -> &str {
             ("Prev key", "上一关键帧"), ("Next key", "下一关键帧"),
             ("+ Position", "+ 位置"), ("+ Scale", "+ 缩放"), ("+ Rotation", "+ 旋转"),
             ("+ Opacity", "+ 不透明度"), ("+ Anchor", "+ 锚点"), ("Easy Ease", "缓动"),
-            ("Fit", "适配"),
+            ("Fit", "适配"), ("Undo", "撤销"), ("Redo", "重做"), ("Save", "保存"),
+            ("Prev frame", "上一帧"), ("Next frame", "下一帧"),
         ];
         if let Some((_, text)) = LABELS.iter().find(|(key, _)| *key == en) {
             return text;
@@ -217,8 +218,8 @@ impl Workbench {
                         self.requests.invocations.push(Invocation::new(action));
                     }
                 }
-                for (label, frames) in [("-1f", -1), ("+1f", 1)] {
-                    if key(ui, label, 52.0, false) {
+                for (label, frames) in [("Prev frame", -1), ("Next frame", 1)] {
+                    if key(ui, label, 62.0, false) {
                         self.requests.invocations.push(Invocation::with_params(
                             "motion.step", serde_json::json!({ "frames": frames }),
                         ));

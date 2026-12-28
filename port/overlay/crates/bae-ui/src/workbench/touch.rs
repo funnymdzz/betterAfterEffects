@@ -66,6 +66,7 @@ fn phone_label(en: &str) -> &str {
             ("+ Opacity", "+ 不透明度"), ("+ Anchor", "+ 锚点"), ("Easy Ease", "缓动"),
             ("Fit", "适配"), ("Undo", "撤销"), ("Redo", "重做"), ("Save", "保存"),
             ("Prev frame", "上一帧"), ("Next frame", "下一帧"),
+            ("Layer up", "上移图层"), ("Layer down", "下移图层"),
         ];
         if let Some((_, text)) = LABELS.iter().find(|(key, _)| *key == en) {
             return text;
@@ -130,6 +131,7 @@ fn edit_page(ui: &mut Ui, rect: Rect, tab: &mut usize, modal: bool) -> Option<In
         ],
         1 => [
             ("Duplicate", "motion.duplicate"), ("Split layer", "motion.split"),
+            ("Layer up", "@order_forward"), ("Layer down", "@order_backward"),
             ("Trim start", "motion.trim_in"), ("Trim end", "motion.trim_out"),
             ("To start", "motion.go_start"), ("To end", "motion.go_end"),
             ("Fit canvas", "motion.viewer.fit_up_to_100"), ("+ Media", "motion.file.import_file"),
@@ -152,6 +154,8 @@ fn edit_page(ui: &mut Ui, rect: Rect, tab: &mut usize, modal: bool) -> Option<In
                         use serde_json::json;
                         choice = Some(match value {
                             "motion.ease" => Invocation::with_params(value, json!({"mode":"easy_ease"})),
+                            "@order_forward" => Invocation::with_params("motion.order", json!({"to":"forward"})),
+                            "@order_backward" => Invocation::with_params("motion.order", json!({"to":"backward"})),
                             v if v.starts_with("motion.") => Invocation::new(v),
                             // Add and reveal, never toggle off an existing key on a second tap.
                             v if v.starts_with("transform:") => Invocation::with_params(
@@ -208,51 +212,85 @@ impl Workbench {
         body.max.y -= bar_h;
         let bar = Rect::from_min_max(body.left_bottom(), full.max);
         ui.painter().rect_filled(bar, 0.0, color::PANEL);
-        let mut nav = ui.new_child(egui::UiBuilder::new().id_salt("touch-nav").max_rect(bar));
-        nav.spacing_mut().item_spacing = vec2(2.0, 2.0);
-        nav.spacing_mut().button_padding.x = 3.0;
-        if modal { nav.disable(); }
-        nav.horizontal(|ui| {
-            // Keep the tools toggle within reach even after scrolling to the frame keys.
-            if key(ui, if tools { "Back" } else { "Edit tools" }, 56.0, tools) {
-                tools = !tools;
+        // Two fixed rows, each with its own rect: the quick commands can never
+        // push the tabs off the bar or paint over them.
+        let tabs_rect = Rect::from_min_size(
+            pos2(bar.left(), bar.bottom() - 50.0),
+            vec2(bar.width(), 50.0),
+        );
+        if !keyboard {
+            let quick_rect = Rect::from_min_max(bar.min, pos2(bar.max.x, tabs_rect.top() - 2.0));
+            let mut quick = ui.new_child(
+                egui::UiBuilder::new().id_salt("touch-quick").max_rect(quick_rect),
+            );
+            quick.spacing_mut().item_spacing = vec2(2.0, 0.0);
+            quick.spacing_mut().button_padding.x = 3.0;
+            if modal {
+                quick.disable();
             }
-            if !keyboard {
-                egui::ScrollArea::horizontal().id_salt("commands").max_height(50.0).show(ui, |ui| {
-                let label = if view.expanded { "Split view" } else { "Expand" };
-                if key(ui, label, 62.0, view.expanded) {
-                    tools = false;
-                    if view.panel == "composition" { view.panel = "timeline"; }
-                    view.expanded = !view.expanded;
+            quick.horizontal(|ui| {
+                // Keep the tools toggle within reach even after scrolling to the frame keys.
+                if key(ui, if tools { "Back" } else { "Edit tools" }, 56.0, tools) {
+                    tools = !tools;
                 }
-                for (label, action) in [
-                    ("Play/Stop", "motion.play"), ("Undo", ids::UNDO), ("Redo", ids::REDO),
-                    ("Save", ids::SAVE), ("Fit canvas", "motion.viewer.fit_up_to_100"),
-                    ("+ Comp", "motion.new_comp"),
-                    ("+ Media", "motion.file.import_file"),
-                ] {
-                    if key(ui, label, 52.0, false) {
-                        self.requests.invocations.push(Invocation::new(action));
-                    }
-                }
-                for (label, frames) in [("Prev frame", -1), ("Next frame", 1)] {
-                    if key(ui, label, 62.0, false) {
-                        self.requests.invocations.push(Invocation::with_params(
-                            "motion.step", serde_json::json!({ "frames": frames }),
-                        ));
-                    }
-                }
-                if key(ui, "FX Edit", 64.0, view.panel == "effect_controls") {
-                    tools = false;
-                    view = View { panel: "effect_controls", expanded: false };
-                }
-                });
-            }
-        });
-        nav.horizontal(|ui| {
-            let width = ((bar.width() - 8.0) / 5.0).floor();
+                egui::ScrollArea::horizontal()
+                    .id_salt("commands")
+                    .max_height(quick_rect.height())
+                    .scroll_bar_visibility(
+                        egui::containers::scroll_area::ScrollBarVisibility::AlwaysHidden,
+                    )
+                    .show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            let label = if view.expanded { "Split view" } else { "Expand" };
+                            if key(ui, label, 62.0, view.expanded) {
+                                tools = false;
+                                if view.panel == "composition" {
+                                    view.panel = "timeline";
+                                }
+                                view.expanded = !view.expanded;
+                            }
+                            for (label, action) in [
+                                ("Play/Stop", "motion.play"),
+                                ("Undo", ids::UNDO),
+                                ("Redo", ids::REDO),
+                                ("Save", ids::SAVE),
+                                ("Fit canvas", "motion.viewer.fit_up_to_100"),
+                                ("+ Comp", "motion.new_comp"),
+                                ("+ Media", "motion.file.import_file"),
+                            ] {
+                                if key(ui, label, 52.0, false) {
+                                    self.requests.invocations.push(Invocation::new(action));
+                                }
+                            }
+                            for (label, frames) in [("Prev frame", -1), ("Next frame", 1)] {
+                                if key(ui, label, 62.0, false) {
+                                    self.requests.invocations.push(Invocation::with_params(
+                                        "motion.step",
+                                        serde_json::json!({ "frames": frames }),
+                                    ));
+                                }
+                            }
+                            if key(ui, "FX Edit", 64.0, view.panel == "effect_controls") {
+                                tools = false;
+                                view = View { panel: "effect_controls", expanded: false };
+                            }
+                        });
+                    });
+            });
+        }
+        let mut tabs = ui.new_child(
+            egui::UiBuilder::new().id_salt("touch-tabs").max_rect(tabs_rect),
+        );
+        tabs.spacing_mut().item_spacing = vec2(2.0, 0.0);
+        tabs.spacing_mut().button_padding.x = 3.0;
+        if modal {
+            tabs.disable();
+        }
+        tabs.horizontal(|ui| {
+            let width = ((tabs_rect.width() - 8.0) / 5.0).floor();
             for (panel, label) in TABS {
-                let active = view.panel == panel || (panel == "effects" && view.panel == "effect_controls");
+                let active =
+                    view.panel == panel || (panel == "effects" && view.panel == "effect_controls");
                 if key(ui, label, width, active) {
                     tools = false;
                     view = View { panel, expanded: panel == "composition" };
@@ -298,7 +336,18 @@ impl Workbench {
                 page.spacing_mut().interact_size.y = 36.0;
                 page.spacing_mut().button_padding = vec2(8.0, 6.0);
             }
-            host.ui(&mut page, &PanelId::new(name));
+            let panel_id = PanelId::new(name);
+            if name == "properties" {
+                egui::ScrollArea::vertical()
+                    .id_salt("touch-properties")
+                    .auto_shrink([false, false])
+                    .show(&mut page, |ui| {
+                        host.ui(ui, &panel_id);
+                        ui.add_space(18.0);
+                    });
+            } else {
+                host.ui(&mut page, &panel_id);
+            }
             if name == "composition"
                 && !modal
                 && let Some(inv) = canvas_overlay(ui.ctx(), rect)

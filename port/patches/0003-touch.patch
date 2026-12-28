@@ -48,10 +48,60 @@ index b0d9ff7e6f..9521d544ab 100644
 +            }
              ui.add(hot)
 diff --git a/crates/bae-ui-motion/src/effects/browser.rs b/crates/bae-ui-motion/src/effects/browser.rs
-index f3d4d1c701..7fe56dc3a2 100644
+index f3d4d1c701..602f61720a 100644
 --- a/crates/bae-ui-motion/src/effects/browser.rs
 +++ b/crates/bae-ui-motion/src/effects/browser.rs
-@@ -466,2 +466,12 @@ impl Panel for EffectsPanel {
+@@ -157,2 +157,12 @@ impl EffectsPanel {
+     ) {
++        let touch = {
++            #[cfg(target_os = "android")]
++            {
++                bae_ui::workbench::touch::enabled(ui.ctx())
++            }
++            #[cfg(not(target_os = "android"))]
++            {
++                false
++            }
++        };
+         let segment = |r: &crate::presets::builtins::Recipe| {
+@@ -184,5 +194,8 @@ impl EffectsPanel {
+                             let selected = matches!(self.selection, Some(Selection::Builtin(n)) if n == r.name);
+-                            let resp = ui
+-                                .selectable_label(selected, tr(r.name))
+-                                .interact(egui::Sense::drag());
++                            let resp = ui.selectable_label(selected, tr(r.name));
++                            let resp = if touch {
++                                resp
++                            } else {
++                                resp.interact(egui::Sense::drag())
++                            };
+                             self.reveal_if(selected, &resp);
+@@ -217,2 +230,12 @@ impl EffectsPanel {
+     ) {
++        let touch = {
++            #[cfg(target_os = "android")]
++            {
++                bae_ui::workbench::touch::enabled(ui.ctx())
++            }
++            #[cfg(not(target_os = "android"))]
++            {
++                false
++            }
++        };
+         let here = entries.iter().take_while(|e| e.folder == below).count();
+@@ -240,5 +263,8 @@ impl EffectsPanel {
+                 matches!(&self.selection, Some(Selection::Preset(p)) if *p == entry.path);
+-            let resp = ui
+-                .selectable_label(selected, &entry.name)
+-                .interact(egui::Sense::drag());
++            let resp = ui.selectable_label(selected, &entry.name);
++            let resp = if touch {
++                resp
++            } else {
++                resp.interact(egui::Sense::drag())
++            };
+             self.reveal_if(selected, &resp);
+@@ -466,2 +492,12 @@ impl Panel for EffectsPanel {
          self.navigate();
 +        let touch = {
 +            #[cfg(target_os = "android")]
@@ -64,7 +114,7 @@ index f3d4d1c701..7fe56dc3a2 100644
 +            }
 +        };
          // Browse Presets…: the presets folder open, on top, unfiltered.
-@@ -474,8 +484,29 @@ impl Panel for EffectsPanel {
+@@ -474,8 +510,29 @@ impl Panel for EffectsPanel {
          ui.horizontal(|ui| {
 -            ui.add(
 -                egui::TextEdit::singleline(&mut self.search)
@@ -99,11 +149,11 @@ index f3d4d1c701..7fe56dc3a2 100644
 +            }
 +        }
          ui.add_space(4.0);
-@@ -538,3 +569,2 @@ impl Panel for EffectsPanel {
+@@ -538,3 +595,2 @@ impl Panel for EffectsPanel {
          let searching = !query.is_empty();
 -        let mut apply: Option<String> = None;
          let mut apply_preset = None;
-@@ -571,12 +601,21 @@ impl Panel for EffectsPanel {
+@@ -571,12 +627,21 @@ impl Panel for EffectsPanel {
                          let mut open = searching || self.open.contains(&category);
 +                        let mut toggle = false;
                          ui.horizontal(|ui| {
@@ -131,6 +181,41 @@ index f3d4d1c701..7fe56dc3a2 100644
 +                            }
 +                        }
                          if !open {
+@@ -606,3 +671,7 @@ impl Panel for EffectsPanel {
+                                     .frame_when_inactive(false)
+-                                    .sense(Sense::click_and_drag()),
++                                    .sense(if touch {
++                                        Sense::click()
++                                    } else {
++                                        Sense::click_and_drag()
++                                    }),
+                             );
+diff --git a/crates/bae-ui-motion/src/effects/controls.rs b/crates/bae-ui-motion/src/effects/controls.rs
+index 628e4aa394..490ba1e44e 100644
+--- a/crates/bae-ui-motion/src/effects/controls.rs
++++ b/crates/bae-ui-motion/src/effects/controls.rs
+@@ -888,2 +888,16 @@ fn header(
+             } else {
++                let title_sense = if {
++                    #[cfg(target_os = "android")]
++                    {
++                        bae_ui::workbench::touch::enabled(ui.ctx())
++                    }
++                    #[cfg(not(target_os = "android"))]
++                    {
++                        false
++                    }
++                } {
++                    Sense::click()
++                } else {
++                    Sense::click_and_drag()
++                };
+                 let title = ui
+@@ -900,3 +914,3 @@ fn header(
+                                 .selectable(false)
+-                                .sense(Sense::click_and_drag()),
++                                .sense(title_sense),
+                             )
 diff --git a/crates/bae-ui-motion/src/panels.rs b/crates/bae-ui-motion/src/panels.rs
 index e1b97cb704..7693769f88 100644
 --- a/crates/bae-ui-motion/src/panels.rs
@@ -140,7 +225,7 @@ index e1b97cb704..7693769f88 100644
 +                    ..Default::default()
                  };
 diff --git a/crates/bae-ui-motion/src/panels/properties.rs b/crates/bae-ui-motion/src/panels/properties.rs
-index b913e635f9..67c0fa8660 100644
+index b913e635f9..ae761ad351 100644
 --- a/crates/bae-ui-motion/src/panels/properties.rs
 +++ b/crates/bae-ui-motion/src/panels/properties.rs
 @@ -88,2 +88,12 @@ impl PropertiesPanel {
@@ -164,7 +249,7 @@ index b913e635f9..67c0fa8660 100644
 +            return;
 +        }
          let stage = cx.stage;
-@@ -166,2 +181,158 @@ impl PropertiesPanel {
+@@ -166,2 +181,170 @@ impl PropertiesPanel {
  
 +    /// Thumb-sized transform rows for the Android touch workbench: one card
 +    /// per property, a large stopwatch, and numbers stretched across the row.
@@ -197,13 +282,22 @@ index b913e635f9..67c0fa8660 100644
 +        ui.add_space(8.0);
 +        ui.horizontal(|ui| {
 +            ui.spacing_mut().interact_size.y = 40.0;
-+            ui.add(egui::Label::new(egui::RichText::new(heading).size(14.0)).truncate());
-+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-+                ui.spacing_mut().button_padding = vec2(10.0, 8.0);
-+                if ui.button(tr("Reset")).clicked() {
-+                    cx.invoke(ids::RESET_TRANSFORM);
-+                }
-+            });
++            let reset_w = 88.0;
++            let title_w = (ui.available_width() - reset_w - 6.0).max(60.0);
++            ui.add_sized(
++                vec2(title_w, 40.0),
++                egui::Label::new(egui::RichText::new(heading).size(14.0)).truncate(),
++            );
++            ui.spacing_mut().button_padding = vec2(10.0, 8.0);
++            if ui
++                .add_sized(
++                    vec2(reset_w, 40.0),
++                    egui::Button::new(tr("Reset")),
++                )
++                .clicked()
++            {
++                cx.invoke(ids::RESET_TRANSFORM);
++            }
 +        });
 +        ui.add_space(4.0);
 +        let three_d = common::is_3d(stage, &lead);
@@ -286,7 +380,10 @@ index b913e635f9..67c0fa8660 100644
 +                                _ => 1,
 +                            } as f32;
 +                            let gap = 6.0;
-+                            let width = ((ui.available_width() - gap * (fields - 1.0)) / fields)
++                            // Leave room for the editor's underline that runs a
++                            // little past the field.
++                            let avail = (ui.available_width() - 16.0).max(56.0);
++                            let width = ((avail - gap * (fields - 1.0)) / fields)
 +                                .clamp(56.0, 320.0);
 +                            let style = common::NumStyle {
 +                                field: Some((width, width + gap)),
@@ -324,22 +421,25 @@ index b913e635f9..67c0fa8660 100644
 +
      /// A section of plain rows (Camera Options, Light Options) for every
 diff --git a/crates/bae-ui-motion/src/project.rs b/crates/bae-ui-motion/src/project.rs
-index a9f4385356..4402e9ce1c 100644
+index a9f4385356..a640237951 100644
 --- a/crates/bae-ui-motion/src/project.rs
 +++ b/crates/bae-ui-motion/src/project.rs
-@@ -757,3 +757,13 @@ impl Panel for ProjectPanel {
+@@ -725,2 +725,12 @@ impl Panel for ProjectPanel {
+         let stage = cx.stage;
++        let touch = {
++            #[cfg(target_os = "android")]
++            {
++                bae_ui::workbench::touch::enabled(ui.ctx())
++            }
++            #[cfg(not(target_os = "android"))]
++            {
++                false
++            }
++        };
+         self.unavailable = crate::footage_status::FootageStatus::shared(ui.ctx()).items(
+@@ -757,3 +767,3 @@ impl Panel for ProjectPanel {
              ui.add_space(6.0);
 -            let field = widgets::search_field(
-+            let touch = {
-+                #[cfg(target_os = "android")]
-+                {
-+                    bae_ui::workbench::touch::enabled(ui.ctx())
-+                }
-+                #[cfg(not(target_os = "android"))]
-+                {
-+                    false
-+                }
-+            };
 +            let field = widgets::search_field_sized(
                  ui,
 @@ -761,2 +771,3 @@ impl Panel for ProjectPanel {
@@ -355,6 +455,17 @@ index a9f4385356..4402e9ce1c 100644
 -                    let (_, rect) = ui.allocate_space(vec2(width, ROW_H));
 +                    let (_, rect) = ui.allocate_space(vec2(width, row_height));
                      // Keyed by the item, so a press and its release (and the
+@@ -866,3 +880,9 @@ impl Panel for ProjectPanel {
+                     }
+-                    let resp = ui.interact(visible, id, Sense::click_and_drag());
++                    // Touch swipes scroll the list; rows only react to taps.
++                    let sense = if touch {
++                        Sense::click()
++                    } else {
++                        Sense::click_and_drag()
++                    };
++                    let resp = ui.interact(visible, id, sense);
+                     if row.kind == ItemKind::Folder {
 diff --git a/crates/bae-ui-motion/src/timeline/columns.rs b/crates/bae-ui-motion/src/timeline/columns.rs
 index 9b3736ba1d..6ac6bfd672 100644
 --- a/crates/bae-ui-motion/src/timeline/columns.rs
@@ -394,7 +505,7 @@ index 9b3736ba1d..6ac6bfd672 100644
 +        }
          let divider = Rect::from_min_max(
 diff --git a/crates/bae-ui-motion/src/timeline/header.rs b/crates/bae-ui-motion/src/timeline/header.rs
-index c85e074a71..5588ed7982 100644
+index c85e074a71..d57901c38f 100644
 --- a/crates/bae-ui-motion/src/timeline/header.rs
 +++ b/crates/bae-ui-motion/src/timeline/header.rs
 @@ -217,2 +217,13 @@ impl TimelinePanel {
@@ -415,24 +526,59 @@ index c85e074a71..5588ed7982 100644
          }
 +        }
  
+@@ -755,2 +767,16 @@ impl TimelinePanel {
+         let mid = foot.top() + 9.5;
++        let touch = {
++            #[cfg(target_os = "android")]
++            {
++                bae_ui::workbench::touch::enabled(ui.ctx())
++            }
++            #[cfg(not(target_os = "android"))]
++            {
++                false
++            }
++        };
++        let p = ui.painter().with_clip_rect(foot);
++        // On a phone the outline pane is too narrow for the desktop footer
++        // texts and pane buttons: they would overlap the zoom slider.
++        if !touch {
+         // AE's pane buttons at the bottom left: show or hide the Layer Switches,
+@@ -812,3 +838,2 @@ impl TimelinePanel {
+         // Frame Render Time: the viewer's last rendered frame (AE: green ms).
+-        let p = ui.painter().with_clip_rect(foot);
+         let label_x = foot.left() + 106.0;
+@@ -861,2 +886,3 @@ impl TimelinePanel {
+         }
++        }
+         // Zoom slider (AE 26): small mountain, a ring on a thin track, big
 diff --git a/crates/bae-ui-motion/src/timeline/mod.rs b/crates/bae-ui-motion/src/timeline/mod.rs
-index 39987307ef..d0ab865eb6 100644
+index 39987307ef..7d03c254c6 100644
 --- a/crates/bae-ui-motion/src/timeline/mod.rs
 +++ b/crates/bae-ui-motion/src/timeline/mod.rs
-@@ -76,2 +76,7 @@ const FRAME_INTERPOLATOR_ID: &str = "bae.render/frame-interpolator";
+@@ -76,2 +76,17 @@ const FRAME_INTERPOLATOR_ID: &str = "bae.render/frame-interpolator";
  const ROW_H: f32 = 17.0;
 +fn row_height(_ui: &Ui) -> f32 {
 +    #[cfg(target_os = "android")]
 +    if bae_ui::workbench::touch::enabled(_ui.ctx()) { return 40.0; }
 +    ROW_H
 +}
++pub(super) fn touch_ui(ui: &Ui) -> bool {
++    #[cfg(target_os = "android")]
++    {
++        bae_ui::workbench::touch::enabled(ui.ctx())
++    }
++    #[cfg(not(target_os = "android"))]
++    {
++        false
++    }
++}
  /// AE 26: a 31 pt header over a 1 pt line, 18 pt column titles over a line.
-@@ -1244,3 +1249,3 @@ impl TimelinePanel {
+@@ -1244,3 +1259,3 @@ impl TimelinePanel {
              let hard_lines = source.bytes().filter(|c| *c == b'\n').count() + 1;
 -            let lines = ((height / ROW_H).ceil() as usize)
 +            let lines = ((height / row_height(ui)).ceil() as usize)
                  .max(hard_lines)
-@@ -1655,2 +1660,27 @@ impl TimelinePanel {
+@@ -1655,2 +1670,27 @@ impl TimelinePanel {
          let graph_area = Rect::from_min_max(pos2(graph_left, full.top()), full.max);
 +        #[cfg(target_os = "android")]
 +        if bae_ui::workbench::touch::enabled(ui.ctx())
@@ -460,35 +606,75 @@ index 39987307ef..d0ab865eb6 100644
 +            }
 +        }
          let notches = wheel::zoom_notches(ui, full);
-@@ -1894,2 +1924,3 @@ impl TimelinePanel {
+@@ -1822,2 +1862,7 @@ impl TimelinePanel {
+         if !self.graph_mode {
++            let bg_sense = if touch_ui(ui) {
++                Sense::click()
++            } else {
++                Sense::click_and_drag()
++            };
+             let bg = ui
+@@ -1826,3 +1871,3 @@ impl TimelinePanel {
+                     ui.id().with("graph_bg"),
+-                    Sense::click_and_drag(),
++                    bg_sense,
+                 )
+@@ -1894,2 +1939,3 @@ impl TimelinePanel {
          // X: the first selected layer's row at the top.
 +        let stride = row_height(ui);
          if std::mem::take(&mut self.scroll_to_selected) {
-@@ -1899,3 +1930,3 @@ impl TimelinePanel {
+@@ -1899,3 +1945,3 @@ impl TimelinePanel {
              }) {
 -                area = area.vertical_scroll_offset(i as f32 * ROW_H);
 +                area = area.vertical_scroll_offset(i as f32 * stride);
              }
-@@ -1908,3 +1939,3 @@ impl TimelinePanel {
+@@ -1908,3 +1954,3 @@ impl TimelinePanel {
          );
 -        let scrolled = area.show_rows(&mut child, ROW_H, rows.len(), |ui, range| {
 +        let scrolled = area.show_rows(&mut child, stride, rows.len(), |ui, range| {
              let mut outline = ui.new_child(egui::UiBuilder::new().id_salt("outline_rows"));
-@@ -1916,3 +1947,3 @@ impl TimelinePanel {
+@@ -1916,3 +1962,3 @@ impl TimelinePanel {
                  let row = &rows[i];
 -                let (rect, _) = ui.allocate_exact_size(vec2(full.width(), ROW_H), Sense::hover());
 +                let (rect, _) = ui.allocate_exact_size(vec2(full.width(), stride), Sense::hover());
                  if outline.rect_contains_pointer(rect.with_max_x(graph_left)) {
-@@ -1984,3 +2015,3 @@ impl TimelinePanel {
+@@ -1984,3 +2030,3 @@ impl TimelinePanel {
          let rows_bottom =
 -            scrolled.inner_rect.top() + rows.len() as f32 * ROW_H - scrolled.state.offset.y;
 +            scrolled.inner_rect.top() + rows.len() as f32 * stride - scrolled.state.offset.y;
          let outline_bg = Rect::from_min_max(
 diff --git a/crates/bae-ui-motion/src/timeline/rows.rs b/crates/bae-ui-motion/src/timeline/rows.rs
-index 67c26e3fb4..657c34afe8 100644
+index 67c26e3fb4..6d6b66cc67 100644
 --- a/crates/bae-ui-motion/src/timeline/rows.rs
 +++ b/crates/bae-ui-motion/src/timeline/rows.rs
-@@ -1826,6 +1826,7 @@ impl TimelinePanel {
+@@ -353,4 +353,9 @@ impl TimelinePanel {
+                     );
++                    let name_sense = if touch_ui(ui) {
++                        Sense::click()
++                    } else {
++                        Sense::click_and_drag()
++                    };
+                     let resp = ui
+-                        .interact(name_rect, rid("name"), Sense::click_and_drag())
++                        .interact(name_rect, rid("name"), name_sense)
+                         // "Layer 2 “Solid 1”": two layers may share a name (#128).
+@@ -817,3 +822,3 @@ impl TimelinePanel {
+                         // Effect rows drag (reorder, copy onto another layer).
+-                        if effect.is_some() {
++                        if effect.is_some() && !touch_ui(ui) {
+                             Sense::click_and_drag()
+@@ -1305,4 +1310,9 @@ impl TimelinePanel {
+         let selected_prop = session.lock().selected_props.contains(&id_pair);
++        let prop_sense = if touch_ui(ui) {
++            Sense::click()
++        } else {
++            Sense::click_and_drag()
++        };
+         let nresp = ui
+-            .interact(name_rect, id.with("name"), Sense::click_and_drag())
++            .interact(name_rect, id.with("name"), prop_sense)
+             .labeled_toggle(egui::WidgetType::SelectableLabel, &prop_name, selected_prop);
+@@ -1826,6 +1836,7 @@ impl TimelinePanel {
          // The field, in the graph area over the rows of all the lines.
 -        let top = rect.top() - line as f32 * ROW_H;
 +        let stride = row_height(ui);
@@ -498,7 +684,7 @@ index 67c26e3fb4..657c34afe8 100644
 -            pos2(rect.right() - 4.0, top + lines as f32 * ROW_H),
 +            pos2(rect.right() - 4.0, top + lines as f32 * stride),
          );
-@@ -1841,3 +1842,3 @@ impl TimelinePanel {
+@@ -1841,3 +1852,3 @@ impl TimelinePanel {
              let annotation =
 -                Rect::from_min_max(pos2(field.left(), field.bottom() - ROW_H), field.max);
 +                Rect::from_min_max(pos2(field.left(), field.bottom() - stride), field.max);
@@ -561,7 +747,7 @@ index e290f1f006..c00d107e7c 100644
 +    };
      let shown = w.show(ctx, |ui| {
 diff --git a/crates/bae-ui/src/widgets.rs b/crates/bae-ui/src/widgets.rs
-index 2d2bd882fe..572dce6b5b 100644
+index 2d2bd882fe..b10c4781cd 100644
 --- a/crates/bae-ui/src/widgets.rs
 +++ b/crates/bae-ui/src/widgets.rs
 @@ -41,2 +41,4 @@ pub struct HotNumber<'a> {
@@ -581,10 +767,10 @@ index 2d2bd882fe..572dce6b5b 100644
 +    }
 +
      /// Leave the field blank until the user chooses a common value.
-@@ -227,3 +235,17 @@ impl Widget for HotNumber<'_> {
+@@ -227,3 +235,18 @@ impl Widget for HotNumber<'_> {
              };
 -            let height = ui.spacing().interact_size.y;
-+            let touch_large = self.large && {
++            let touch = {
 +                #[cfg(target_os = "android")]
 +                {
 +                    crate::workbench::touch::enabled(ui.ctx())
@@ -594,28 +780,37 @@ index 2d2bd882fe..572dce6b5b 100644
 +                    false
 +                }
 +            };
++            let touch_large = self.large && touch;
 +            let height = if touch_large {
 +                ui.spacing().interact_size.y.max(44.0)
 +            } else {
 +                ui.spacing().interact_size.y
 +            };
              register_hot(ui, id);
-@@ -241,2 +263,6 @@ impl Widget for HotNumber<'_> {
+@@ -241,2 +264,6 @@ impl Widget for HotNumber<'_> {
              if let Some(mut buf) = state.editing.take() {
 +                #[cfg(target_os = "android")]
 +                if touch_large {
 +                    crate::workbench::touch::set_numeric_field();
 +                }
                  let edit_id = id.with("edit");
-@@ -324,2 +350,3 @@ impl Widget for HotNumber<'_> {
+@@ -324,2 +351,3 @@ impl Widget for HotNumber<'_> {
                  };
 +                let margin = if touch_large { vec2(6.0, 6.0) } else { margin };
                  let edit = TextEdit::singleline(&mut buf)
-@@ -401,2 +428,3 @@ impl Widget for HotNumber<'_> {
+@@ -401,4 +429,9 @@ impl Widget for HotNumber<'_> {
                  .max(if self.mixed { 32.0 } else { 8.0 });
+-            let (rect, mut resp) =
+-                ui.allocate_exact_size(vec2(width, height), Sense::click_and_drag());
 +            let width = if touch_large { width.max(64.0) } else { width };
-             let (rect, mut resp) =
-@@ -523,4 +551,9 @@ pub fn eval(s: &str) -> Option<f64> {
++            let sense = if touch {
++                Sense::click()
++            } else {
++                Sense::click_and_drag()
++            };
++            let (rect, mut resp) = ui.allocate_exact_size(vec2(width, height), sense);
+             let spoken = format!("{text}{}", self.suffix);
+@@ -523,4 +556,9 @@ pub fn eval(s: &str) -> Option<f64> {
  pub fn stopwatch_for(ui: &mut Ui, on: &mut bool, name: &str) -> Response {
 +    stopwatch_for_sized(ui, on, name, 16.0)
 +}
@@ -626,7 +821,7 @@ index 2d2bd882fe..572dce6b5b 100644
 -        let (rect, mut resp) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::click());
 +        let (rect, mut resp) = ui.allocate_exact_size(Vec2::splat(size), Sense::click());
          if resp.clicked() {
-@@ -541,3 +574,8 @@ pub fn stopwatch_for(ui: &mut Ui, on: &mut bool, name: &str) -> Response {
+@@ -541,3 +579,8 @@ pub fn stopwatch_for(ui: &mut Ui, on: &mut bool, name: &str) -> Response {
          };
 -        icons::paint(ui.painter(), rect, Icon::Stopwatch, c);
 +        let icon = if size > 20.0 {
@@ -636,7 +831,7 @@ index 2d2bd882fe..572dce6b5b 100644
 +        };
 +        icons::paint(ui.painter(), icon, Icon::Stopwatch, c);
          resp
-@@ -1222,3 +1260,7 @@ fn dropdown_field(ui: &mut Ui, width: f32, text: &str, label: &str) -> Response
+@@ -1222,3 +1265,7 @@ fn dropdown_field(ui: &mut Ui, width: f32, text: &str, label: &str) -> Response
  pub fn search_field(ui: &mut Ui, text: &mut String, width: f32) -> Response {
 -    let height = 20.0;
 +    search_field_sized(ui, text, width, 20.0)

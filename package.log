@@ -1,0 +1,7 @@
+Note: port/android/java/dev/bae/port/BaeActivity.java uses or overrides a deprecated API.
+Note: Recompile with -Xlint:deprecation for details.
+Signer #1 certificate DN: CN=BAE port debug
+Signer #1 certificate SHA-256 digest: c0f180ecffd051653e769c36bd8f8fa4c74143b9d556fb64ae444deb342ca6a2
+Signer #1 certificate SHA-1 digest: 1de49208b88b4a3ba71ab3295514b7dd62b6ffe1
+Signer #1 certificate MD5 digest: 9b01c822e57f7f57d22500ee9d6c5b84
+-rw-r--r-- 1 runner runner 28960074 Dec 28 18:32 build/dist/BAE-0.2.6-android-arm64-v8a.apk

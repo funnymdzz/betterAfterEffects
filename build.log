@@ -1,0 +1,479 @@
+warning: apps/bae/Cargo.toml: file `/home/runner/work/betterAfterEffects/betterAfterEffects/upstream/apps/bae/src/main.rs` found to be present in multiple build targets:
+  * `lib` target `bae_android`
+  * `bin` target `bae`
+warning: `bae` (manifest) generated 1 warning
+warning: missing `[lints]` to inherit `[workspace.lints]`
+  --> /home/runner/work/betterAfterEffects/betterAfterEffects/port/crates/android-host/Cargo.toml
+   = note: `cargo::missing_lints_inheritance` is set to `warn` by default
+help: to inherit `workspace.lints, add:
+   |
+12 ~ ndk-context = "0.1.1"
+13 + [lints]
+14 + workspace = true
+   |
+help: to clarify your intent to not inherit, add:
+   |
+12 ~ ndk-context = "0.1.1"
+13 + [lints]
+   |
+warning: `bae-android-host` (manifest) generated 1 warning
+    Updating crates.io index
+     Locking 14 packages to highest Rust 1.100 compatible versions
+      Adding ab_glyph v0.2.33
+      Adding ab_glyph_rasterizer v0.1.10
+      Adding arboard v3.7.0 (/home/runner/work/betterAfterEffects/betterAfterEffects/port/crates/arboard)
+      Adding arrayref v0.3.9
+      Adding bae-android-host v0.1.0 (/home/runner/work/betterAfterEffects/betterAfterEffects/port/crates/android-host)
+      Adding muda v0.21.2 (/home/runner/work/betterAfterEffects/betterAfterEffects/build/crates/muda)
+      Adding owned_ttf_parser v0.25.3
+      Adding rfd v0.18.0 (/home/runner/work/betterAfterEffects/betterAfterEffects/port/crates/rfd)
+      Adding rquickjs-sys v0.14.0 (/home/runner/work/betterAfterEffects/betterAfterEffects/build/crates/rquickjs-sys)
+      Adding sctk-adwaita v0.10.1
+      Adding strict-num v0.1.1
+      Adding tiny-skia v0.11.4
+      Adding tiny-skia-path v0.11.4
+      Adding ttf-parser v0.25.1
+   Compiling loro-common v1.18.0 (/home/runner/work/betterAfterEffects/betterAfterEffects/upstream/vendor/loro-common)
+   Compiling wgpu-hal v30.0.2 (/home/runner/work/betterAfterEffects/betterAfterEffects/upstream/vendor/wgpu-hal)
+   Compiling bae-app v0.2.6 (/home/runner/work/betterAfterEffects/betterAfterEffects/upstream/crates/bae-app)
+   Compiling rquickjs-sys v0.14.0 (/home/runner/work/betterAfterEffects/betterAfterEffects/build/crates/rquickjs-sys)
+   Compiling wgpu-core v30.0.2 (/home/runner/work/betterAfterEffects/betterAfterEffects/upstream/vendor/wgpu-core)
+   Compiling bae-platform v0.2.6 (/home/runner/work/betterAfterEffects/betterAfterEffects/upstream/crates/bae-platform)
+   Compiling rquickjs-core v0.14.0
+warning: function `worth` is never used
+   --> crates/bae-platform/src/clipboard.rs:165:4
+    |
+165 | fn worth(kind: &str, all: &[String]) -> bool {
+    |    ^^^^^
+    |
+    = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+   Compiling loro-kv-store v1.18.0
+   Compiling loro-internal v1.18.0 (/home/runner/work/betterAfterEffects/betterAfterEffects/upstream/vendor/loro-internal)
+warning: `bae-platform` (lib) generated 1 warning
+   Compiling wgpu-core-deps-windows-linux-android v30.0.2
+   Compiling bae-anim v0.2.6 (/home/runner/work/betterAfterEffects/betterAfterEffects/upstream/crates/bae-anim)
+   Compiling rquickjs v0.14.0
+   Compiling vello_common v0.1.0 (/home/runner/work/betterAfterEffects/betterAfterEffects/upstream/vendor/vello_common)
+   Compiling vello_cpu v0.1.0
+   Compiling vello_shaders v0.12.0 (/home/runner/work/betterAfterEffects/betterAfterEffects/upstream/vendor/vello_shaders)
+   Compiling bae-render v0.2.6 (/home/runner/work/betterAfterEffects/betterAfterEffects/upstream/crates/bae-render)
+   Compiling bae-interop-ae v0.2.6 (/home/runner/work/betterAfterEffects/betterAfterEffects/upstream/crates/bae-interop-ae)
+   Compiling epaint v0.36.2 (/home/runner/work/betterAfterEffects/betterAfterEffects/upstream/vendor/epaint)
+   Compiling wgpu v30.0.2
+   Compiling bae-gpu v0.2.6 (/home/runner/work/betterAfterEffects/betterAfterEffects/upstream/crates/bae-gpu)
+   Compiling vello v0.12.0
+   Compiling bae-script v0.2.6 (/home/runner/work/betterAfterEffects/betterAfterEffects/upstream/crates/bae-script)
+   Compiling bae-ipc v0.2.6 (/home/runner/work/betterAfterEffects/betterAfterEffects/upstream/crates/bae-ipc)
+   Compiling bae-extendscript v0.2.6 (/home/runner/work/betterAfterEffects/betterAfterEffects/upstream/crates/bae-extendscript)
+   Compiling egui v0.36.2
+   Compiling loro v1.18.0
+   Compiling bae-model v0.2.6 (/home/runner/work/betterAfterEffects/betterAfterEffects/upstream/crates/bae-model)
+   Compiling bae-plugin-sdk v0.2.6 (/home/runner/work/betterAfterEffects/betterAfterEffects/upstream/crates/bae-plugin-sdk)
+   Compiling bae-android-host v0.1.0 (/home/runner/work/betterAfterEffects/betterAfterEffects/port/crates/android-host)
+   Compiling bae-effects v0.2.6 (/home/runner/work/betterAfterEffects/betterAfterEffects/upstream/crates/bae-effects)
+   Compiling bae-prefs v0.2.6 (/home/runner/work/betterAfterEffects/betterAfterEffects/upstream/crates/bae-prefs)
+   Compiling bae-i18n v0.2.6 (/home/runner/work/betterAfterEffects/betterAfterEffects/upstream/crates/bae-i18n)
+   Compiling bae-ui-motion v0.2.6 (/home/runner/work/betterAfterEffects/betterAfterEffects/upstream/crates/bae-ui-motion)
+   Compiling bae-interop-psd v0.2.6 (/home/runner/work/betterAfterEffects/betterAfterEffects/upstream/crates/bae-interop-psd)
+   Compiling bae-vision v0.2.6 (/home/runner/work/betterAfterEffects/betterAfterEffects/upstream/crates/bae-vision)
+   Compiling bae-actions v0.2.6 (/home/runner/work/betterAfterEffects/betterAfterEffects/upstream/crates/bae-actions)
+   Compiling bae-ui v0.2.6 (/home/runner/work/betterAfterEffects/betterAfterEffects/upstream/crates/bae-ui)
+   Compiling bae-media v0.2.6 (/home/runner/work/betterAfterEffects/betterAfterEffects/upstream/crates/bae-media)
+   Compiling bae-package v0.2.6 (/home/runner/work/betterAfterEffects/betterAfterEffects/upstream/crates/bae-package)
+   Compiling bae-aex-host v0.2.6 (/home/runner/work/betterAfterEffects/betterAfterEffects/upstream/crates/bae-aex-host)
+   Compiling bae-color v0.2.6 (/home/runner/work/betterAfterEffects/betterAfterEffects/upstream/crates/bae-color)
+   Compiling bae-sync v0.2.6 (/home/runner/work/betterAfterEffects/betterAfterEffects/upstream/crates/bae-sync)
+   Compiling bae-vector v0.2.6 (/home/runner/work/betterAfterEffects/betterAfterEffects/upstream/crates/bae-vector)
+   Compiling bae-interop-ai v0.2.6 (/home/runner/work/betterAfterEffects/betterAfterEffects/upstream/crates/bae-interop-ai)
+   Compiling bae-text v0.2.6 (/home/runner/work/betterAfterEffects/betterAfterEffects/upstream/crates/bae-text)
+   Compiling bae-cep v0.2.6 (/home/runner/work/betterAfterEffects/betterAfterEffects/upstream/crates/bae-cep)
+   Compiling arboard v3.7.0 (/home/runner/work/betterAfterEffects/betterAfterEffects/port/crates/arboard)
+   Compiling bae v0.2.6 (/home/runner/work/betterAfterEffects/betterAfterEffects/upstream/apps/bae)
+   Compiling muda v0.21.2 (/home/runner/work/betterAfterEffects/betterAfterEffects/build/crates/muda)
+warning: unused import: `dpi`
+ --> /home/runner/work/betterAfterEffects/betterAfterEffects/build/crates/muda/src/context_menu.rs:5:13
+  |
+5 | use crate::{dpi, sealed, Menu, Submenu};
+  |             ^^^
+  |
+  = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+warning: field `0` is never read
+   --> /home/runner/work/betterAfterEffects/betterAfterEffects/build/crates/muda/src/items/mod.rs:229:12
+    |
+229 |     Native(NativeIcon),
+    |     ------ ^^^^^^^^^^
+    |     |
+    |     field in this variant
+    |
+    = note: `IconType` has derived impls for the traits `Clone` and `Debug`, but these are intentionally ignored during dead code analysis
+    = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+help: consider changing the field to be of unit type to suppress this warning while preserving the field numbering, or remove the field
+    |
+229 -     Native(NativeIcon),
+229 +     Native(()),
+    |
+
+warning: field `0` is never read
+   --> /home/runner/work/betterAfterEffects/betterAfterEffects/build/crates/muda/src/items/mod.rs:234:10
+    |
+234 |     Emit(MenuId),
+    |     ---- ^^^^^^
+    |     |
+    |     field in this variant
+    |
+    = note: `MenuItemAction` has a derived impl for the trait `Clone`, but this is intentionally ignored during dead code analysis
+help: consider changing the field to be of unit type to suppress this warning while preserving the field numbering, or remove the field
+    |
+234 -     Emit(MenuId),
+234 +     Emit(()),
+    |
+
+warning: fields `0` and `1` are never read
+   --> /home/runner/work/betterAfterEffects/betterAfterEffects/build/crates/muda/src/items/mod.rs:235:12
+    |
+235 |     Toggle(MenuId, WeakStateCell<CheckMenuItemState>),
+    |     ------ ^^^^^^  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    |     |
+    |     fields in this variant
+    |
+    = note: `MenuItemAction` has a derived impl for the trait `Clone`, but this is intentionally ignored during dead code analysis
+help: consider changing the fields to be of unit type to suppress this warning while preserving the field numbering, or remove the fields
+    |
+235 -     Toggle(MenuId, WeakStateCell<CheckMenuItemState>),
+235 +     Toggle((), ()),
+    |
+
+warning: field `0` is never read
+   --> /home/runner/work/betterAfterEffects/betterAfterEffects/build/crates/muda/src/items/mod.rs:236:16
+    |
+236 |     Predefined(WeakStateCell<PredefinedMenuItemState>),
+    |     ---------- ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    |     |
+    |     field in this variant
+    |
+    = note: `MenuItemAction` has a derived impl for the trait `Clone`, but this is intentionally ignored during dead code analysis
+help: consider changing the field to be of unit type to suppress this warning while preserving the field numbering, or remove the field
+    |
+236 -     Predefined(WeakStateCell<PredefinedMenuItemState>),
+236 +     Predefined(()),
+    |
+
+warning: field `0` is never read
+   --> /home/runner/work/betterAfterEffects/betterAfterEffects/build/crates/muda/src/items/predefined.rs:412:11
+    |
+412 |     About(Option<AboutMetadata>),
+    |     ----- ^^^^^^^^^^^^^^^^^^^^^
+    |     |
+    |     field in this variant
+    |
+    = note: `PredefinedMenuItemType` has derived impls for the traits `Clone` and `Debug`, but these are intentionally ignored during dead code analysis
+help: consider changing the field to be of unit type to suppress this warning while preserving the field numbering, or remove the field
+    |
+412 -     About(Option<AboutMetadata>),
+412 +     About(()),
+    |
+
+warning: associated function `send` is never used
+  --> /home/runner/work/betterAfterEffects/betterAfterEffects/build/crates/muda/src/menu_event.rs:55:19
+   |
+25 | impl MenuEvent {
+   | -------------- associated function in this implementation
+...
+55 |     pub(crate) fn send(event: MenuEvent) {
+   |                   ^^^^
+
+warning: method `upgrade` is never used
+   --> /home/runner/work/betterAfterEffects/betterAfterEffects/build/crates/muda/src/state_cell.rs:112:19
+    |
+111 | impl<T> WeakStateCell<T> {
+    | ------------------------ method in this implementation
+112 |     pub(crate) fn upgrade(&self) -> Option<StateCell<T>> {
+    |                   ^^^^^^^
+
+warning: `muda` (lib) generated 8 warnings (run `cargo fix --lib -p muda` to apply 1 suggestion)
+   Compiling bae-motion v0.2.6 (/home/runner/work/betterAfterEffects/betterAfterEffects/upstream/crates/bae-motion)
+   Compiling egui-wgpu v0.36.2
+   Compiling egui-winit v0.36.2
+   Compiling bae-agent v0.2.6 (/home/runner/work/betterAfterEffects/betterAfterEffects/upstream/crates/bae-agent)
+   Compiling bae-ui-collab v0.2.6 (/home/runner/work/betterAfterEffects/betterAfterEffects/upstream/crates/bae-ui-collab)
+   Compiling bae-plugin v0.2.6 (/home/runner/work/betterAfterEffects/betterAfterEffects/upstream/crates/bae-plugin)
+   Compiling rfd v0.18.0 (/home/runner/work/betterAfterEffects/betterAfterEffects/port/crates/rfd)
+   Compiling bae-aex v0.2.6 (/home/runner/work/betterAfterEffects/betterAfterEffects/upstream/crates/bae-aex)
+warning: unused import: `muda::ContextMenu as _`
+  --> apps/bae/src/shell/native_menus.rs:86:9
+   |
+86 |     use muda::ContextMenu as _;
+   |         ^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused import: `RawWindowHandle`
+  --> apps/bae/src/shell/native_menus.rs:87:53
+   |
+87 |     use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+   |                                                     ^^^^^^^^^^^^^^^
+
+warning: constant `EVAL_TIME_LIMIT` is never used
+  --> apps/bae/src/cep.rs:23:11
+   |
+23 | pub const EVAL_TIME_LIMIT: f64 = 86_400.0;
+   |           ^^^^^^^^^^^^^^^
+   |
+   = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: fields `key`, `bundle`, `extension`, and `trust` are never read
+  --> apps/bae/src/cep.rs:33:9
+   |
+30 | pub struct Loaded {
+   |            ------ fields in this struct
+...
+33 |     pub key: String,
+   |         ^^^
+34 |     pub bundle: Arc<Bundle>,
+   |         ^^^^^^
+35 |     pub extension: Extension,
+   |         ^^^^^^^^^
+...
+39 |     pub trust: Trust,
+   |         ^^^^^
+   |
+   = note: `Loaded` has a derived impl for the trait `Debug`, but this is intentionally ignored during dead code analysis
+
+warning: methods `is_background` and `starts_on` are never used
+  --> apps/bae/src/cep.rs:48:12
+   |
+45 | impl Loaded {
+   | ----------- methods in this implementation
+...
+48 |     pub fn is_background(&self) -> bool {
+   |            ^^^^^^^^^^^^^
+...
+53 |     pub fn starts_on(&self, kind: &str) -> bool {
+   |            ^^^^^^^^^
+
+warning: constant `APPLICATION_ACTIVATE` is never used
+  --> apps/bae/src/cep.rs:60:11
+   |
+60 | pub const APPLICATION_ACTIVATE: [&str; 2] = [
+   |           ^^^^^^^^^^^^^^^^^^^^
+
+warning: field `0` is never read
+   --> apps/bae/src/cep.rs:110:23
+    |
+110 | pub struct Extensions(pub Vec<Arc<Loaded>>);
+    |            ---------- ^^^^^^^^^^^^^^^^^^^^
+    |            |
+    |            field in this struct
+    |
+    = help: consider removing this field
+    = note: `Extensions` has a derived impl for the trait `Debug`, but this is intentionally ignored during dead code analysis
+
+warning: methods `by_key` and `by_id` are never used
+   --> apps/bae/src/cep.rs:113:12
+    |
+112 | impl Extensions {
+    | --------------- methods in this implementation
+113 |     pub fn by_key(&self, key: &str) -> Option<&Arc<Loaded>> {
+    |            ^^^^^^
+...
+117 |     pub fn by_id(&self, id: &str) -> Option<&Arc<Loaded>> {
+    |            ^^^^^
+
+warning: methods `take`, `set_flyout`, `set_title`, `resize`, `modal_panel`, and `update_flyout` are never used
+   --> apps/bae/src/cep.rs:163:12
+    |
+161 | impl Frame {
+    | ---------- methods in this implementation
+162 |     /// This frame's, emptying it for the next.
+163 |     pub fn take(&self) -> Drawn {
+    |            ^^^^
+...
+168 |     pub fn set_flyout(&self, panel: &PanelId, items: Vec<MenuItem>) {
+    |            ^^^^^^^^^^
+...
+173 |     pub fn set_title(&self, panel: &PanelId, title: String) {
+    |            ^^^^^^^^^
+...
+180 |     pub fn resize(&self, panel: &PanelId, size: [f32; 2]) {
+    |            ^^^^^^
+...
+185 |     pub fn modal_panel(&self) -> Option<PanelId> {
+    |            ^^^^^^^^^^^
+...
+209 |     pub fn update_flyout(&self, panel: &PanelId, label: &str, enabled: bool, checked: bool) {
+    |            ^^^^^^^^^^^^^
+
+warning: function `page_key_events` is never used
+   --> apps/bae/src/cep.rs:640:8
+    |
+640 | pub fn page_key_events(press: &bae_cep::bridge::KeyPress) -> Option<[egui::Event; 2]> {
+    |        ^^^^^^^^^^^^^^^
+
+warning: struct `PageInfo` is never constructed
+   --> apps/bae/src/cep.rs:746:12
+    |
+746 | pub struct PageInfo {
+    |            ^^^^^^^^
+
+warning: associated items `new`, `environment`, and `constants` are never used
+   --> apps/bae/src/cep.rs:760:12
+    |
+759 | impl PageInfo {
+    | ------------- associated items in this implementation
+760 |     pub fn new(extensions: Arc<Extensions>, host: Arc<HostCalls>) -> Self {
+    |            ^^^
+...
+814 |     pub fn environment(&self) -> String {
+    |            ^^^^^^^^^^^
+...
+819 |     pub fn constants(&self, loaded: &Loaded) -> bae_cep::bridge::PageConstants {
+    |            ^^^^^^^^^
+
+warning: constant `PAGE_ORIGIN` is never used
+   --> apps/bae/src/cep.rs:877:11
+    |
+877 | pub const PAGE_ORIGIN: &str = if cfg!(windows) {
+    |           ^^^^^^^^^^^
+
+warning: function `page_token` is never used
+   --> apps/bae/src/cep.rs:885:8
+    |
+885 | pub fn page_token() -> &'static str {
+    |        ^^^^^^^^^^
+
+warning: function `host_origin` is never used
+   --> apps/bae/src/cep.rs:894:4
+    |
+894 | fn host_origin() -> String {
+    |    ^^^^^^^^^^^
+
+warning: constant `STORED_PATH` is never used
+   --> apps/bae/src/cep.rs:900:11
+    |
+900 | pub const STORED_PATH: &str = "/__stored";
+    |           ^^^^^^^^^^^
+
+warning: function `page_url` is never used
+   --> apps/bae/src/cep.rs:905:8
+    |
+905 | pub fn page_url(folder: &std::path::Path, file: &std::path::Path) -> String {
+    |        ^^^^^^^^
+
+warning: function `encoded` is never used
+   --> apps/bae/src/cep.rs:921:4
+    |
+921 | fn encoded(path: &str) -> String {
+    |    ^^^^^^^
+
+warning: function `file_url` is never used
+   --> apps/bae/src/cep.rs:934:4
+    |
+934 | fn file_url(file: &std::path::Path) -> String {
+    |    ^^^^^^^^
+
+warning: struct `HostCalls` is never constructed
+   --> apps/bae/src/cep.rs:949:12
+    |
+949 | pub struct HostCalls {
+    |            ^^^^^^^^^
+
+warning: struct `PageCalls` is never constructed
+   --> apps/bae/src/cep.rs:960:12
+    |
+960 | pub struct PageCalls {
+    |            ^^^^^^^^^
+
+warning: methods `post` and `call` are never used
+   --> apps/bae/src/cep.rs:969:12
+    |
+967 | impl PageCalls {
+    | -------------- methods in this implementation
+968 |     /// The page posted `message`: the shell takes it when woken.
+969 |     pub fn post(&self, message: String) {
+    |            ^^^^
+...
+976 |     pub fn call(&self, path: &str, body: &[u8]) -> Option<serde_json::Value> {
+    |            ^^^^
+
+warning: multiple associated items are never used
+    --> apps/bae/src/cep.rs:992:12
+     |
+ 991 | impl HostCalls {
+     | -------------- associated items in this implementation
+ 992 |     pub fn page(self: &Arc<Self>, panel: &PanelId, node: bool) -> Arc<PageCalls> {
+     |            ^^^^
+...
+1009 |     pub fn new(wake: impl Fn() + Send + Sync + 'static) -> Self {
+     |            ^^^
+...
+1020 |     pub fn moving_stored(self, file: PathBuf) -> Self {
+     |            ^^^^^^^^^^^^^
+...
+1028 |     pub fn wants_stored(&self) -> bool {
+     |            ^^^^^^^^^^^^
+...
+1033 |     pub fn keep_stored(&self, items: &std::collections::BTreeMap<String, String>) {
+     |            ^^^^^^^^^^^
+...
+1044 |     pub fn take_posted(&self) -> Vec<(PanelId, String)> {
+     |            ^^^^^^^^^^^
+...
+1049 |     pub fn take_outbox(&self) -> Vec<(PanelId, String)> {
+     |            ^^^^^^^^^^^
+...
+1055 |     pub fn call(&self, panel: &PanelId, path: &str, body: &[u8]) -> Option<serde_json::Value> {
+     |            ^^^^
+
+warning: method `process` is never used
+    --> apps/bae/src/cep.rs:1147:8
+     |
+1146 | impl HostCalls {
+     | -------------- method in this implementation
+1147 |     fn process(&self, panel: &PanelId, op: &str, args: &serde_json::Value) -> serde_json::Value {
+     |        ^^^^^^^
+
+warning: function `page_file` is never used
+    --> apps/bae/src/cep.rs:1210:8
+     |
+1210 | pub fn page_file(bundle: &std::path::Path, path: &str) -> Option<(Vec<u8>, &'static str)> {
+     |        ^^^^^^^^^
+
+warning: function `local_file` is never used
+    --> apps/bae/src/cep.rs:1225:8
+     |
+1225 | pub fn local_file(encoded: &str) -> Option<(Vec<u8>, &'static str)> {
+     |        ^^^^^^^^^^
+
+warning: function `content_type` is never used
+    --> apps/bae/src/cep.rs:1230:4
+     |
+1230 | fn content_type(file: &std::path::Path) -> &'static str {
+     |    ^^^^^^^^^^^^
+
+warning: function `percent_decode` is never used
+    --> apps/bae/src/cep.rs:1256:4
+     |
+1256 | fn percent_decode(text: &str) -> String {
+     |    ^^^^^^^^^^^^^^
+
+warning: variant `AexScript` is never constructed
+   --> apps/bae/src/shell/mod.rs:249:5
+    |
+214 | enum UserEvent {
+    |      --------- variant in this enum
+...
+249 |     AexScript,
+    |     ^^^^^^^^^
+    |
+    = note: `UserEvent` has a derived impl for the trait `Debug`, but this is intentionally ignored during dead code analysis
+
+warning: function `title_theme` is never used
+   --> apps/bae/src/shell/menu.rs:351:15
+    |
+351 | pub(super) fn title_theme(light: bool) -> winit::window::Theme {
+    |               ^^^^^^^^^^^
+
+warning: `bae` (lib) generated 30 warnings (run `cargo fix --lib -p bae` to apply 2 suggestions)
+    Finished `release` profile [optimized] target(s) in 7m 16s

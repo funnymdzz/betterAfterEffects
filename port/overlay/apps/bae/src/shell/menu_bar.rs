@@ -21,9 +21,15 @@ pub(super) fn show(ui: &mut Ui, menu: &AppMenu, resources: &bae_app::Resources) 
     }
     let mut chosen = None;
     egui::Panel::top("bae-port-menu-bar").show(ui, |ui| {
+        #[cfg(target_os = "android")]
+        if bae_ui::workbench::touch::enabled(ui.ctx()) {
+            ui.spacing_mut().interact_size = egui::vec2(48.0, 44.0);
+        }
         // A narrow screen (a phone) scrolls the bar sideways.
         ScrollArea::horizontal().show(ui, |ui| {
             egui::MenuBar::new().ui(ui, |ui| {
+                #[cfg(target_os = "android")]
+                bae_ui::workbench::touch::switch(ui);
                 for item in menu.native().items() {
                     if let MenuItemKind::Submenu(sub) = &item {
                         ui.menu_button(plain(&sub.text()), |ui| {
@@ -44,6 +50,10 @@ pub(super) fn below(ui: &mut Ui) -> Ui {
 }
 
 fn entries(ui: &mut Ui, items: &[MenuItemKind], menu: &AppMenu, chosen: &mut Option<MenuId>) {
+    #[cfg(target_os = "android")]
+    if bae_ui::workbench::touch::enabled(ui.ctx()) {
+        ui.spacing_mut().interact_size.y = 44.0;
+    }
     let room = (ui.ctx().content_rect().height() - 60.0).max(120.0);
     ScrollArea::vertical().max_height(room).show(ui, |ui| {
         for item in items {

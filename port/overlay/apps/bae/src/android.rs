@@ -57,13 +57,14 @@ pub(crate) fn set_waker(wake: impl Fn() + Send + Sync + 'static) {
     let _ = WAKER.set(Box::new(wake));
 }
 
-/// AE's panels need a desktop's room: on a smaller screen everything is drawn smaller, as
-/// far as it can still be read.
+/// Start at native density. Keep the old fit factor for the classic workspace.
 pub(crate) fn zoom(window: &winit::window::Window) -> f32 {
     let size = window.inner_size().to_logical::<f32>(window.scale_factor());
-    (size.width / 1280.0)
+    let classic = (size.width / 1280.0)
         .min(size.height / 720.0)
-        .clamp(0.6, 1.0)
+        .clamp(0.6, 1.0);
+    bae_ui::workbench::touch::init(classic);
+    1.0
 }
 
 /// Adds what was typed to a frame's input.

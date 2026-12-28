@@ -123,20 +123,20 @@ fn edit_page(ui: &mut Ui, rect: Rect, tab: &mut usize, modal: bool) -> Option<In
             }
         }
     });
-    let commands = match *tab {
-        0 => [
+    let commands: &[(&str, &str)] = match *tab {
+        0 => &[
             ("Text", "text"), ("Shape", "shape"), ("Solid", "solid"), ("Null", "null"),
             ("Adjustment", "adjustment"), ("Light", "light"), ("Camera", "camera"),
             ("+ Comp", "motion.new_comp"),
         ],
-        1 => [
+        1 => &[
             ("Duplicate", "motion.duplicate"), ("Split layer", "motion.split"),
             ("Layer up", "@order_forward"), ("Layer down", "@order_backward"),
             ("Trim start", "motion.trim_in"), ("Trim end", "motion.trim_out"),
             ("To start", "motion.go_start"), ("To end", "motion.go_end"),
             ("Fit canvas", "motion.viewer.fit_up_to_100"), ("+ Media", "motion.file.import_file"),
         ],
-        _ => [
+        _ => &[
             ("Prev key", "motion.prev_key"), ("Next key", "motion.next_key"),
             ("+ Position", "transform:position"), ("+ Scale", "transform:scale"),
             ("+ Rotation", "transform:rotation"), ("+ Opacity", "transform:opacity"),

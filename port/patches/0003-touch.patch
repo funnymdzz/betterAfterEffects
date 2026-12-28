@@ -26,6 +26,200 @@ index 954e658957..df809efe16 100644
 +                return;
 +            }
              choice = contents(ui, area, recent, now);
+diff --git a/crates/bae-ui-motion/src/common.rs b/crates/bae-ui-motion/src/common.rs
+index b0d9ff7e6f..9521d544ab 100644
+--- a/crates/bae-ui-motion/src/common.rs
++++ b/crates/bae-ui-motion/src/common.rs
+@@ -676,2 +676,4 @@ pub(crate) struct NumStyle {
+     pub range: Option<(f64, f64)>,
++    /// Thumb-sized number fields in the Android touch Properties panel.
++    pub large: bool,
+ }
+@@ -719,2 +721,5 @@ fn number(
+             }
++            if style.large {
++                hot = hot.large(true);
++            }
+             ui.add(hot)
+diff --git a/crates/bae-ui-motion/src/panels.rs b/crates/bae-ui-motion/src/panels.rs
+index e1b97cb704..7693769f88 100644
+--- a/crates/bae-ui-motion/src/panels.rs
++++ b/crates/bae-ui-motion/src/panels.rs
+@@ -330,2 +330,3 @@ fn prop_row(
+                     range: common::value_range(stage, path, attr),
++                    ..Default::default()
+                 };
+diff --git a/crates/bae-ui-motion/src/panels/properties.rs b/crates/bae-ui-motion/src/panels/properties.rs
+index b913e635f9..65e48c5b1b 100644
+--- a/crates/bae-ui-motion/src/panels/properties.rs
++++ b/crates/bae-ui-motion/src/panels/properties.rs
+@@ -88,2 +88,12 @@ impl PropertiesPanel {
+             ui.add_space(19.0);
++            #[cfg(target_os = "android")]
++            if bae_ui::workbench::touch::enabled(ui.ctx()) {
++                ui.add_space(14.0);
++                ui.label(
++                    egui::RichText::new(tr(
++                        "Select a layer in the timeline to edit its properties.",
++                    ))
++                    .size(13.0),
++                );
++            }
+             return;
+@@ -132,2 +142,7 @@ impl PropertiesPanel {
+     ) {
++        #[cfg(target_os = "android")]
++        if bae_ui::workbench::touch::enabled(ui.ctx()) {
++            self.touch_layer_transform(ui, cx, session, layers, now);
++            return;
++        }
+         let stage = cx.stage;
+@@ -166,2 +181,145 @@ impl PropertiesPanel {
+ 
++    /// Thumb-sized transform rows for the Android touch workbench: one card
++    /// per property, a large stopwatch, and numbers stretched across the row.
++    /// The desktop panel keeps its compact AE layout.
++    #[cfg(target_os = "android")]
++    fn touch_layer_transform(
++        &mut self,
++        ui: &mut Ui,
++        cx: &mut PanelContext<'_>,
++        session: &SharedSession,
++        layers: &[PrimPath],
++        now: Time,
++    ) {
++        let stage = cx.stage;
++        let section = self.mixed.section(stage, layers, now);
++        let lead = section.first_3d(stage).unwrap_or_else(|| layers[0].clone());
++        let heading = if layers.len() > 1 {
++            format!(
++                "{} · {}",
++                tr("Layer Transform"),
++                tr("{n} layers selected").replace("{n}", &layers.len().to_string())
++            )
++        } else {
++            format!(
++                "{} · {}",
++                tr("Layer Transform"),
++                query::display_name_of(stage, &lead)
++            )
++        };
++        ui.add_space(8.0);
++        ui.horizontal(|ui| {
++            ui.spacing_mut().interact_size.y = 40.0;
++            ui.add(egui::Label::new(egui::RichText::new(heading).size(14.0)).truncate());
++            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
++                ui.spacing_mut().button_padding = vec2(10.0, 8.0);
++                if ui.button(tr("Reset")).clicked() {
++                    cx.invoke(ids::RESET_TRANSFORM);
++                }
++            });
++        });
++        ui.add_space(4.0);
++        let three_d = common::is_3d(stage, &lead);
++        let dims = if three_d { 3 } else { 2 };
++        for attr in props::transform_attrs(stage, &lead) {
++            let label = common::attr_label(None, attr, three_d);
++            let mixed = section.bits(stage, attr);
++            let spec = query::attr_spec(stage, &lead, attr)
++                .cloned()
++                .unwrap_or_default();
++            let animatable = stage
++                .prim(&lead)
++                .map(|v| bae_model::schema::is_animatable(v.prim_type(), attr))
++                .unwrap_or(false);
++            let value = session
++                .lock()
++                .preview_value(&lead, attr)
++                .cloned()
++                .or_else(|| {
++                    common::current_value(self.eval.get(cx.stage), stage, &lead, attr, now)
++                });
++            let Some(value) = value else {
++                continue;
++            };
++            let id = ui.id().with(("touch-prop", attr));
++            let expression = spec
++                .expression
++                .as_ref()
++                .is_some_and(|e| e.enabled);
++            let animated = spec.is_animated();
++            egui::Frame::new()
++                .stroke(Stroke::new(1.0, color::SEPARATOR))
++                .corner_radius(6)
++                .inner_margin(egui::Margin::same(6))
++                .show(ui, |ui| {
++                    ui.set_width(ui.available_width());
++                    ui.horizontal(|ui| {
++                        if animatable {
++                            let mut on = animated;
++                            if widgets::stopwatch_for_sized(ui, &mut on, tr(&label), 38.0)
++                                .clicked()
++                            {
++                                let key_now = query::to_key_time(stage, &lead, now);
++                                cx.invoke_with(
++                                    "attr.set_animated",
++                                    json!({
++                                        "path": &lead,
++                                        "attr": attr,
++                                        "animated": !animated,
++                                        "time": key_now,
++                                    }),
++                                );
++                            }
++                        }
++                        ui.add(
++                            egui::Label::new(egui::RichText::new(label).size(13.0)).truncate(),
++                        );
++                    });
++                    ui.allocate_ui_with_layout(
++                        vec2(ui.available_width(), 48.0),
++                        egui::Layout::left_to_right(egui::Align::Center),
++                        |ui| {
++                            ui.spacing_mut().interact_size.y = 44.0;
++                            let fields = match &value {
++                                Value::Vec2(_) => 2,
++                                Value::Vec3(_) => dims.min(3),
++                                _ => 1,
++                            } as f32;
++                            let gap = 6.0;
++                            let width = ((ui.available_width() - gap * (fields - 1.0)) / fields)
++                                .clamp(56.0, 320.0);
++                            let style = common::NumStyle {
++                                field: Some((width, width + gap)),
++                                trim: true,
++                                mixed,
++                                unlinked: !query::constrained(stage, &lead, attr),
++                                range: common::value_range(stage, &lead, attr),
++                                large: true,
++                            };
++                            let edit = common::value_editor_styled(
++                                ui,
++                                id,
++                                attr,
++                                &value,
++                                dims,
++                                tr(&label),
++                                expression,
++                                style,
++                            );
++                            common::apply_edit_with(
++                                cx,
++                                session,
++                                &lead,
++                                attr,
++                                now,
++                                edit,
++                                &[],
++                            );
++                        },
++                    );
++                });
++            ui.add_space(6.0);
++        }
++    }
++
+     /// A section of plain rows (Camera Options, Light Options) for every
 diff --git a/crates/bae-ui-motion/src/project.rs b/crates/bae-ui-motion/src/project.rs
 index a9f4385356..006d2dbe75 100644
 --- a/crates/bae-ui-motion/src/project.rs
@@ -140,19 +334,119 @@ index bf328c364f..ce64073d77 100644
 +            }
              if touch.zoom_delta != 1.0 {
 diff --git a/crates/bae-ui/src/dialog.rs b/crates/bae-ui/src/dialog.rs
-index e290f1f006..acb39f8b35 100644
+index e290f1f006..c00d107e7c 100644
 --- a/crates/bae-ui/src/dialog.rs
 +++ b/crates/bae-ui/src/dialog.rs
-@@ -257,2 +257,9 @@ fn show_window_dyn(
+@@ -231,2 +231,18 @@ fn show_window_dyn(
+     let center_id = id.with("center");
++    let content = ctx.content_rect();
++    #[cfg(target_os = "android")]
++    let usable = if crate::workbench::touch::enabled(ctx) {
++        let inset = crate::workbench::touch::ime_inset();
++        Rect::from_min_max(
++            content.min,
++            pos2(
++                content.max.x,
++                (content.max.y - inset).max(content.top() + 120.0),
++            ),
++        )
++    } else {
++        content
++    };
++    #[cfg(not(target_os = "android"))]
++    let usable = content;
+     let mut center = ctx
+@@ -234,3 +250,7 @@ fn show_window_dyn(
+         .filter(|_| !opened)
+-        .unwrap_or_else(|| ctx.content_rect().center());
++        .unwrap_or_else(|| usable.center());
++    #[cfg(target_os = "android")]
++    if crate::workbench::touch::enabled(ctx) {
++        center = usable.center();
++    }
+     let frame = egui::Frame::window(&ctx.global_style())
+@@ -257,2 +277,12 @@ fn show_window_dyn(
      let mut closed = false;
 +    #[cfg(target_os = "android")]
 +    let w = if crate::workbench::touch::enabled(ctx) {
-+        let room = ctx.content_rect().size() - vec2(12.0, 12.0);
-+        w.max_size(room).scroll([true, true]).current_pos(ctx.content_rect().center())
++        let room = vec2(
++            (usable.width() - 12.0).max(120.0),
++            (usable.height() - 12.0).max(100.0),
++        );
++        w.max_size(room).scroll([true, true]).current_pos(usable.center())
 +    } else {
 +        w
 +    };
      let shown = w.show(ctx, |ui| {
+diff --git a/crates/bae-ui/src/widgets.rs b/crates/bae-ui/src/widgets.rs
+index 2d2bd882fe..75e56f3a7c 100644
+--- a/crates/bae-ui/src/widgets.rs
++++ b/crates/bae-ui/src/widgets.rs
+@@ -41,2 +41,4 @@ pub struct HotNumber<'a> {
+     edit_now: bool,
++    /// Give the number a thumb-sized hit area in the Android touch workbench.
++    large: bool,
+ }
+@@ -60,2 +62,3 @@ impl<'a> HotNumber<'a> {
+             edit_now: false,
++            large: false,
+         }
+@@ -70,2 +73,7 @@ impl<'a> HotNumber<'a> {
+ 
++    pub fn large(mut self, large: bool) -> Self {
++        self.large = large;
++        self
++    }
++
+     /// Leave the field blank until the user chooses a common value.
+@@ -227,3 +235,17 @@ impl Widget for HotNumber<'_> {
+             };
+-            let height = ui.spacing().interact_size.y;
++            let touch_large = self.large && {
++                #[cfg(target_os = "android")]
++                {
++                    crate::workbench::touch::enabled(ui.ctx())
++                }
++                #[cfg(not(target_os = "android"))]
++                {
++                    false
++                }
++            };
++            let height = if touch_large {
++                ui.spacing().interact_size.y.max(44.0)
++            } else {
++                ui.spacing().interact_size.y
++            };
+             register_hot(ui, id);
+@@ -324,2 +346,3 @@ impl Widget for HotNumber<'_> {
+                 };
++                let margin = if touch_large { vec2(6.0, 6.0) } else { margin };
+                 let edit = TextEdit::singleline(&mut buf)
+@@ -401,2 +424,3 @@ impl Widget for HotNumber<'_> {
+                 .max(if self.mixed { 32.0 } else { 8.0 });
++            let width = if touch_large { width.max(64.0) } else { width };
+             let (rect, mut resp) =
+@@ -523,4 +547,9 @@ pub fn eval(s: &str) -> Option<f64> {
+ pub fn stopwatch_for(ui: &mut Ui, on: &mut bool, name: &str) -> Response {
++    stopwatch_for_sized(ui, on, name, 16.0)
++}
++
++/// [`stopwatch_for`] with a chosen hit and icon size, for touch controls.
++pub fn stopwatch_for_sized(ui: &mut Ui, on: &mut bool, name: &str, size: f32) -> Response {
+     crate::read_only::lockable(ui, |ui| {
+-        let (rect, mut resp) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::click());
++        let (rect, mut resp) = ui.allocate_exact_size(Vec2::splat(size), Sense::click());
+         if resp.clicked() {
+@@ -541,3 +570,8 @@ pub fn stopwatch_for(ui: &mut Ui, on: &mut bool, name: &str) -> Response {
+         };
+-        icons::paint(ui.painter(), rect, Icon::Stopwatch, c);
++        let icon = if size > 20.0 {
++            Rect::from_center_size(rect.center(), Vec2::splat(size * 0.62))
++        } else {
++            rect
++        };
++        icons::paint(ui.painter(), icon, Icon::Stopwatch, c);
+         resp
 diff --git a/crates/bae-ui/src/workbench.rs b/crates/bae-ui/src/workbench.rs
 index d2ff154c69..53bef1f61b 100644
 --- a/crates/bae-ui/src/workbench.rs

@@ -1,12 +1,31 @@
 //! Android presentation only. Keep the saved dock and all panel instances intact.
 use super::*;
-use std::sync::OnceLock;
+use std::sync::atomic::{AtomicI32, Ordering};
+use std::sync::{Once, OnceLock};
 
 static CLASSIC_ZOOM: OnceLock<f32> = OnceLock::new();
+static STRINGS: Once = Once::new();
+static IME_HEIGHT: AtomicI32 = AtomicI32::new(0);
+
+/// Height of Android's on-screen keyboard in logical pixels, set from the activity.
+pub fn set_ime(height: i32) {
+    IME_HEIGHT.store(height.max(0), Ordering::Relaxed);
+}
+
+/// The part of the window the on-screen keyboard covers, in logical pixels.
+pub fn ime_inset() -> f32 {
+    IME_HEIGHT.load(Ordering::Relaxed) as f32
+}
 
 /// Called once when the Android window obtains its density.
 pub fn init(zoom: f32) {
     let _ = CLASSIC_ZOOM.set(zoom);
+    STRINGS.call_once(|| {
+        crate::i18n::register(&[(
+            "Select a layer in the timeline to edit its properties.",
+            "在时间线中选择图层，即可在这里调整属性。",
+        )]);
+    });
 }
 
 // Short phone labels must not override the desktop menu's translations.
@@ -28,6 +47,7 @@ fn phone_label(en: &str) -> &str {
             ("Prev key", "上一关键帧"), ("Next key", "下一关键帧"),
             ("+ Position", "+ 位置"), ("+ Scale", "+ 缩放"), ("+ Rotation", "+ 旋转"),
             ("+ Opacity", "+ 不透明度"), ("+ Anchor", "+ 锚点"), ("Easy Ease", "缓动"),
+            ("Fit", "适配"),
         ];
         if let Some((_, text)) = LABELS.iter().find(|(key, _)| *key == en) {
             return text;
@@ -140,8 +160,34 @@ impl Workbench {
         let (mut tools, mut tab) = ui.ctx().data(|d| {
             d.get_temp::<(bool, usize)>(tools_id).unwrap_or_default()
         });
+        // Hardware Back closes the innermost touch panel. Leave keys to dialogs
+        // and popups while one of them owns the screen.
+        let back = !modal && ui.input(|i| i.key_pressed(Key::Escape));
+        if back && (tools || view.expanded) {
+            ui.input_mut(|i| {
+                i.consume_key(egui::Modifiers::NONE, Key::Escape);
+            });
+            if tools {
+                tools = false;
+            } else {
+                view.expanded = false;
+                if view.panel == "composition" {
+                    view.panel = "timeline";
+                }
+            }
+        }
+        let mut full = full;
+        let ime = ime_inset();
+        let keyboard = ime > 0.5;
+        if keyboard {
+            full.max.y = (full.max.y - ime).max(full.top() + 140.0);
+        }
+        let bar_h = if keyboard { 50.0 } else { 102.0 };
         let mut body = full;
-        body.max.y -= 102.0;
+        if body.height() <= bar_h {
+            return;
+        }
+        body.max.y -= bar_h;
         let bar = Rect::from_min_max(body.left_bottom(), full.max);
         ui.painter().rect_filled(bar, 0.0, color::PANEL);
         let mut nav = ui.new_child(egui::UiBuilder::new().id_salt("touch-nav").max_rect(bar));
@@ -153,7 +199,8 @@ impl Workbench {
             if key(ui, if tools { "Back" } else { "Edit tools" }, 56.0, tools) {
                 tools = !tools;
             }
-            egui::ScrollArea::horizontal().id_salt("commands").max_height(50.0).show(ui, |ui| {
+            if !keyboard {
+                egui::ScrollArea::horizontal().id_salt("commands").max_height(50.0).show(ui, |ui| {
                 let label = if view.expanded { "Split view" } else { "Expand" };
                 if key(ui, label, 62.0, view.expanded) {
                     tools = false;
@@ -181,7 +228,8 @@ impl Workbench {
                     tools = false;
                     view = View { panel: "effect_controls", expanded: false };
                 }
-            });
+                });
+            }
         });
         nav.horizontal(|ui| {
             let width = ((bar.width() - 8.0) / 5.0).floor();
@@ -193,7 +241,6 @@ impl Workbench {
                 }
             }
         });
-        if body.height() < 1.0 { return; }
         let showing_tools = tools;
         let mut preview = None;
         if showing_tools && body.height() >= 420.0 {
@@ -230,9 +277,17 @@ impl Workbench {
             let mut page = ui.new_child(egui::UiBuilder::new().id_salt(name).max_rect(rect));
             page.set_clip_rect(rect.intersect(ui.clip_rect()));
             host.ui(&mut page, &PanelId::new(name));
+            if name == "composition"
+                && !modal
+                && let Some(inv) = canvas_overlay(ui.ctx(), rect)
+            {
+                host.requests.invocations.push(inv);
+            }
         };
         if showing_tools {
-            if let Some(canvas) = preview { draw("composition", canvas); }
+            if let Some(canvas) = preview {
+                draw("composition", canvas);
+            }
             return;
         }
         if !view.expanded && (body.width() >= 540.0 || body.height() >= 320.0) {
@@ -248,4 +303,38 @@ impl Workbench {
         }
         draw(view.panel, body);
     }
+}
+
+/// Large thumb targets for zooming and fitting the canvas, drawn above the
+/// composition panel without touching the desktop viewer's own controls.
+fn canvas_overlay(ctx: &Context, rect: Rect) -> Option<Invocation> {
+    if rect.width() < 120.0 || rect.height() < 130.0 {
+        return None;
+    }
+    let mut clicked = None;
+    egui::Area::new(egui::Id::new("bae.touch.canvas.controls"))
+        .order(egui::Order::Foreground)
+        .fixed_pos(pos2(rect.right() - 50.0, rect.top() + 6.0))
+        .show(ctx, |ui| {
+            ui.spacing_mut().item_spacing = vec2(4.0, 4.0);
+            for (label, action) in [
+                ("+", "motion.viewer.zoom_in_resize"),
+                ("Fit", "motion.viewer.fit_up_to_100"),
+                ("−", "motion.viewer.zoom_out_resize"),
+            ] {
+                let text = egui::RichText::new(if label == "Fit" {
+                    phone_label(label)
+                } else {
+                    label
+                })
+                .size(16.0);
+                if ui
+                    .add(egui::Button::new(text).min_size(vec2(44.0, 42.0)))
+                    .clicked()
+                {
+                    clicked = Some(Invocation::new(action));
+                }
+            }
+        });
+    clicked
 }

@@ -37,6 +37,8 @@ public final class BaeActivity extends NativeActivity {
     private static volatile BaeActivity current;
 
     private KeyboardView keyboard;
+    /** Height of the on-screen keyboard in logical pixels, 0 when hidden. */
+    private int imeHeight;
     /** Guards the two below: BAE's thread asks for a dialog while Android may pause us. */
     private final Object lock = new Object();
     private boolean resumed;
@@ -44,6 +46,7 @@ public final class BaeActivity extends NativeActivity {
     private Waiting waiting;
 
     static native void nativeInput(int kind, String text);
+    static native void nativeIme(int height);
 
     /** A dialog another thread waits for. */
     static final class Waiting {
@@ -69,9 +72,29 @@ public final class BaeActivity extends NativeActivity {
         // Before super: it starts BAE's thread, which asks for libraryDir().
         current = this;
         super.onCreate(state);
+        getWindow().getDecorView().setOnApplyWindowInsetsListener((view, insets) -> {
+            int bottom = insets.getInsets(WindowInsets.Type.ime()).bottom;
+            int logical = Math.round(bottom / getResources().getDisplayMetrics().density);
+            if (logical != imeHeight) {
+                imeHeight = logical;
+                nativeIme(logical);
+            }
+            return view.onApplyWindowInsets(insets);
+        });
         keyboard = new KeyboardView(this);
         addContentView(keyboard, new ViewGroup.LayoutParams(1, 1));
+        getWindow().getDecorView().requestApplyInsets();
         askForFiles();
+    }
+
+    @Override
+    public void onBackPressed() {
+        // Back puts the keyboard away before it closes touch panels in BAE.
+        if (imeHeight > 0) {
+            showKeyboard(false);
+            return;
+        }
+        nativeInput(4, "");
     }
 
     @Override

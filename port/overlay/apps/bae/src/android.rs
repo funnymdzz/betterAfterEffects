@@ -87,7 +87,7 @@ pub(crate) fn set_ime(editing: bool) {
 }
 
 /// `BaeActivity.nativeInput(int kind, String text)`, on Android's UI thread. `kind`: 0 text,
-/// 1 Backspace, 2 Enter, 3 Delete.
+/// 1 Backspace, 2 Enter, 3 Delete, 4 Escape (the Back button).
 // SAFETY: the one symbol of this name; the signature is the Java declaration's.
 #[unsafe(no_mangle)]
 extern "system" fn Java_dev_bae_port_BaeActivity_nativeInput<'a>(
@@ -101,6 +101,7 @@ extern "system" fn Java_dev_bae_port_BaeActivity_nativeInput<'a>(
         1 => egui::Key::Backspace,
         2 => egui::Key::Enter,
         3 => egui::Key::Delete,
+        4 => egui::Key::Escape,
         _ => {
             if let Ok(text) = env.get_string(&text) {
                 typed.push(egui::Event::Text(text.into()));
@@ -120,6 +121,18 @@ extern "system" fn Java_dev_bae_port_BaeActivity_nativeInput<'a>(
         });
     }
     drop(typed);
+    wake();
+}
+
+/// `BaeActivity.nativeIme(int)`: the on-screen keyboard's height in logical pixels.
+// SAFETY: called by the activity on Android's UI thread with the declared signature.
+#[unsafe(no_mangle)]
+extern "system" fn Java_dev_bae_port_BaeActivity_nativeIme(
+    _env: JNIEnv<'_>,
+    _class: JClass<'_>,
+    height: jint,
+) {
+    bae_ui::workbench::touch::set_ime(height);
     wake();
 }
 

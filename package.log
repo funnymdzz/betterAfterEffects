@@ -1,0 +1,54 @@
+appimagetool, continuous build (git version 81ee1db), build 172 built on 2024-08-08 00:18:46 UTC
+WARNING: appstreamcli command is missing, please install it if you want to use AppStream metadata
+/home/runner/work/betterAfterEffects/betterAfterEffects/build/BAE-0.2.6-x86_64-linux/bae.desktop: hint: value "AudioVideo;Video;Graphics;" for key "Categories" in group "Desktop Entry" contains more than one main category; application might appear more than once in the application menu
+Using architecture x86_64
+Deleting pre-existing .DirIcon
+Creating .DirIcon symlink based on information from desktop file
+WARNING: AppStream upstream metadata is missing, please consider creating it
+         in usr/share/metainfo/bae.appdata.xml
+         Please see https://www.freedesktop.org/software/appstream/docs/chap-Quickstart.html#sect-Quickstart-DesktopApps
+         for more information or use the generator at http://output.jsbin.com/qoqukof.
+Generating squashfs...
+/home/runner/work/betterAfterEffects/betterAfterEffects/build/BAE-0.2.6-x86_64-linux should be packaged as build/dist/BAE-0.2.6-x86_64-linux.AppImage
+Downloading runtime file from https://github.com/AppImage/type2-runtime/releases/download/continuous/runtime-x86_64
+Downloaded runtime binary of size 944632
+Parallel mksquashfs: Using 4 processors
+Creating 4.0 filesystem on build/dist/BAE-0.2.6-x86_64-linux.AppImage, block size 131072.
+[===============================================================/] 656/656 100%
+
+Exportable Squashfs 4.0 filesystem, zstd compressed, data block size 131072
+	compressed data, compressed metadata, compressed fragments,
+	compressed xattrs, compressed ids
+	duplicates are removed
+Filesystem size 30389.89 Kbytes (29.68 Mbytes)
+	36.83% of uncompressed filesystem size (82521.25 Kbytes)
+Inode table size 1983 bytes (1.94 Kbytes)
+	57.73% of uncompressed inode table size (3435 bytes)
+Directory table size 350 bytes (0.34 Kbytes)
+	67.18% of uncompressed directory table size (521 bytes)
+Number of duplicate files found 0
+Number of inodes 26
+Number of files 15
+Number of fragments 3
+Number of symbolic links 2
+Number of device nodes 0
+Number of fifo nodes 0
+Number of socket nodes 0
+Number of directories 9
+Number of hard-links 0
+Number of ids (unique uids + gids) 1
+Number of uids 1
+	root (0)
+Number of gids 1
+	root (0)
+Embedding ELF...
+Marking the AppImage as executable...
+Embedding MD5 digest
+Success
+
+Please consider submitting your AppImage to AppImageHub, the crowd-sourced
+central directory of available AppImages, by opening a pull request
+at https://github.com/AppImage/appimage.github.io
+total 64492
+-rwxr-xr-x 1 runner runner 32066040 Dec 28 18:33 BAE-0.2.6-x86_64-linux.AppImage
+-rw-r--r-- 1 runner runner 33971364 Dec 28 18:33 BAE-0.2.6-x86_64-linux.tar.gz

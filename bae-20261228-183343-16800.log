@@ -1,0 +1,15 @@
+2026-12-28T18:33:43.904773Z  INFO main bae::startup: BAE 0.2.6 (x86_64-linux, release)
+2026-12-28T18:33:43.905088Z  INFO main bae_aex: bae-aex-runner not found: AE plug-ins are not loaded
+2026-12-28T18:33:43.907563Z  WARN main winit::platform_impl::linux::x11::xdisplay: error setting XSETTINGS; Xft options won't reload automatically
+2026-12-28T18:33:43.918145Z  WARN bae-ui-fonts bae_ui::theme: no system font for ui-ko
+2026-12-28T18:33:43.918236Z  INFO bae-ui-fonts bae_ui::theme: UI fonts: DejaVu Sans, Noto Sans CJK SC, Noto Sans CJK JP, DejaVu Sans, DejaVu Sans, Noto Sans CJK SC (12.9 ms)
+2026-12-28T18:33:43.964994Z  INFO         main bae::cep: CEP extension folders ["/home/runner/work/betterAfterEffects/betterAfterEffects/build/test/home/data/CEP/extensions"], PlayerDebugMode off
+2026-12-28T18:33:43.965254Z  WARN         main winit::platform_impl::linux::x11::util::randr: XRandR reported that the display's 0mm in size, which is certifiably insane
+2026-12-28T18:33:43.965305Z  INFO         main winit::platform_impl::linux::x11::window: Guessed window scale factor: 1
+2026-12-28T18:33:44.004082Z  INFO         main bae_gpu::context: GPU device created adapter=llvmpipe (LLVM 15.0.7, 256 bits) backend=Vulkan device_type=Cpu driver=llvmpipe
+2026-12-28T18:33:44.004602Z  INFO         main bae::shell: window surface: Bgra8Unorm, Immediate
+2026-12-28T18:33:44.007314Z  WARN bae-audio-device bae_ui_motion::session: Audio output unavailable error=The requested audio device is not available. It may have been disconnected.
+2026-12-28T18:33:44.013408Z  WARN      bae-warm-up bae_vector::render: vector shapes and text are rasterized on the CPU (adapter "llvmpipe (LLVM 15.0.7, 256 bits)" is Cpu)
+2026-12-28T18:33:44.031516Z  INFO       font names bae: the names of 87 fonts read in 2µs
+2026-12-28T18:33:44.034125Z  WARN ThreadId(12) {}{task_name="org.a11y.Status proxy caching"}: zbus::proxy: Failed to populate properties cache via GetAll: org.freedesktop.DBus.Error.ServiceUnknown: The name org.a11y.Bus was not provided by any .service files. Property change streams will not produce values.
+2026-12-28T18:33:45.693092Z  INFO             main bae::shell: smoke test passed: 60 frames in 1728.1 ms (0 offscreen) on llvmpipe (LLVM 15.0.7, 256 bits) (Vulkan, software)

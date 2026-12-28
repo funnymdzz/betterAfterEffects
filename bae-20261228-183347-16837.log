@@ -1,0 +1,18 @@
+2026-12-28T18:33:47.771300Z  INFO main bae::startup: BAE 0.2.6 (x86_64-linux, release)
+2026-12-28T18:33:47.771681Z  INFO main bae_aex: bae-aex-runner not found: AE plug-ins are not loaded
+2026-12-28T18:33:47.774279Z  WARN main winit::platform_impl::linux::x11::xdisplay: error setting XSETTINGS; Xft options won't reload automatically
+2026-12-28T18:33:47.782324Z  WARN bae-ui-fonts bae_ui::theme: no system font for ui-ko
+2026-12-28T18:33:47.782443Z  INFO bae-ui-fonts bae_ui::theme: UI fonts: DejaVu Sans, Noto Sans CJK SC, Noto Sans CJK JP, DejaVu Sans, DejaVu Sans, Noto Sans CJK SC (10.5 ms)
+2026-12-28T18:33:47.794970Z  INFO         main bae::cep: CEP extension folders ["/home/runner/work/betterAfterEffects/betterAfterEffects/build/test/home/data/CEP/extensions"], PlayerDebugMode off
+2026-12-28T18:33:47.795110Z  INFO         main bae_agent::http: MCP endpoint on http://127.0.0.1:37363/mcp
+2026-12-28T18:33:47.795120Z  INFO         main bae::agent_host: MCP endpoint on http://127.0.0.1:37363/mcp
+2026-12-28T18:33:47.796429Z  WARN         main winit::platform_impl::linux::x11::util::randr: XRandR reported that the display's 0mm in size, which is certifiably insane
+2026-12-28T18:33:47.796475Z  INFO         main winit::platform_impl::linux::x11::window: Guessed window scale factor: 1
+2026-12-28T18:33:47.837534Z  INFO         main bae_gpu::context: GPU device created adapter=llvmpipe (LLVM 15.0.7, 256 bits) backend=Vulkan device_type=Cpu driver=llvmpipe
+2026-12-28T18:33:47.838059Z  INFO         main bae::shell: window surface: Bgra8Unorm, Mailbox
+2026-12-28T18:33:47.841765Z  WARN bae-audio-device bae_ui_motion::session: Audio output unavailable error=The requested audio device is not available. It may have been disconnected.
+2026-12-28T18:33:47.843979Z  WARN      bae-warm-up bae_vector::render: vector shapes and text are rasterized on the CPU (adapter "llvmpipe (LLVM 15.0.7, 256 bits)" is Cpu)
+2026-12-28T18:33:47.862640Z  INFO       font names bae: the names of 87 fonts read in 2µs
+2026-12-28T18:33:47.865025Z  WARN ThreadId(17) {}{task_name="org.a11y.Status proxy caching"}: zbus::proxy: Failed to populate properties cache via GetAll: org.freedesktop.DBus.Error.ServiceUnknown: The name org.a11y.Bus was not provided by any .service files. Property change streams will not produce values.
+2026-12-28T18:33:51.893407Z  WARN      bae-warm-up bae_aex::gpu_frame: the GPU cannot use plug-in frame memory itself (unsupported configuration: external memory is only wrapped on Metal and Direct3D 12); frames are copied through GPU buffers
+2026-12-28T18:34:09.326333Z  INFO      bae-warm-up bae_gpu::warm_up: warm-up done in 21s (audio output 53µs, fonts 24ms, font names 48µs, vector renderer 791ns, built-in script panels 21ms, compositor (text and shapes) 158ms, vertical text 2ms, compositor 4s, expressions 5ms, Photoshop decoder 47µs, render queue templates 26µs, Lumetri Scopes 39ms, media browser thumbnails 87µs, footage focus watcher 35µs, import format registry 39µs, script prelude 3µs, animation preset directory 30µs, AE plug-in frames 3ms, conformed audio and media index 29µs, disk preview cache 96µs, compositor (blend modes) 2µs, motion tracker 362ms, effects 17s, vision sequence renderer 8µs, content-aware fill target 46µs, agent frames 379ms)

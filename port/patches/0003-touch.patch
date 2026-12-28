@@ -1,8 +1,8 @@
 diff --git a/apps/bae/src/ui/home.rs b/apps/bae/src/ui/home.rs
-index 954e658957..33150dabcd 100644
+index 954e658957..7f50fc3c75 100644
 --- a/apps/bae/src/ui/home.rs
 +++ b/apps/bae/src/ui/home.rs
-@@ -88,2 +88,29 @@ pub(super) fn show(ctx: &egui::Context, area: Rect, recent: &[Row], now: u64) ->
+@@ -88,2 +88,30 @@ pub(super) fn show(ctx: &egui::Context, area: Rect, recent: &[Row], now: u64) ->
              ui.interact(area, ui.id().with("block"), Sense::click_and_drag());
 +            #[cfg(target_os = "android")]
 +            if bae_ui::workbench::touch::enabled(ctx) {
@@ -14,6 +14,7 @@ index 954e658957..33150dabcd 100644
 +                    pos2(left + width, area.bottom() - 14.0),
 +                );
 +                let mut page = ui.new_child(egui::UiBuilder::new().max_rect(page_rect));
++                bae_ui::workbench::touch::style_scroll(&mut page);
 +                egui::ScrollArea::vertical().show(&mut page, |ui| {
 +                    ui.heading("betterAfterEffects");
 +                    ui.add_space(10.0);
@@ -702,7 +703,7 @@ index bf328c364f..ce64073d77 100644
 +            }
              if touch.zoom_delta != 1.0 {
 diff --git a/crates/bae-ui/src/dialog.rs b/crates/bae-ui/src/dialog.rs
-index e290f1f006..c00d107e7c 100644
+index e290f1f006..9598df7069 100644
 --- a/crates/bae-ui/src/dialog.rs
 +++ b/crates/bae-ui/src/dialog.rs
 @@ -231,2 +231,18 @@ fn show_window_dyn(
@@ -746,6 +747,13 @@ index e290f1f006..c00d107e7c 100644
 +        w
 +    };
      let shown = w.show(ctx, |ui| {
+@@ -263,2 +293,6 @@ fn show_window_dyn(
+             ui.spacing_mut().item_spacing = vec2(8.0, 6.0);
++            #[cfg(target_os = "android")]
++            if crate::workbench::touch::enabled(ui.ctx()) {
++                crate::workbench::touch::style_scroll(ui);
++            }
+             add_contents(ui);
 diff --git a/crates/bae-ui/src/widgets.rs b/crates/bae-ui/src/widgets.rs
 index 2d2bd882fe..b10c4781cd 100644
 --- a/crates/bae-ui/src/widgets.rs

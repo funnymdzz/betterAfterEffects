@@ -28,6 +28,17 @@ pub fn ime_inset() -> f32 {
     IME_HEIGHT.load(Ordering::Relaxed) as f32
 }
 
+/// Solid finger-sized scroll bars: they take their own gutter instead of
+/// floating over card text, and give every scrollable phone panel a visible
+/// handle as well as drag-to-scroll.
+pub fn style_scroll(ui: &mut Ui) {
+    ui.spacing_mut().scroll.floating = false;
+    ui.spacing_mut().scroll.bar_width = 10.0;
+    ui.spacing_mut().scroll.handle_min_length = 36.0;
+    ui.spacing_mut().scroll.bar_inner_margin = 6.0;
+    ui.spacing_mut().scroll.bar_outer_margin = 2.0;
+}
+
 /// Called once when the Android window obtains its density.
 pub fn init(zoom: f32) {
     let _ = CLASSIC_ZOOM.set(zoom);
@@ -173,6 +184,7 @@ fn edit_page(ui: &mut Ui, rect: Rect, tab: &mut usize, modal: bool) -> Option<In
 
 impl Workbench {
     pub(super) fn touch_ui(&mut self, ui: &mut Ui, cx: &WorkbenchContext<'_>, modal: bool) {
+        style_scroll(ui);
         let id = egui::Id::new("bae.touch.view");
         let mut view = ui.ctx().data(|d| d.get_temp::<View>(id)).unwrap_or(View {
             panel: "timeline", expanded: false,

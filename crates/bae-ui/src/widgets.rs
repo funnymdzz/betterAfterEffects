@@ -330,6 +330,13 @@ impl Widget for HotNumber<'_> {
                     .text_color(color::TEXT_STRONG);
                 // The open field keeps the number's name (screen readers, tests).
                 let mut resp = ui.add(edit).labeled(egui::WidgetType::TextEdit, self.label);
+                #[cfg(target_os = "android")]
+                if crate::workbench::touch::enabled() && (entering || resp.has_focus()) {
+                    crate::workbench::touch::numeric_field();
+                    if crate::workbench::touch::ime_height() > 0.0 {
+                        resp.scroll_to_me(Some(egui::Align::Center));
+                    }
+                }
                 // (Its text changes with every key, the number once: when it is entered.)
                 resp.flags.remove(egui::response::Flags::CHANGED);
                 if entering {
@@ -399,6 +406,12 @@ impl Widget for HotNumber<'_> {
                 .unwrap_or(0.0)
                 .max(galley.size().x + 3.0)
                 .max(if self.mixed { 32.0 } else { 8.0 });
+            #[cfg(target_os = "android")]
+            let width = if crate::workbench::touch::enabled() && height >= 44.0 {
+                width.max(48.0)
+            } else {
+                width
+            };
             let (rect, mut resp) =
                 ui.allocate_exact_size(vec2(width, height), Sense::click_and_drag());
             let spoken = format!("{text}{}", self.suffix);

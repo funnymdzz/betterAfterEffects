@@ -29,6 +29,8 @@ mod stroke_row;
 mod switches;
 #[cfg(test)]
 mod tests;
+#[cfg(target_os = "android")]
+mod touch;
 mod waveform;
 mod wheel;
 mod work_area;
@@ -1629,6 +1631,11 @@ impl Panel for TimelinePanel {
     }
 
     fn ui(&mut self, ui: &mut Ui, cx: &mut PanelContext<'_>) {
+        #[cfg(target_os = "android")]
+        if bae_ui::workbench::touch::enabled() {
+            self.touch_timeline(ui, cx);
+            return;
+        }
         self.waveforms.cache = cx
             .resources
             .get::<std::sync::Arc<bae_media::conform::ConformedAudio>>()

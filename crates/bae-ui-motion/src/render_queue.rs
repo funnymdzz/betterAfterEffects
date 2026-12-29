@@ -3067,6 +3067,11 @@ impl RenderQueuePanel {
                 PostRender::SetProxy(item) => crate::import::set_proxy_to(cx, &item, &file),
             }
         }
+        #[cfg(target_os = "android")]
+        if bae_ui::workbench::touch::enabled() {
+            self.touch_queue(ui, cx, &queue, running, queued);
+            return;
+        }
         let store = cx.resources.get::<Arc<Store>>();
         let library = store.and_then(|s| s.snapshot());
         if let (Some(editor), Some(store)) = (&mut self.file_editor, store)
@@ -3263,6 +3268,106 @@ impl RenderQueuePanel {
                 serde_json::json!({"item": id, "module":module}),
             ),
             None => {}
+        }
+    }
+}
+
+#[cfg(target_os = "android")]
+impl RenderQueuePanel {
+    /// The same queue, output chooser, settings and overwrite checks as desktop.
+    /// Keep Render/Stop visible while the list of destinations scrolls.
+    fn touch_queue(&mut self, ui: &mut egui::Ui, cx: &mut PanelContext<'_>,
+        queue: &SharedRenderQueue, running: bool, queued: usize,
+    ) {
+        use bae_ui::workbench::touch::{self as phone, BLUE, HIT, INK, label};
+        use egui::{Button, Rect, Sense, vec2};
+        let (head, _) = ui.allocate_exact_size(vec2(ui.available_width(), HIT), Sense::hover());
+        let start = Rect::from_min_max(head.right_top() - vec2(124.0, 0.0), head.max);
+        let title = format!("{}  ·  {queued}", tr("Render Queue"));
+        phone::text(ui, Rect::from_min_max(head.min, start.left_bottom()), &title, 18.0, INK);
+        let action = if running { tr("Stop") } else { tr("Render") };
+        if ui.put(start, Button::new(egui::RichText::new(action).size(16.0))
+            .fill(if running || queued > 0 { BLUE } else { phone::FIELD })).clicked()
+        {
+            if running { queue.lock().stop(); } else if queued > 0 { render(cx); }
+        }
+        let mut open = None;
+        let mut remove = None;
+        let mut again = None;
+        {
+            let mut q = queue.lock();
+            q.follow(cx.stage);
+            if q.running { ui.ctx().request_repaint_after(std::time::Duration::from_millis(100)); }
+            let mut body = phone::region(ui, "outputs", ui.available_rect_before_wrap());
+            egui::ScrollArea::vertical().auto_shrink([false, false]).show(&mut body, |ui| {
+                if let Some(error) = &q.error { ui.colored_label(ui.visuals().error_fg_color, error); }
+                if q.items.is_empty() { ui.label(label("Use Export to add a composition.", "点按导出，将当前合成加入队列。")); }
+                for item in &mut q.items {
+                    let id = item.id;
+                    ui.push_id(id, |ui| {
+                        let status = match &item.status {
+                            ItemStatus::Queued => tr(if item.render { "Queued" } else { "Unqueued" }).to_owned(),
+                            ItemStatus::Rendering { done, total } => format!("{} {done}/{total}", tr("Rendering")),
+                            ItemStatus::Done { warnings, .. } if !warnings.is_empty() => tr("Done (with Warnings)").to_owned(),
+                            ItemStatus::Done { .. } => tr("Done").to_owned(),
+                            ItemStatus::Failed(_) => tr("Failed").to_owned(),
+                            ItemStatus::Stopped { done, total, .. } => format!("{} {done}/{total}", label("Stopped", "已停止")),
+                        };
+                        let at_rest = matches!(item.status, ItemStatus::Queued);
+                        let editable = !running && !matches!(item.status, ItemStatus::Done { .. });
+                        let name = format!("{}  ·  {status}", item.comp_name);
+                        let (caption, _) = ui.allocate_exact_size(vec2(ui.available_width(), HIT), Sense::hover());
+                        let trash = Rect::from_min_size(caption.right_top()-vec2(HIT, 0.0), vec2(HIT, HIT));
+                        let toggle = Rect::from_min_max(trash.left_top()-vec2(120.0, 0.0), trash.left_bottom());
+                        phone::text(ui, Rect::from_min_max(caption.min, toggle.left_bottom()), &name, 16.0, INK);
+                        if !running {
+                            if phone::icon(ui, trash, bae_ui::Icon::Trash, label("Remove item", "移除任务"), phone::DIM).clicked() {
+                                remove = Some(id);
+                            }
+                            let change = if !at_rest { label("Requeue", "重新排队") }
+                                else if item.render { label("Skip", "跳过") } else { label("Enable", "启用") };
+                            if ui.put(toggle, Button::new(change)).clicked() {
+                                if at_rest { item.render = !item.render; } else { again = Some(id); }
+                            }
+                        }
+                        if let ItemStatus::Failed(error) = &item.status {
+                            ui.colored_label(ui.visuals().error_fg_color, error);
+                        } else if let ItemStatus::Done { warnings, .. } = &item.status {
+                            for warning in warnings { ui.label(warning); }
+                        }
+                        ui.add_enabled_ui(editable, |ui| {
+                            for (index, output) in item.outputs.iter().enumerate() {
+                                let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), HIT), Sense::hover());
+                                let w = (row.width() * 0.25).clamp(96.0, 180.0);
+                                let settings = Rect::from_min_size(row.min, vec2(w, HIT));
+                                let format = settings.translate(vec2(w, 0.0));
+                                let file = Rect::from_min_max(format.right_top(), row.max);
+                                if ui.put(settings.shrink(2.0), Button::new(label("Render settings", "渲染设置"))).clicked() {
+                                    open = Some((id, QueueLink::RenderSettings));
+                                }
+                                if ui.put(format.shrink(2.0), Button::new(tr(format_label(output.format)))).clicked() {
+                                    open = Some((id, QueueLink::Output(index)));
+                                }
+                                let path = if output.output.is_empty() { tr("Needs Output") } else { &output.output };
+                                if ui.put(file.shrink(2.0), Button::new(format!("{}  {path}", tr("Output To:"))).truncate()).clicked() {
+                                    open = Some((id, QueueLink::File(index)));
+                                }
+                            }
+                        });
+                        ui.separator();
+                    });
+                }
+            });
+            if let Some(id) = again { q.requeue(id); }
+            if let Some(id) = remove { q.remove(id); self.views.remove(&id); }
+        }
+        // File and settings dialogs also lock the queue; never open one while
+        // looking at the list above.
+        match open {
+            Some((id, QueueLink::RenderSettings)) => crate::dialogs::render_settings(cx, id),
+            Some((id, QueueLink::Output(index))) => crate::dialogs::output_module(cx, id, index),
+            Some((id, QueueLink::File(index))) => cx.invoke_with(CHOOSE_OUTPUT, serde_json::json!({"item":id, "module":index})),
+            _ => {}
         }
     }
 }

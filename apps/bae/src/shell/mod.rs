@@ -3981,7 +3981,14 @@ impl Shell {
             let mut quick = None;
             #[cfg(target_os = "android")]
             if let Some(id) = menu_bar.and_then(|menu| {
-                menu_bar::show(ui, menu, resources, &document.title(), document.is_dirty(), &mut quick)
+                menu_bar::show(
+                    ui,
+                    menu,
+                    resources,
+                    &document.title(),
+                    document.is_dirty(),
+                    &mut quick,
+                )
             }) {
                 menu_chosen = Some(id);
             }
@@ -3989,7 +3996,9 @@ impl Shell {
             let ui = &mut menu_bar::below(ui);
             invocations = workspace.ui(ui, status, document, resources);
             #[cfg(target_os = "android")]
-            if let Some(inv) = quick && workspace.accepts_native_menu(resources, &inv) {
+            if let Some(inv) = quick
+                && workspace.accepts_native_menu(resources, &inv)
+            {
                 invocations.push(inv);
             }
             // A project dropped where no panel took it opens (#866).

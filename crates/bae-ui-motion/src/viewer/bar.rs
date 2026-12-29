@@ -22,24 +22,38 @@ use crate::session::SharedSession;
 
 #[cfg(target_os = "android")]
 fn transport(
-    ui: &Ui, cx: &mut PanelContext<'_>, bar: Rect, info: &CompInfo, time: Time,
+    ui: &Ui,
+    cx: &mut PanelContext<'_>,
+    bar: Rect,
+    info: &CompInfo,
+    time: Time,
     session: &SharedSession,
 ) {
     use crate::actions::ids;
     use bae_ui::workbench::touch::{self, HIT, INK, label};
     let p = ui.painter();
     p.rect_filled(bar, 0.0, touch::BG);
-    p.hline(bar.x_range(), bar.top(), egui::Stroke::new(1.0, touch::LINE));
-    let width = ((bar.width() - 106.0) / 4.0).clamp(HIT, 64.0);
-    let cell = |index: f32| Rect::from_min_size(
-        pos2(bar.right() - width * index, bar.top()), vec2(width, bar.height()),
+    p.hline(
+        bar.x_range(),
+        bar.top(),
+        egui::Stroke::new(1.0, touch::LINE),
     );
+    let width = ((bar.width() - 106.0) / 4.0).clamp(HIT, 64.0);
+    let cell = |index: f32| {
+        Rect::from_min_size(
+            pos2(bar.right() - width * index, bar.top()),
+            vec2(width, bar.height()),
+        )
+    };
     let stamp = Rect::from_min_max(bar.min, cell(4.0).left_bottom());
     let code = common::timecode(info, time);
     if stamp.width() >= 68.0 {
         let font = egui::FontId::proportional((stamp.width() / 6.0).clamp(11.0, 18.0));
-        p.with_clip_rect(stamp).text(stamp.center(), Align2::CENTER_CENTER, &code, font, INK);
-        if touch::hit(ui, stamp, "go-to-time", &code).clicked() { cx.invoke(ids::GO_TO_TIME); }
+        p.with_clip_rect(stamp)
+            .text(stamp.center(), Align2::CENTER_CENTER, &code, font, INK);
+        if touch::hit(ui, stamp, "go-to-time", &code).clicked() {
+            cx.invoke(ids::GO_TO_TIME);
+        }
     } else {
         let at = bar.left_top() + vec2(8.0, -16.0);
         p.text(at, Align2::LEFT_CENTER, &code, theme::body(), INK);
@@ -51,7 +65,9 @@ fn transport(
         (Icon::Play, label("Play", "播放"))
     };
     p.rect_filled(cell(3.0).shrink2(vec2(1.0, 5.0)), 9.0, touch::BLUE);
-    if touch::icon(ui, cell(3.0), glyph, title, INK).clicked() { cx.invoke(ids::PLAY); }
+    if touch::icon(ui, cell(3.0), glyph, title, INK).clicked() {
+        cx.invoke(ids::PLAY);
+    }
     for (i, step, glyph, title) in [
         (4.0, -1, Icon::PrevFrame, label("Previous frame", "上一帧")),
         (2.0, 1, Icon::NextFrame, label("Next frame", "下一帧")),

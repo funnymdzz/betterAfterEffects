@@ -20,6 +20,9 @@ use crate::common;
 use crate::panel_columns::{Column, Columns};
 use crate::session::SharedSession;
 
+#[cfg(target_os = "android")]
+mod touch;
+
 /// Drag payload: project items (the selected ones, in list order) dragged into
 /// a comp or onto a folder.
 #[derive(Clone, Debug)]
@@ -749,6 +752,11 @@ impl Panel for ProjectPanel {
             self.search.clear();
             session.lock().selected_items = vec![item.clone()];
             self.scroll_to = Some(item);
+        }
+        #[cfg(target_os = "android")]
+        if bae_ui::workbench::touch::enabled() {
+            self.touch_media(ui, cx, &session);
+            return;
         }
         let selected_first = session.lock().selected_items.first().cloned();
         self.info_area(ui, cx, selected_first.as_ref());

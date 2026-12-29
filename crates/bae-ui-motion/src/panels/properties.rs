@@ -34,10 +34,14 @@ use crate::props;
 use crate::session::SharedSession;
 
 mod text;
+#[cfg(target_os = "android")]
+mod touch;
 
 #[derive(Default)]
 pub struct PropertiesPanel {
     eval: EvalCache,
+    #[cfg(target_os = "android")]
+    touch: touch::Editor,
     text: text::TextState,
     mixed: MixedCache,
 }
@@ -63,6 +67,11 @@ impl Panel for PropertiesPanel {
     }
 
     fn ui(&mut self, ui: &mut Ui, cx: &mut PanelContext<'_>) {
+        #[cfg(target_os = "android")]
+        if bae_ui::workbench::touch::enabled() {
+            self.touch_panel(ui, cx);
+            return;
+        }
         self.panel_ui(ui, cx);
         // Pointers on the property rows (others', agents'), this user's
         // for them.

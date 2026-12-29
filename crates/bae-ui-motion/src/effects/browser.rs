@@ -388,6 +388,70 @@ impl Row {
     }
 }
 
+#[cfg(target_os = "android")]
+impl EffectsPanel {
+    fn touch_search(&mut self, ui: &mut Ui, cx: &mut PanelContext<'_>) {
+        use bae_ui::workbench::touch::{self as phone, HIT, INK, label};
+        let (bar, _) = ui.allocate_exact_size(vec2(ui.available_width(), HIT), Sense::hover());
+        let controls = egui::Rect::from_min_max(bar.right_top() - vec2(108.0, 0.0), bar.max);
+        let search = egui::Rect::from_min_max(bar.min, controls.left_bottom());
+        ui.put(search.shrink(5.0), egui::TextEdit::singleline(&mut self.search)
+            .hint_text(label("Search effects", "搜索效果")).font(egui::FontId::proportional(16.0)));
+        let title = label("Controls", "效果控件");
+        phone::text(ui, controls, title, 16.0, INK);
+        if phone::hit(ui, controls, "controls", title).clicked() {
+            if let Some(layer) = super::selected_layers(cx).first() {
+                super::open_controls(cx, layer);
+            } else {
+                cx.notice(label("Select a layer first.", "请先选择图层。"));
+            }
+        }
+    }
+
+    fn touch_rows(&mut self, ui: &mut Ui, cx: &mut PanelContext<'_>, mut rows: Vec<Row>) {
+        use bae_ui::workbench::touch::{self as phone, BLUE, DIM, HIT, INK, label};
+        use egui::{Rect, ScrollArea, pos2};
+        let layers = super::selected_layers(cx);
+        let mut body = phone::region(ui, "effects-list", ui.available_rect_before_wrap());
+        if layers.is_empty() {
+            body.add_space(6.0);
+            body.colored_label(DIM, label("Select a layer to apply an effect.", "选择图层后，点按 + 添加效果。"));
+            body.add_space(6.0);
+        }
+        rows.sort_by(|a, b| (&a.category, &a.name).cmp(&(&b.category, &b.name)));
+        if rows.is_empty() {
+            body.label(label("No matching effects", "没有匹配的效果"));
+        }
+        let mut apply = None;
+        ScrollArea::vertical().id_salt(("matches", &self.search)).auto_shrink([false, false])
+            .show_rows(&mut body, HIT, rows.len(), |ui, range| {
+                for i in range {
+                    let e = &rows[i];
+                    let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), HIT), Sense::hover());
+                    let row = phone::region(ui, &e.match_name, r);
+                    let add = Rect::from_min_size(r.right_top() - vec2(HIT, 0.0), vec2(HIT, HIT));
+                    let name = Rect::from_min_max(r.min, add.left_bottom());
+                    if matches!(&self.selection, Some(Selection::Effect(m)) if *m == e.match_name) {
+                        row.painter().rect_filled(r, 0.0, phone::FIELD);
+                    }
+                    let (top, bottom) = (pos2(name.right(), name.top()+27.0), pos2(name.left(), name.top()+25.0));
+                    phone::text(&row, Rect::from_min_max(name.min, top), &e.name, 16.0, INK);
+                    phone::text(&row, Rect::from_min_max(bottom, name.max), tr(&e.category), 12.0, DIM);
+                    if phone::hit(&row, name, "select", &e.name).clicked() {
+                        self.selection = Some(Selection::Effect(e.match_name.clone()));
+                    }
+                    let ink = if layers.is_empty() { DIM } else { BLUE };
+                    if phone::icon(&row, add, bae_ui::Icon::Add, label("Apply effect", "添加效果"), ink).clicked() {
+                        if bae_ui::read_only::locked(ui) { bae_ui::read_only::refused(ui); }
+                        else { apply = Some(e.match_name.clone()); }
+                    }
+                    row.painter().hline(r.x_range(), r.bottom()-0.5, egui::Stroke::new(1.0, phone::LINE));
+                }
+            });
+        if let Some(name) = apply { super::apply(cx, &layers, &name); }
+    }
+}
+
 impl Panel for EffectsPanel {
     fn tab(&self, _cx: &PanelContext<'_>) -> TabInfo {
         TabInfo::new(tr("Effects & Presets"))
@@ -495,13 +559,22 @@ impl Panel for EffectsPanel {
             self.options.show_presets = true;
             self.open.insert(PRESETS.to_owned());
         }
-        ui.horizontal(|ui| {
-            ui.add(
-                egui::TextEdit::singleline(&mut self.search)
-                    .hint_text(tr("Search"))
-                    .desired_width(f32::INFINITY),
-            );
-        });
+        #[cfg(target_os = "android")]
+        let phone = bae_ui::workbench::touch::enabled() && !browse && !self.open.contains(PRESETS);
+        #[cfg(not(target_os = "android"))]
+        let phone = false;
+        if phone {
+            #[cfg(target_os = "android")]
+            self.touch_search(ui, cx);
+        } else {
+            ui.horizontal(|ui| {
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.search)
+                        .hint_text(tr("Search"))
+                        .desired_width(f32::INFINITY),
+                );
+            });
+        }
         ui.add_space(4.0);
         let registries = super::registries(cx.resources);
         let implemented = |m: &str| registries.as_ref().is_some_and(|r| r.def(m).is_some());
@@ -527,6 +600,12 @@ impl Panel for EffectsPanel {
         let query = self.search.trim().to_lowercase();
         let depth = project_depth(cx.stage);
         rows.retain(|r| r.matches(&query) && self.options.accepts(r.capabilities, depth));
+        #[cfg(target_os = "android")]
+        if phone {
+            rows.retain(|r| implemented(&r.match_name));
+            self.touch_rows(ui, cx, rows);
+            return;
+        }
         let (presets, ae) = cx
             .resources
             .get::<Arc<PresetIndex>>()

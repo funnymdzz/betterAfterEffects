@@ -50,13 +50,21 @@ pub fn enabled() -> bool {
 }
 
 fn zoom() -> f32 {
-    if enabled() { 1.0 } else { SCREEN.get().map_or(1.0, |s| s.1) }
+    if enabled() {
+        1.0
+    } else {
+        SCREEN.get().map_or(1.0, |s| s.1)
+    }
 }
 
 /// Short bilingual labels scoped to this UI, without overriding shared menu
 /// translations such as the Project panel's title.
 pub fn label(en: &'static str, zh: &'static str) -> &'static str {
-    if crate::i18n::lang() == crate::i18n::Lang::En { en } else { zh }
+    if crate::i18n::lang() == crate::i18n::Lang::En {
+        en
+    } else {
+        zh
+    }
 }
 
 pub fn mode_picker(ui: &mut Ui) {
@@ -64,11 +72,23 @@ pub fn mode_picker(ui: &mut Ui) {
         ("auto", label("Automatic", "自动")),
         ("touch", label("Touch UI", "触控界面")),
         ("classic", label("Classic UI", "经典界面")),
-    ].into_iter().enumerate() {
+    ]
+    .into_iter()
+    .enumerate()
+    {
         let selected = MODE.load(Ordering::Relaxed) == id as u8;
-        if ui.add(egui::Button::new(title).selected(selected).min_size(vec2(132.0, HIT))).clicked() {
+        if ui
+            .add(
+                egui::Button::new(title)
+                    .selected(selected)
+                    .min_size(vec2(132.0, HIT)),
+            )
+            .clicked()
+        {
             MODE.store(id as u8, Ordering::Relaxed);
-            if let Some(path) = settings_path() && let Err(error) = std::fs::write(path, name) {
+            if let Some(path) = settings_path()
+                && let Err(error) = std::fs::write(path, name)
+            {
                 tracing::warn!(%error, "cannot save Android interface mode");
             }
             ui.ctx().set_zoom_factor(zoom());
@@ -103,30 +123,44 @@ pub fn region(ui: &mut Ui, name: &str, rect: Rect) -> Ui {
 
 pub fn text(ui: &Ui, rect: Rect, title: &str, size: f32, ink: Color32) {
     ui.painter().with_clip_rect(rect).text(
-        rect.left_center() + vec2(8.0, 0.0), Align2::LEFT_CENTER,
-        title, FontId::proportional(size), ink,
+        rect.left_center() + vec2(8.0, 0.0),
+        Align2::LEFT_CENTER,
+        title,
+        FontId::proportional(size),
+        ink,
     );
 }
 
 pub fn hit(ui: &Ui, rect: Rect, key: &str, title: &str) -> Response {
-    let r = ui.interact(rect, ui.id().with(key), Sense::click())
+    let r = ui
+        .interact(rect, ui.id().with(key), Sense::click())
         .labeled(egui::WidgetType::Button, title);
     if r.is_pointer_button_down_on() {
-        ui.painter().rect_filled(rect.shrink(2.0), 6.0, Color32::from_white_alpha(32));
+        ui.painter()
+            .rect_filled(rect.shrink(2.0), 6.0, Color32::from_white_alpha(32));
     }
     r
 }
 
 pub fn icon(ui: &Ui, rect: Rect, glyph: Icon, title: &str, ink: Color32) -> Response {
     let r = hit(ui, rect, title, title);
-    icons::paint(ui.painter(), Rect::from_center_size(rect.center(), Vec2::splat(23.0)), glyph, ink);
+    icons::paint(
+        ui.painter(),
+        Rect::from_center_size(rect.center(), Vec2::splat(23.0)),
+        glyph,
+        ink,
+    );
     r
 }
 
 pub fn expand_button(ui: &Ui, rect: Rect, canvas: bool) {
     let which = if canvas { 1_u8 } else { 2 };
     let active = expanded(ui.ctx()) == which;
-    let name = if active { label("Split view", "分屏") } else { label("Full screen", "全屏") };
+    let name = if active {
+        label("Split view", "分屏")
+    } else {
+        label("Full screen", "全屏")
+    };
     if hit(ui, rect, "expand", name).clicked() {
         set_expanded(ui.ctx(), if active { 0 } else { which });
     }
@@ -134,8 +168,10 @@ pub fn expand_button(ui: &Ui, rect: Rect, canvas: bool) {
         for y in [-1.0, 1.0] {
             let p = rect.center() + vec2(x, y) * if active { 4.0 } else { 10.0 };
             let length = if active { 6.0 } else { -6.0 };
-            ui.painter().line_segment([p, p + vec2(x * length, 0.0)], Stroke::new(2.0, INK));
-            ui.painter().line_segment([p, p + vec2(0.0, y * length)], Stroke::new(2.0, INK));
+            ui.painter()
+                .line_segment([p, p + vec2(x * length, 0.0)], Stroke::new(2.0, INK));
+            ui.painter()
+                .line_segment([p, p + vec2(0.0, y * length)], Stroke::new(2.0, INK));
         }
     }
 }
@@ -157,7 +193,11 @@ pub(super) struct View {
 
 impl Default for View {
     fn default() -> Self {
-        Self { focus: PanelId::new("timeline"), page: PanelId::new("timeline"), reveal: false }
+        Self {
+            focus: PanelId::new("timeline"),
+            page: PanelId::new("timeline"),
+            reveal: false,
+        }
     }
 }
 
@@ -171,7 +211,8 @@ impl View {
     }
 
     pub(super) fn back(&mut self, ctx: &Context) {
-        if !egui::Popup::is_any_open(ctx) && !ctx.text_edit_focused()
+        if !egui::Popup::is_any_open(ctx)
+            && !ctx.text_edit_focused()
             && (expanded(ctx) != 0 || self.page.kind() != "timeline")
             && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Escape))
         {
@@ -185,16 +226,28 @@ impl View {
 
     fn tabs(&mut self, ui: &Ui, bar: Rect) {
         ui.painter().rect_filled(bar, 0.0, BG);
-        ui.painter().hline(bar.x_range(), bar.top(), Stroke::new(1.0, LINE));
+        ui.painter()
+            .hline(bar.x_range(), bar.top(), Stroke::new(1.0, LINE));
         let width = bar.width() / 4.0;
         for (idx, (page, glyph, title)) in [
             ("timeline", Icon::Composition, label("Layers", "图层")),
-            ("properties", Icon::KeyframeOutline, label("Properties", "属性")),
+            (
+                "properties",
+                Icon::KeyframeOutline,
+                label("Properties", "属性"),
+            ),
             ("effects", Icon::Fx, label("Effects", "效果")),
             ("project", Icon::Folder, label("Media", "素材")),
-        ].into_iter().enumerate() {
-            let r = Rect::from_min_size(bar.min + vec2(width * idx as f32, 0.0), vec2(width, bar.height()));
-            let selected = self.page.kind() == page || (page == "effects" && self.page.kind() == "effect_controls");
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let r = Rect::from_min_size(
+                bar.min + vec2(width * idx as f32, 0.0),
+                vec2(width, bar.height()),
+            );
+            let selected = self.page.kind() == page
+                || (page == "effects" && self.page.kind() == "effect_controls");
             let ink = if selected { BLUE } else { INK };
             if hit(ui, r, page, title).clicked() {
                 self.open(PanelId::new(page));
@@ -206,11 +259,22 @@ impl View {
             let center = r.center() + vec2(if has_icon { 13.0 } else { 0.0 }, 0.0);
             if has_icon {
                 let c = center - vec2(galley.size().x * 0.5 + 17.0, 0.0);
-                icons::paint(ui.painter(), Rect::from_center_size(c, Vec2::splat(20.0)), glyph, ink);
+                icons::paint(
+                    ui.painter(),
+                    Rect::from_center_size(c, Vec2::splat(20.0)),
+                    glyph,
+                    ink,
+                );
             }
-            ui.painter().with_clip_rect(r).galley(center - galley.size() * 0.5, galley, ink);
+            ui.painter()
+                .with_clip_rect(r)
+                .galley(center - galley.size() * 0.5, galley, ink);
             if selected {
-                ui.painter().hline(r.shrink(8.0).x_range(), r.bottom() - 3.0, Stroke::new(3.0, BLUE));
+                ui.painter().hline(
+                    r.shrink(8.0).x_range(),
+                    r.bottom() - 3.0,
+                    Stroke::new(3.0, BLUE),
+                );
             }
         }
     }
@@ -222,7 +286,9 @@ impl Workbench {
         ui.painter().rect_filled(full, 0.0, BG);
         full.max.y = (full.bottom() - ime_height()).max(full.top() + 80.0);
         let mut root = region(ui, "phone", full);
-        if modal { root.disable(); }
+        if modal {
+            root.disable();
+        }
         let ui = &mut root;
         ui.spacing_mut().scroll.bar_width = 8.0;
         ui.spacing_mut().scroll.handle_min_length = 36.0;
@@ -237,7 +303,8 @@ impl Workbench {
             if full.width() >= 540.0 {
                 picture.max.x = full.left() + (full.width() * 0.445).round();
                 page.min.x = picture.right() + 1.0;
-                ui.painter().vline(picture.right(), full.y_range(), Stroke::new(1.0, LINE));
+                ui.painter()
+                    .vline(picture.right(), full.y_range(), Stroke::new(1.0, LINE));
             } else if full.height() > 380.0 {
                 picture.max.y = full.top() + full.height() * 0.42;
                 page.min.y = picture.bottom() + 1.0;
@@ -250,7 +317,8 @@ impl Workbench {
             page.max.y = tabs.top();
             self.touch.tabs(ui, tabs);
         }
-        if let Some(at) = ui.input(|i| i.pointer.press_origin().filter(|_| i.pointer.any_pressed())) {
+        if let Some(at) = ui.input(|i| i.pointer.press_origin().filter(|_| i.pointer.any_pressed()))
+        {
             self.touch.focus = if show_picture && picture.contains(at) {
                 PanelId::new("composition")
             } else {

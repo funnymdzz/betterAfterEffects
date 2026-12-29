@@ -684,11 +684,7 @@ impl CompositionViewer {
         let fit_all = self.fit_all || bae_ui::workbench::touch::enabled();
         #[cfg(not(target_os = "android"))]
         let fit_all = self.fit_all;
-        let fit = if fit_all {
-            fit
-        } else {
-            fit.min(1.0 / ppp)
-        };
+        let fit = if fit_all { fit } else { fit.min(1.0 / ppp) };
         let scale = self.zoom.map_or(fit, |m| m / ppp);
         let origin = area.center() - vec2(w, h) * scale / 2.0 + self.pan;
         // At native size a fractional texture edge blends adjacent texels.
@@ -1340,7 +1336,13 @@ impl Panel for CompositionViewer {
                 let rect = Rect::from_center_size(area.center(), vec2(182.0, 52.0));
                 ui.painter().rect_filled(area, 0.0, touch::WELL);
                 let title = label("+ New composition", "+ 新建合成");
-                if ui.put(rect, egui::Button::new(egui::RichText::new(title).size(16.0)).fill(touch::BLUE)).clicked() {
+                if ui
+                    .put(
+                        rect,
+                        egui::Button::new(egui::RichText::new(title).size(16.0)).fill(touch::BLUE),
+                    )
+                    .clicked()
+                {
                     cx.invoke(crate::actions::ids::NEW_COMP);
                 }
                 return;
@@ -1378,13 +1380,22 @@ impl Panel for CompositionViewer {
         // AE 26: a 2 pt line over the 24 pt bar, and the panel's 1 pt edge.
         let bar_h = if fullscreen { 0.0 } else { 27.0 };
         #[cfg(target_os = "android")]
-        let bar_h = if phone && !fullscreen { bae_ui::workbench::touch::BAR } else { bar_h };
+        let bar_h = if phone && !fullscreen {
+            bae_ui::workbench::touch::BAR
+        } else {
+            bar_h
+        };
         // The Composition Navigator along the top.
         let nav = Rect::from_min_max(
             full.min,
             pos2(
                 full.right(),
-                full.top() + if fullscreen || phone { 0.0 } else { navigator::HEIGHT },
+                full.top()
+                    + if fullscreen || phone {
+                        0.0
+                    } else {
+                        navigator::HEIGHT
+                    },
             ),
         );
         let area = Rect::from_min_max(

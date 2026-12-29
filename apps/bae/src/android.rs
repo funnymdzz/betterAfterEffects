@@ -8,8 +8,8 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock};
 
-use winit::platform::android::activity::AndroidApp;
 use bae_ui::workbench::touch;
+use winit::platform::android::activity::AndroidApp;
 
 static APP: OnceLock<AndroidApp> = OnceLock::new();
 /// What the on-screen keyboard typed since the last frame.

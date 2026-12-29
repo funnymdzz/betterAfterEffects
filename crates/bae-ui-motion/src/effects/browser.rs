@@ -440,10 +440,10 @@ impl EffectsPanel {
                     if phone::hit(&row, name, "select", &e.name).clicked() {
                         self.selection = Some(Selection::Effect(e.match_name.clone()));
                     }
-                    let ink = if layers.is_empty() { DIM } else { BLUE };
+                    let can_apply = !layers.is_empty() && !bae_ui::read_only::locked(ui);
+                    let ink = if can_apply { BLUE } else { DIM };
                     if phone::icon(&row, add, bae_ui::Icon::Add, label("Apply effect", "添加效果"), ink).clicked() {
-                        if bae_ui::read_only::locked(ui) { bae_ui::read_only::refused(ui); }
-                        else { apply = Some(e.match_name.clone()); }
+                        if can_apply { apply = Some(e.match_name.clone()); }
                     }
                     row.painter().hline(r.x_range(), r.bottom()-0.5, egui::Stroke::new(1.0, phone::LINE));
                 }

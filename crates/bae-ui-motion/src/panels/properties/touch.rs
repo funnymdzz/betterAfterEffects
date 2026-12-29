@@ -138,7 +138,7 @@ impl PropertiesPanel {
                 let value = session.lock().preview_value(layer, attr).cloned()
                     .or_else(|| common::current_value(self.eval.get(cx.stage), cx.stage, layer, attr, now));
                 let Some(value) = value.filter(|v| !numbers(v).is_empty()) else { continue };
-                let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), 54.0), Sense::hover());
+                let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), HIT), Sense::hover());
                 let mut child = phone::region(ui, attr, row);
                 self.touch.row(&mut child, cx, &session, &layers, attr, &value, now);
             }
@@ -170,6 +170,7 @@ impl Editor {
         layers: &[PrimPath], attr: &str, value: &Value, now: Time,
     ) {
         let layer = &layers[0];
+        let locked = query::is_locked(cx.stage, layer) || bae_ui::read_only::locked(ui);
         let row = ui.max_rect();
         let name = common::attr_label(None, attr, common::is_3d(cx.stage, layer));
         let key = Rect::from_min_max(row.right_top() - vec2(HIT, 0.0), row.max);
@@ -179,7 +180,7 @@ impl Editor {
         let animated = spec.is_some_and(|s| s.is_animated());
         let glyph = if current { Icon::Keyframe } else { Icon::KeyframeOutline };
         let desc = if current { label("Remove keyframe", "移除关键帧") } else { label("Add keyframe", "添加关键帧") };
-        if phone::icon(ui, key, glyph, desc, if animated { BLUE } else { DIM }).clicked() {
+        if phone::icon(ui, key, glyph, desc, if animated && !locked { BLUE } else { DIM }).clicked() && !locked {
             cx.invoke_with(ids::TOGGLE_KEY, json!({"attr":attr}));
         }
         let left = row.left() + (row.width() * 0.285).clamp(70.0, 156.0);
@@ -188,7 +189,7 @@ impl Editor {
         let linked = query::constrained(cx.stage, layer, attr);
         if attr == "transform:scale" {
             let chain = Rect::from_min_size(fields.min, vec2(HIT, fields.height()));
-            if phone::icon(ui, chain, Icon::Link, label("Constrain proportions", "约束比例"), if linked { BLUE } else { DIM }).clicked() {
+            if phone::icon(ui, chain, Icon::Link, label("Constrain proportions", "约束比例"), if linked { BLUE } else { DIM }).clicked() && !locked {
                 cx.invoke_with("attr.constrain", json!({"paths":layers,"attr":attr,"on":!linked,"time":kt,"match_dimensions":false}));
             }
             fields.min.x += HIT;

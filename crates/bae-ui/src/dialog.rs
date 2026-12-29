@@ -139,6 +139,15 @@ pub(crate) const ALERT_ERROR: Color32 = Color32::from_rgb(0xe3, 0x4a, 0x3c);
 const BUTTON_BORDER: Color32 = Color32::from_rgb(0x4b, 0x4b, 0x4b);
 const BUTTON_BORDER_HOVER: Color32 = Color32::from_rgb(0x6a, 0x6a, 0x6a);
 
+fn control_height(ui: &Ui) -> f32 {
+    #[cfg(target_os = "android")]
+    if crate::workbench::touch::enabled() {
+        return crate::workbench::touch::HIT;
+    }
+    let _ = ui;
+    CONTROL_H
+}
+
 /// Draw a modal dialog window titled `title` (translate it first). The window
 /// has AE's title bar and can be dragged by it; it opens centered over the
 /// main window and is not resizable. Clicks on the rest of the window are
@@ -393,7 +402,7 @@ pub fn button_row(ui: &mut Ui, ok_enabled: bool, ok: &str, cancel: &str) -> Outc
     let mut out = Outcome::None;
     // One row high: a right-to-left layout straight in a vertical one would
     // take all the height the window offers and leave a gap above the row.
-    let row = vec2(ui.available_width(), CONTROL_H);
+    let row = vec2(ui.available_width(), control_height(ui));
     ui.allocate_ui_with_layout(row, Layout::right_to_left(Align::Center), |ui| {
         ui.spacing_mut().item_spacing.x = 8.0;
         // Right to left: the first button drawn is the rightmost.
@@ -439,7 +448,8 @@ pub fn pill_width(
     } else {
         Sense::hover()
     };
-    let (rect, resp) = ui.allocate_exact_size(vec2(width, CONTROL_H), sense);
+    let height = control_height(ui);
+    let (rect, resp) = ui.allocate_exact_size(vec2(width, height), sense);
     let resp = resp.labeled(egui::WidgetType::Button, label);
     if !ui.is_rect_visible(rect) {
         return resp;
@@ -452,7 +462,7 @@ pub fn pill_width(
             (true, true) => OK_HOVER,
             (true, false) => OK_FILL,
         };
-        p.rect_filled(rect, CONTROL_H / 2.0, fill);
+        p.rect_filled(rect, height / 2.0, fill);
         if enabled {
             crate::theme::color::ON_ACCENT
         } else {
@@ -466,7 +476,7 @@ pub fn pill_width(
         };
         p.rect_stroke(
             rect,
-            CONTROL_H / 2.0,
+            height / 2.0,
             Stroke::new(2.0, border),
             egui::StrokeKind::Inside,
         );

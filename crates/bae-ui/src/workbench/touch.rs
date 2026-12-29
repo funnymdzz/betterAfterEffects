@@ -2,7 +2,7 @@
 //! layout. In particular opening a queue or a tool never rearranges desktop tabs.
 
 use super::*;
-use egui::{Align2, Color32, FontId, Response, Sense, Stroke, UiBuilder, Vec2};
+use egui::{Color32, Context, FontId, Id, Response, Sense, Stroke, UiBuilder, Vec2};
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU8, Ordering};
 
@@ -20,6 +20,9 @@ static SCREEN: OnceLock<(bool, f32)> = OnceLock::new();
 static MODE: AtomicU8 = AtomicU8::new(0);
 static KEYBOARD: AtomicI32 = AtomicI32::new(0);
 static NUMERIC: AtomicBool = AtomicBool::new(false);
+
+const GESTURE_ID: &str = "touch.gesture";
+const LONG_PRESS_SECONDS: f64 = 0.45;
 
 fn settings_path() -> Option<std::path::PathBuf> {
     std::env::var_os("BAE_HOME").map(|p| std::path::PathBuf::from(p).join("interface-mode"))
@@ -114,6 +117,40 @@ pub fn take_numeric_field() -> bool {
     NUMERIC.swap(false, Ordering::Relaxed)
 }
 
+/// Keep the gesture consumed until the primary finger lifts, even if a pinch
+/// becomes a one-finger hold for many frames before Android sends the release.
+pub fn mark_gesture(ctx: &Context) {
+    ctx.data_mut(|data| data.insert_temp(Id::new(GESTURE_ID), true));
+}
+
+pub fn suppress_tap(ctx: &Context) -> bool {
+    ctx.data(|data| data.get_temp::<bool>(Id::new(GESTURE_ID)).unwrap_or(false))
+}
+
+/// Only a stationary press may open a sheet. Schedule the deadline even when
+/// the user holds perfectly still and no more input events arrive.
+pub fn long_pressed(ui: &Ui, response: &Response) -> bool {
+    if !response.is_pointer_button_down_on() || suppress_tap(ui.ctx()) {
+        return false;
+    }
+    let Some((origin, pos, elapsed)) = ui.input(|i| {
+        Some((i.pointer.press_origin()?, i.pointer.interact_pos()?,
+            i.time - i.pointer.press_start_time()?))
+    }) else { return false };
+    if origin.distance(pos) > 6.0 || !response.rect.contains(pos) {
+        mark_gesture(ui.ctx());
+        return false;
+    }
+    if elapsed < LONG_PRESS_SECONDS {
+        ui.ctx().request_repaint_after(std::time::Duration::from_secs_f64(
+            LONG_PRESS_SECONDS - elapsed,
+        ));
+        return false;
+    }
+    mark_gesture(ui.ctx());
+    true
+}
+
 pub fn region(ui: &mut Ui, name: &str, rect: Rect) -> Ui {
     let mut child = ui.new_child(UiBuilder::new().id_salt(name).max_rect(rect));
     child.set_clip_rect(ui.clip_rect().intersect(rect));
@@ -122,12 +159,14 @@ pub fn region(ui: &mut Ui, name: &str, rect: Rect) -> Ui {
 }
 
 pub fn text(ui: &Ui, rect: Rect, title: &str, size: f32, ink: Color32) {
-    ui.painter().with_clip_rect(rect).text(
+    let max_width = (rect.width() - 8.0).max(1.0);
+    widgets::clipped_text(
+        &ui.painter().with_clip_rect(rect),
         rect.left_center() + vec2(8.0, 0.0),
-        Align2::LEFT_CENTER,
         title,
         FontId::proportional(size),
         ink,
+        max_width,
     );
 }
 
@@ -282,6 +321,19 @@ impl View {
 
 impl Workbench {
     pub(super) fn touch_ui(&mut self, ui: &mut Ui, cx: &WorkbenchContext<'_>, modal: bool) {
+        let (cancel, reset) = ui.input(|i| {
+            let cancel = !i.focused || i.multi_touch().is_some() || i.events.iter().any(|e| {
+                matches!(e, egui::Event::Touch { phase: egui::TouchPhase::Cancel, .. })
+            });
+            let reset = i.pointer.primary_pressed()
+                || (!i.pointer.primary_down() && !i.pointer.primary_released());
+            (cancel, reset)
+        });
+        if cancel {
+            mark_gesture(ui.ctx());
+        } else if reset {
+            ui.ctx().data_mut(|data| data.remove::<bool>(Id::new(GESTURE_ID)));
+        }
         let mut full = ui.max_rect();
         ui.painter().rect_filled(full, 0.0, BG);
         full.max.y = (full.bottom() - ime_height()).max(full.top() + 80.0);

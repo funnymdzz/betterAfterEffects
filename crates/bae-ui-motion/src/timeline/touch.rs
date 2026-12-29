@@ -1,5 +1,5 @@
-//! Phone timeline. The ruler owns scrubbing. Rows accept taps but not drags,
-//! leaving one-finger vertical scrolling to the virtualized list. Two fingers
+//! Phone timeline. The ruler owns scrubbing. Rows leave vertical motion to the
+//! list; only a horizontal swipe starting on a key can move it. Two fingers
 //! pan and scale time without moving a layer or a key.
 
 use super::*;
@@ -16,9 +16,32 @@ fn tool(ui: &mut Ui, title: &str) -> bool {
 
 fn sheet(key: &Response, contents: impl FnOnce(&mut Ui)) {
     let room = (key.ctx.content_rect().height() - 130.0).max(HIT * 2.0);
-    egui::Popup::menu(key).width(224.0).show(|ui| {
+    // A long-press sheet is already open. The release must neither toggle it
+    // through Popup::menu nor dismiss it as an outside click.
+    let popup = if phone::suppress_tap(&key.ctx) {
+        egui::Popup::from_response(key)
+            .kind(egui::PopupKind::Menu)
+            .open_memory(None)
+            .close_behavior(egui::PopupCloseBehavior::IgnoreClicks)
+    } else {
+        egui::Popup::menu(key)
+    };
+    popup
+        .id(key.id.with("sheet"))
+        .width(224.0)
+        .show(|ui| {
         ScrollArea::vertical().max_height(room).show(ui, contents);
     });
+}
+
+fn transform_keys(stage: &Stage, layer: &PrimPath, time: Time) -> Vec<KeyRef> {
+    let key_time = query::to_key_time(stage, layer, time);
+    props::transform_attrs(stage, layer)
+        .into_iter()
+        .filter(|attr| query::attr_spec(stage, layer, attr)
+            .is_some_and(|spec| spec.keyframes.contains_key(&key_time)))
+        .map(|attr| KeyRef::new(layer.clone(), attr, key_time))
+        .collect()
 }
 
 fn insert(ui: &mut Ui, cx: &mut PanelContext<'_>, active: bool) {
@@ -116,6 +139,15 @@ impl TimelinePanel {
         let session = common::session(cx.resources);
         session.lock().sync(cx.stage);
         let info = common::active_comp(cx.stage, &session);
+        let (pressed, down, released, origin, pos, escape) = ui.input(|i| (
+            i.pointer.primary_pressed(), i.pointer.primary_down(), i.pointer.primary_released(),
+            i.pointer.press_origin(), i.pointer.interact_pos(), i.key_pressed(egui::Key::Escape),
+        ));
+        let cancelled = !ui.is_enabled() || escape || phone::suppress_tap(ui.ctx());
+        if cancelled || pressed || (!down && !released) || info.is_none() {
+            self.drag = None;
+            self.key_plan = None;
+        }
         let full = ui.max_rect();
         let (head, _) = ui.allocate_exact_size(vec2(full.width(), HIT), Sense::hover());
         let right = |index: f32| Rect::from_min_size(
@@ -150,6 +182,9 @@ impl TimelinePanel {
         }
         let mut axis = self.axis(&info, left, graph_w);
         let pinch = ui.input(|i| i.multi_touch().filter(|g| graph.contains(g.start_pos)));
+        if pinch.is_some() {
+            phone::mark_gesture(ui.ctx());
+        }
         if let Some(g) = pinch && ui.is_enabled() {
             let anchor = g.center_pos.x;
             let time = axis.t(anchor - g.translation_delta.x);
@@ -161,7 +196,7 @@ impl TimelinePanel {
         }
         let track = Rect::from_min_max(graph.min, ruler.max);
         let pointer = ui.interact(track, ui.id().with("ruler"), Sense::click_and_drag());
-        if pinch.is_none() && (pointer.clicked() || pointer.dragged())
+        if pinch.is_none() && !phone::suppress_tap(ui.ctx()) && (pointer.clicked() || pointer.dragged())
             && let Some(pos) = pointer.interact_pointer_pos()
         {
             let mut s = session.lock();
@@ -172,17 +207,50 @@ impl TimelinePanel {
         }
         ticks(ui, track, axis, &info);
         let layers = self.layer_list(cx.stage, &info.path);
-        let selected = session.lock().selected_layers.clone();
+        let (selected, selected_keys) = {
+            let s = session.lock();
+            (s.selected_layers.clone(), s.selected_keys.clone())
+        };
         if layers.paths.is_empty() {
+            self.drag = None;
+            self.key_plan = None;
             let mut list = phone::region(ui, "empty-timeline", ui.available_rect_before_wrap());
             ScrollArea::vertical().show(&mut list, |ui| insert(ui, cx, true));
             return;
+        }
+        // A pending drag owns no pointer and does not change the selection.
+        // Let ScrollArea handle vertical swipes, even when they start on a key.
+        if let Some(Drag::Keys { grabbed, keys, .. }) = &self.drag {
+            let delta = pos.zip(origin).map(|(p, start)| p - start).unwrap_or_default();
+            let moving = self.key_plan.is_some();
+            if !layers.paths.contains(&grabbed.path) || query::is_locked(cx.stage, &grabbed.path)
+                || bae_ui::read_only::locked(ui) || pos.is_none()
+                || (!moving && delta.y.abs() >= 6.0 && delta.y.abs() >= delta.x.abs())
+            {
+                self.drag = None;
+                self.key_plan = None;
+            } else if moving || (down && delta.x.abs() >= 6.0) {
+                if !moving {
+                    ui.ctx().set_dragged_id(ui.id().with("move-transform-keys"));
+                    select_layer(&session, cx.stage, &grabbed.path, egui::Modifiers::NONE);
+                    let mut s = session.lock();
+                    if s.is_playing() { s.stop(); }
+                    s.selected_keys = keys.clone();
+                }
+                self.key_plan = self.plan_key_drag(
+                    cx.stage, &info, &axis, &[], &layers.paths, now, pos.map(|p| p.x), false,
+                );
+            }
         }
         ScrollArea::vertical().id_salt(("layers", &info.path)).auto_shrink([false, false])
             .show_rows(ui, HIT, layers.paths.len(), |ui, rows| {
                 for i in rows {
                     let layer = &layers.paths[i];
                     let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), HIT), Sense::hover());
+                    // Give each virtual row its own ID scope without pushing a
+                    // second layout item into ScrollArea::show_rows.
+                    let row_ui = phone::region(ui, layer.as_str(), row);
+                    let ui = &row_ui;
                     let name = Rect::from_min_max(row.min, pos2(left, row.bottom()));
                     let eye = Rect::from_min_size(row.min, Vec2::splat(HIT));
                     let title = Rect::from_min_max(eye.right_top(), name.max);
@@ -209,46 +277,101 @@ impl TimelinePanel {
                     let mut prev = f32::NEG_INFINITY;
                     for &time in times {
                         let x = axis.x(time);
-                        if x - prev < 3.0 { continue; }
+                        let key_time = query::to_key_time(cx.stage, layer, time);
+                        let moving = self.key_plan.as_ref().filter(|plan| plan.keys.iter().any(|k| {
+                            k.path == *layer && k.time == key_time
+                        }));
+                        let highlighted = moving.is_some() || selected_keys.iter().any(|key| {
+                            key.path == *layer && key.time == key_time
+                        });
+                        if !highlighted && x - prev < 3.0 { continue; }
                         prev = x;
+                        let x = moving.map_or(x, |plan| axis.x(plan.map(time)));
                         let r = Rect::from_center_size(pos2(x, row.center().y), Vec2::splat(15.0));
-                        icons::paint(&clip, r, Icon::Keyframe, INK);
+                        if highlighted {
+                            let center = r.center();
+                            let outline = vec![
+                                pos2(center.x, r.top() - 2.0),
+                                pos2(r.right() + 2.0, center.y),
+                                pos2(center.x, r.bottom() + 2.0),
+                                pos2(r.left() - 2.0, center.y),
+                            ];
+                            clip.add(Shape::convex_polygon(
+                                outline,
+                                Color32::from_rgb(255, 211, 76),
+                                Stroke::new(2.0, Color32::from_rgb(12, 25, 40)),
+                            ));
+                        } else {
+                            icons::paint(&clip, r, Icon::Keyframe, INK);
+                        }
                     }
                     ui.painter().hline(row.x_range(), row.bottom(), Stroke::new(1.0, LINE));
-                    ui.push_id(layer, |ui| {
-                        let ink = if visible || locked { INK } else { DIM };
-                        if phone::icon(ui, eye, glyph, label("Visibility / unlock", "可见性 / 解锁"), ink).clicked() {
-                            let (attr, value) = if locked { ("locked", false) } else { (attr, !visible) };
-                            actions::set_layer_switches(cx, [layer], attr, bae_model::Value::Bool(value), None);
+                    let ink = if visible || locked { INK } else { DIM };
+                    if phone::icon(ui, eye, glyph, label("Visibility / unlock", "可见性 / 解锁"), ink).clicked() && !cancelled {
+                        let (attr, value) = if locked { ("locked", false) } else { (attr, !visible) };
+                        actions::set_layer_switches(cx, [layer], attr, bae_model::Value::Bool(value), None);
+                    }
+                    if !visible && !locked {
+                        ui.painter().line_segment([eye.center()-Vec2::splat(9.0),eye.center()+Vec2::splat(9.0)], Stroke::new(2.0, DIM));
+                    }
+                    let row_key = phone::hit(ui, title, "layer", name);
+                    let long = !locked && !cancelled && phone::long_pressed(ui, &row_key);
+                    if long {
+                        select_layer(&session, cx.stage, layer, egui::Modifiers::NONE);
+                        egui::Popup::open_id(ui.ctx(), row_key.id.with("sheet"));
+                    }
+                    let track_key = phone::hit(ui, lane, "track", name);
+                    let nearest = |x: f32| times.iter().copied()
+                        .min_by(|a, b| (axis.x(*a) - x).abs().total_cmp(&(axis.x(*b) - x).abs()))
+                        .filter(|t| (axis.x(*t) - x).abs() <= 14.0);
+                    let available = !locked && !cancelled && !phone::suppress_tap(ui.ctx());
+                    if available && pressed && down && track_key.is_pointer_button_down_on()
+                        && !bae_ui::read_only::locked(ui)
+                        && let Some(start) = origin
+                        && let Some(time) = nearest(start.x)
+                    {
+                        let keys = transform_keys(cx.stage, layer, time);
+                        if let Some(grabbed) = keys.first().cloned() {
+                            self.drag = Some(Drag::Keys { origin: start.x, keys, grabbed, scale: false });
                         }
-                        if !visible && !locked {
-                            ui.painter().line_segment([eye.center()-Vec2::splat(9.0),eye.center()+Vec2::splat(9.0)], Stroke::new(2.0, DIM));
-                        }
-                        let row_key = phone::hit(ui, title, "layer", name);
-                        let track_key = phone::hit(ui, lane, "track", name);
-                        if !locked && pinch.is_none() && (row_key.clicked() || track_key.clicked()) {
-                            select_layer(&session, cx.stage, layer, egui::Modifiers::NONE);
-                            if row_key.double_clicked() { cx.open_panel("properties"); }
-                            if track_key.clicked() && let Some(pos) = track_key.interact_pointer_pos() {
-                                let nearest = times.iter().min_by_key(|t| (axis.x(**t) - pos.x).abs() as i32)
-                                    .filter(|t| (axis.x(**t) - pos.x).abs() <= 14.0).copied();
-                                let mut s = session.lock();
-                                if s.is_playing() { s.stop(); }
-                                s.set_time(&info, nearest.unwrap_or_else(|| axis.t(pos.x)));
-                                if let Some(t) = nearest {
-                                    let k = query::to_key_time(cx.stage, layer, t);
-                                    for a in props::transform_attrs(cx.stage, layer) {
-                                        if query::attr_spec(cx.stage, layer, a).is_some_and(|v| v.keyframes.contains_key(&k)) {
-                                            s.selected_keys.push(KeyRef::new(layer.clone(), a, k));
-                                        }
-                                    }
-                                }
+                    }
+                    if available && self.key_plan.is_none()
+                        && (row_key.clicked() || track_key.clicked())
+                    {
+                        select_layer(&session, cx.stage, layer, egui::Modifiers::NONE);
+                        if row_key.double_clicked() { cx.open_panel("properties"); }
+                        if track_key.clicked() && let Some(pos) = track_key.interact_pointer_pos() {
+                            let nearest = nearest(pos.x);
+                            let keys = nearest.map(|t| transform_keys(cx.stage, layer, t)).unwrap_or_default();
+                            if bae_ui::clicks::double_clicked(&track_key)
+                                && let Some(time) = nearest
+                                && let Some((attr, kind)) = keys.iter().find_map(|k| {
+                                    crate::dialogs::TransformKind::of_attr(&k.attr).map(|kind| (k.attr.as_str(), kind))
+                                })
+                            {
+                                crate::dialogs::transform_value(cx, &info.path, std::slice::from_ref(layer), time, kind, Some(attr));
                             }
-                            ui.ctx().request_repaint();
+                            let mut s = session.lock();
+                            if s.is_playing() { s.stop(); }
+                            s.set_time(&info, nearest.unwrap_or_else(|| axis.t(pos.x)));
+                            s.selected_keys = keys;
                         }
-                    });
+                        ui.ctx().request_repaint();
+                    }
+                    let sheet_id = row_key.id.with("sheet");
+                    if long || egui::Popup::is_id_open(ui.ctx(), sheet_id) {
+                        sheet(&row_key, |ui| tools(ui, cx, &session));
+                    }
                 }
             });
+        if released || cancelled || phone::suppress_tap(ui.ctx()) {
+            if let Some(plan) = self.key_plan.take()
+                && released && !cancelled && !phone::suppress_tap(ui.ctx())
+            {
+                self.commit_key_drag(cx, &session, &plan);
+            }
+            self.drag = None;
+        }
         let x = axis.x(session.lock().time(&info.path));
         let p = ui.painter().with_clip_rect(graph);
         let top = track.top() + 23.0;

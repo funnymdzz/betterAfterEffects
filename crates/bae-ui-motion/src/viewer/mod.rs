@@ -196,7 +196,12 @@ pub(crate) fn touch_pinch(resp: &egui::Response) -> Option<egui::MultiTouchInfo>
     if !resp.is_pointer_button_down_on() {
         return None;
     }
-    resp.ctx.input(|i| i.multi_touch())
+    let touch = resp.ctx.input(|i| i.multi_touch());
+    #[cfg(target_os = "android")]
+    if touch.is_some() {
+        bae_ui::workbench::touch::mark_gesture(&resp.ctx);
+    }
+    touch
 }
 
 /// What the mouse wheel and trackpad did this frame over a picture (the
@@ -1484,6 +1489,10 @@ impl Panel for CompositionViewer {
         // pans (AE 25.3+ on macOS); pinch and Cmd/Ctrl+scroll zoom.
         let mut dolly_notches = 0.0;
         let pinch = touch_pinch(&resp);
+        #[cfg(target_os = "android")]
+        let tap_suppressed = phone && bae_ui::workbench::touch::suppress_tap(ui.ctx());
+        #[cfg(not(target_os = "android"))]
+        let tap_suppressed = false;
         if let Some(touch) = pinch {
             if phone {
                 self.pan += touch.translation_delta;
@@ -2925,6 +2934,8 @@ impl Panel for CompositionViewer {
             points.cursor
         } else if path.owns || sketching || guide_busy {
             path.cursor
+        } else if tap_suppressed {
+            None
         } else {
             points.cursor.or(path.cursor).or(select_tool::frame(
                 &mut self.select,

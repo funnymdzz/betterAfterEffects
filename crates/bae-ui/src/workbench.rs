@@ -15,6 +15,8 @@
 //! state, shortcut customizations) is saved by the shell.
 
 mod shortcuts;
+#[cfg(target_os = "android")]
+pub mod touch;
 mod workspaces;
 
 use bae_model::ColdSort as _;
@@ -132,6 +134,8 @@ const AE_TOOLS: [(Icon, &str); 18] = [
 
 pub struct Workbench {
     dock: Dock,
+    #[cfg(target_os = "android")]
+    touch: touch::View,
     panels: HashMap<PanelId, Box<dyn Panel>>,
     kinds: Arc<Registry<PanelKind>>,
     presets: Arc<Registry<WorkspacePreset>>,
@@ -333,6 +337,8 @@ impl Workbench {
     ) -> Self {
         let mut wb = Workbench {
             dock: Dock::new(crate::dock::Node::tabs(&[])),
+            #[cfg(target_os = "android")]
+            touch: touch::View::default(),
             panels: HashMap::new(),
             kinds,
             presets,
@@ -427,6 +433,10 @@ impl Workbench {
 
     /// The focused panel (shortcut routing, AE's blue frame).
     pub fn focused_panel(&self) -> Option<&PanelId> {
+        #[cfg(target_os = "android")]
+        if touch::enabled() {
+            return Some(&self.touch.focus);
+        }
         self.dock.focused_panel()
     }
 
@@ -745,12 +755,27 @@ impl Workbench {
         // panel keys reach the project behind it.
         let modal = self.modal_open(cx.resources) || crate::color_picker::open_last_pass(ui.ctx());
         crate::panel::set_modal_open(ui.ctx(), modal);
+        #[cfg(target_os = "android")]
+        if touch::enabled() && !modal {
+            self.touch.back(ui.ctx());
+        }
         if !modal {
             let hits = self.collect_shortcuts(ui.ctx(), cx.resources, None);
             self.requests.invocations.extend(hits);
         }
 
         let full = ui.max_rect();
+        #[cfg(target_os = "android")]
+        if touch::enabled() {
+            self.touch_ui(ui, cx, modal);
+            egui::Area::new(egui::Id::new("bae-status-notice"))
+                .order(egui::Order::Foreground)
+                .interactable(self.notice_clickable)
+                .pivot(egui::Align2::LEFT_BOTTOM)
+                .fixed_pos(full.left_bottom() + vec2(8.0, -touch::BAR - 4.0))
+                .show(ui.ctx(), status);
+            return self.finish_ui(ui, cx);
+        }
         ui.painter().rect_filled(full, 0.0, color::APP_BG);
         titlebar::show(ui, cx.title, cx.dirty);
 
@@ -844,6 +869,10 @@ impl Workbench {
             focused,
         };
         self.dock.show(&mut child, &mut host);
+        self.finish_ui(ui, cx)
+    }
+
+    fn finish_ui(&mut self, ui: &Ui, cx: &WorkbenchContext<'_>) -> Vec<Invocation> {
         self.apply_panel_requests(cx);
         self.module_dialogs(ui.ctx(), cx);
         self.shortcut_window(ui.ctx());
@@ -1018,17 +1047,15 @@ impl Workbench {
         // A panel can be in a narrower scope than its kind (a viewer editing
         // text): its own bindings win even over keys the text field keeps.
         let own_scope = self
-            .dock
             .focused_panel()
             .and_then(|p| self.panels.get(p))
             .and_then(|panel| panel.key_scope());
         let focused = own_scope
             .map(str::to_owned)
-            .or_else(|| self.dock.focused_panel().map(|p| p.kind().to_owned()));
+            .or_else(|| self.focused_panel().map(|p| p.kind().to_owned()));
         let own =
             |b: &crate::keymap::Binding| own_scope.is_some() && b.when.as_deref() == own_scope;
         let tool_scopes = self
-            .dock
             .focused_panel()
             .and_then(|p| self.panels.get(p))
             .map_or(&[][..], |panel| panel.tool_scopes(resources));
@@ -1162,6 +1189,11 @@ impl Workbench {
     /// Open (or bring to front) a panel: back where it was, else where the
     /// active workspace puts it, else in AE's group for its kind.
     pub fn open_panel(&mut self, id: PanelId) {
+        #[cfg(target_os = "android")]
+        if touch::enabled() {
+            self.touch.open(id);
+            return;
+        }
         let near = self.home_of(&id);
         self.dock.open_near(id.clone(), &near);
         self.dock.focus_panel(&id);
@@ -1231,7 +1263,7 @@ impl Workbench {
     /// Run `inv` if the focused panel or the workbench handles it. Returns `false`
     /// when the shell should handle it (undo/redo, application, model commands).
     pub fn handle(&mut self, inv: &Invocation, cx: &WorkbenchContext<'_>) -> bool {
-        if let Some(id) = self.dock.focused_panel().cloned()
+        if let Some(id) = self.focused_panel().cloned()
             && let Some(panel) = self.panels.get_mut(&id)
         {
             let kinds = self.kinds.snapshot();
@@ -1252,7 +1284,6 @@ impl Workbench {
         }
         // Module handlers (menus and shortcuts work whichever panel has focus).
         let focused = self
-            .dock
             .focused_panel()
             .cloned()
             .unwrap_or_else(|| PanelId::new("workbench"));
@@ -1294,6 +1325,11 @@ impl Workbench {
             }
             ids::OPEN_PANEL => {
                 if let Some(id) = inv.id_param().map(PanelId::new) {
+                    #[cfg(target_os = "android")]
+                    if touch::enabled() {
+                        self.touch.open(id);
+                        return true;
+                    }
                     // AE: a panel shortcut closes the panel if it is already in front.
                     let toggle = inv.params.get("toggle").and_then(|v| v.as_bool()) == Some(true);
                     let in_front = self
@@ -1322,6 +1358,11 @@ impl Workbench {
                 true
             }
             ids::CLOSE_PANEL => {
+                #[cfg(target_os = "android")]
+                if touch::enabled() {
+                    self.touch.open(PanelId::new("timeline"));
+                    return true;
+                }
                 if let Some(id) = self.dock.focused_panel().cloned() {
                     self.close_panel(&id, cx);
                 }

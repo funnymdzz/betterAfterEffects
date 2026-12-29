@@ -10,7 +10,7 @@
 
     <!-- extractNativeLibs: FFmpeg is loaded by path (BAE_FFMPEG_DIR). -->
     <application
-        android:label="BAE"
+        android:label="BAE Touch"
         android:icon="@drawable/icon"
         android:hasCode="true"
         android:extractNativeLibs="true"
@@ -21,7 +21,7 @@
         <!-- Every change of configuration is taken in place: a second activity would need a
              second event loop, which winit does not make. -->
         <activity
-            android:name=".BaeActivity"
+            android:name="dev.bae.port.BaeActivity"
             android:exported="true"
             android:launchMode="singleTask"
             android:screenOrientation="sensorLandscape"

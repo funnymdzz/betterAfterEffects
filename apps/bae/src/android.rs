@@ -9,6 +9,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock};
 
 use winit::platform::android::activity::AndroidApp;
+use bae_ui::workbench::touch;
 
 static APP: OnceLock<AndroidApp> = OnceLock::new();
 /// What the on-screen keyboard typed since the last frame.
@@ -58,9 +59,17 @@ pub(crate) fn set_waker(wake: impl Fn() + Send + Sync + 'static) {
 /// far as it can still be read.
 pub(crate) fn zoom(window: &winit::window::Window) -> f32 {
     let size = window.inner_size().to_logical::<f32>(window.scale_factor());
-    (size.width / 1280.0)
+    let classic = (size.width / 1280.0)
         .min(size.height / 720.0)
-        .clamp(0.6, 1.0)
+        .clamp(0.6, 1.0);
+    touch::init(size.width.min(size.height), classic)
+}
+
+/// Insets come from BaeActivity in Android density-independent pixels.
+pub fn ime_height_changed(height: i32) {
+    if touch::set_ime_height(height) {
+        wake();
+    }
 }
 
 /// Adds what was typed to a frame's input.
@@ -75,6 +84,11 @@ pub(crate) fn take_input(events: &mut Vec<egui::Event>) {
 /// After a frame: whether a text field has the keyboard now. A tap brings the keyboard back
 /// that was put away meanwhile.
 pub(crate) fn set_ime(editing: bool) {
+    static NUMERIC: AtomicBool = AtomicBool::new(false);
+    let numeric = touch::take_numeric_field() && editing;
+    if NUMERIC.swap(numeric, Ordering::Relaxed) != numeric {
+        bae_android_host::set_numeric_keyboard(numeric);
+    }
     let before = EDITING.swap(editing, Ordering::Relaxed);
     let tapped = TAPPED.swap(false, Ordering::Relaxed);
     if editing != before || (editing && tapped) {
@@ -82,7 +96,7 @@ pub(crate) fn set_ime(editing: bool) {
     }
 }
 
-/// Takes what the on-screen keyboard typed. `kind`: 0 text, 1 Backspace, 2 Enter, 3 Delete.
+/// `kind`: 0 text, 1 Backspace, 2 Enter, 3 Delete, 4 Android Back.
 /// Called through `BaeActivity.nativeInput` from Android's UI thread.
 pub fn input(kind: i32, text: Option<&str>) {
     let mut typed = TYPED.lock().unwrap();
@@ -90,6 +104,7 @@ pub fn input(kind: i32, text: Option<&str>) {
         1 => egui::Key::Backspace,
         2 => egui::Key::Enter,
         3 => egui::Key::Delete,
+        4 => egui::Key::Escape,
         _ => {
             if let Some(text) = text.filter(|text| !text.is_empty()) {
                 typed.push(egui::Event::Text(text.to_owned()));

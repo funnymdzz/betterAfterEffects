@@ -680,7 +680,11 @@ impl CompositionViewer {
             .min((area.height() - 8.0) / h)
             .max(0.01);
         // AE's Fit, or Fit up to 100% (the default).
-        let fit = if self.fit_all {
+        #[cfg(target_os = "android")]
+        let fit_all = self.fit_all || bae_ui::workbench::touch::enabled();
+        #[cfg(not(target_os = "android"))]
+        let fit_all = self.fit_all;
+        let fit = if fit_all {
             fit
         } else {
             fit.min(1.0 / ppp)
@@ -1329,6 +1333,18 @@ impl Panel for CompositionViewer {
             session.lock().open_comp(&p);
         }
         let Some(info) = self.shown_comp(cx.stage, &session) else {
+            #[cfg(target_os = "android")]
+            if bae_ui::workbench::touch::enabled() {
+                use bae_ui::workbench::touch::{self, label};
+                let area = ui.available_rect_before_wrap();
+                let rect = Rect::from_center_size(area.center(), vec2(182.0, 52.0));
+                ui.painter().rect_filled(area, 0.0, touch::WELL);
+                let title = label("+ New composition", "+ 新建合成");
+                if ui.put(rect, egui::Button::new(egui::RichText::new(title).size(16.0)).fill(touch::BLUE)).clicked() {
+                    cx.invoke(crate::actions::ids::NEW_COMP);
+                }
+                return;
+            }
             start::ui(ui, cx, &session);
             return;
         };
@@ -1355,14 +1371,20 @@ impl Panel for CompositionViewer {
 
         let full = ui.available_rect_before_wrap();
         let fullscreen = session.lock().fullscreen_preview();
+        #[cfg(target_os = "android")]
+        let phone = bae_ui::workbench::touch::enabled();
+        #[cfg(not(target_os = "android"))]
+        let phone = false;
         // AE 26: a 2 pt line over the 24 pt bar, and the panel's 1 pt edge.
         let bar_h = if fullscreen { 0.0 } else { 27.0 };
+        #[cfg(target_os = "android")]
+        let bar_h = if phone && !fullscreen { bae_ui::workbench::touch::BAR } else { bar_h };
         // The Composition Navigator along the top.
         let nav = Rect::from_min_max(
             full.min,
             pos2(
                 full.right(),
-                full.top() + if fullscreen { 0.0 } else { navigator::HEIGHT },
+                full.top() + if fullscreen || phone { 0.0 } else { navigator::HEIGHT },
             ),
         );
         let area = Rect::from_min_max(
@@ -1397,7 +1419,7 @@ impl Panel for CompositionViewer {
         let resp = ui
             .allocate_rect(area, Sense::click_and_drag())
             .labeled(egui::WidgetType::Image, tr("Composition"));
-        if !fullscreen {
+        if !fullscreen && !phone {
             navigator::bar(ui, cx, &session, nav);
         }
         if std::mem::take(&mut self.escape) {
@@ -1452,6 +1474,9 @@ impl Panel for CompositionViewer {
         let mut dolly_notches = 0.0;
         let pinch = touch_pinch(&resp);
         if let Some(touch) = pinch {
+            if phone {
+                self.pan += touch.translation_delta;
+            }
             if touch.zoom_delta != 1.0 {
                 self.zoom_by(touch.zoom_delta, Some(touch.center_pos), area, &info, ppp);
             }

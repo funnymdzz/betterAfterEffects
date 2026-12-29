@@ -18,6 +18,7 @@ mkdir -p "$work"/{res,gen,classes,dex,root/lib/$abi} target/dist
 
 "$tools/aapt2" compile --dir apps/bae/android/res -o "$work/res.zip"
 "$tools/aapt2" link -I "$platform" --manifest apps/bae/android/AndroidManifest.xml \
+  --rename-manifest-package dev.bae.touch \
   --min-sdk-version 30 --target-sdk-version 34 \
   --version-code "${VERSION_CODE:-1}" --version-name "$version" \
   --java "$work/gen" -o "$work/base.apk" "$work/res.zip"
@@ -48,9 +49,12 @@ if [[ -z "${ANDROID_KEYSTORE:-}" ]]; then
   fi
 fi
 export ANDROID_KEYSTORE_PASSWORD
-out="target/dist/BAE-$version-android-$abi.apk"
+out="target/dist/BAE-Touch-$version-android-$abi.apk"
 "$tools/apksigner" sign --ks "$ANDROID_KEYSTORE" --ks-pass env:ANDROID_KEYSTORE_PASSWORD \
   --out "$out" "$work/aligned.apk"
 "$tools/apksigner" verify --print-certs "$out"
+"$tools/aapt2" dump badging "$out" > "$work/badging.txt"
+grep -F "package: name='dev.bae.touch'" "$work/badging.txt"
+grep -F "launchable-activity: name='dev.bae.port.BaeActivity'" "$work/badging.txt"
 rm -f "$out.idsig"
 ls -l "$out"

@@ -3978,12 +3978,20 @@ impl Shell {
         let (menu_bar, mut menu_chosen) = (self.menu.as_ref(), None);
         let output = view.egui_ctx.run_ui(input, |ui| {
             #[cfg(target_os = "android")]
-            if let Some(id) = menu_bar.and_then(|menu| menu_bar::show(ui, menu, resources)) {
+            let mut quick = None;
+            #[cfg(target_os = "android")]
+            if let Some(id) = menu_bar.and_then(|menu| {
+                menu_bar::show(ui, menu, resources, &document.title(), document.is_dirty(), &mut quick)
+            }) {
                 menu_chosen = Some(id);
             }
             #[cfg(target_os = "android")]
             let ui = &mut menu_bar::below(ui);
             invocations = workspace.ui(ui, status, document, resources);
+            #[cfg(target_os = "android")]
+            if let Some(inv) = quick && workspace.accepts_native_menu(resources, &inv) {
+                invocations.push(inv);
+            }
             // A project dropped where no panel took it opens (#866).
             if let Some(path) = bae_ui_motion::import::untaken_project_drop(ui.ctx()) {
                 invocations.extend(open_files_invocation(&[path]));

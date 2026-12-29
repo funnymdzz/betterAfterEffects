@@ -28,3 +28,13 @@ extern "system" fn Java_dev_bae_port_BaeActivity_nativeInput<'a>(
     let text: Option<String> = env.get_string(&text).ok().map(Into::into);
     bae::android::input(kind, text.as_deref());
 }
+
+/// `BaeActivity.nativeIme(int height)` reports the keyboard inset in dp.
+#[unsafe(no_mangle)]
+extern "system" fn Java_dev_bae_port_BaeActivity_nativeIme(
+    _env: JNIEnv<'_>,
+    _class: JClass<'_>,
+    height: jint,
+) {
+    bae::android::ime_height_changed(height);
+}

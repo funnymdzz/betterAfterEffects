@@ -255,6 +255,18 @@ fn show_window_dyn(
         ctx.data_mut(|d| d.insert_temp(menu_escape_id(), pass));
     }
     let mut closed = false;
+    // Keep the title, content and action row reachable on short phone screens,
+    // including while Android's soft keyboard covers the bottom of the window.
+    #[cfg(target_os = "android")]
+    let w = if crate::workbench::touch::enabled() {
+        let mut room = ctx.content_rect();
+        room.max.y = (room.bottom() - crate::workbench::touch::ime_height()).max(room.top() + 96.0);
+        w.max_size((room.size() - Vec2::splat(12.0)).max(Vec2::splat(80.0)))
+            .scroll([true, true])
+            .current_pos(room.center())
+    } else {
+        w
+    };
     let shown = w.show(ctx, |ui| {
         ui.spacing_mut().item_spacing = Vec2::ZERO;
         let top = ui.cursor().min;

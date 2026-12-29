@@ -86,6 +86,33 @@ pub(super) fn show(ctx: &egui::Context, area: Rect, recent: &[Row], now: u64) ->
             ui.set_min_size(area.size());
             // Home takes every click: nothing reaches the panels behind it.
             ui.interact(area, ui.id().with("block"), Sense::click_and_drag());
+            #[cfg(target_os = "android")]
+            if bae_ui::workbench::touch::enabled() {
+                use bae_ui::workbench::touch::{self, label};
+                ui.painter().rect_filled(area, 0.0, touch::BG);
+                let mut panel = touch::region(ui, "start", area.shrink(12.0));
+                egui::ScrollArea::vertical().show(&mut panel, |ui| {
+                    ui.heading(label("Projects", "项目"));
+                    ui.add_space(12.0);
+                    ui.horizontal_wrapped(|ui| {
+                        if ui.add_sized([148.0, 52.0], egui::Button::new(label("New project", "新建项目")).fill(touch::BLUE)).clicked() {
+                            choice = Some(Choice::NewProject);
+                        }
+                        if ui.add_sized([148.0, 52.0], egui::Button::new(label("Open project", "打开项目"))).clicked() {
+                            choice = Some(Choice::OpenProject);
+                        }
+                    });
+                    ui.add_space(12.0);
+                    if !recent.is_empty() { ui.heading(label("Recent", "最近打开")); }
+                    for row in recent {
+                        let button = egui::Button::new(format!("{}   ·   {}", row.name, row.kind));
+                        if ui.add_sized([ui.available_width(), 50.0], button).clicked() {
+                            choice = Some(Choice::Open(row.path.clone()));
+                        }
+                    }
+                });
+                return;
+            }
             choice = contents(ui, area, recent, now);
         });
     if choice.is_none() && ctx.input(|i| i.key_pressed(egui::Key::Escape)) {

@@ -37,6 +37,8 @@ public final class BaeActivity extends NativeActivity {
     private static volatile BaeActivity current;
 
     private KeyboardView keyboard;
+    private int imeHeight;
+    private boolean numericKeyboard;
     /** Guards the two below: BAE's thread asks for a dialog while Android may pause us. */
     private final Object lock = new Object();
     private boolean resumed;
@@ -44,6 +46,7 @@ public final class BaeActivity extends NativeActivity {
     private Waiting waiting;
 
     static native void nativeInput(int kind, String text);
+    static native void nativeIme(int height);
 
     /** A dialog another thread waits for. */
     static final class Waiting {
@@ -70,8 +73,27 @@ public final class BaeActivity extends NativeActivity {
         current = this;
         super.onCreate(state);
         keyboard = new KeyboardView(this);
+        keyboard.setOnApplyWindowInsetsListener((view, insets) -> {
+            int bottom = insets.getInsets(WindowInsets.Type.ime()).bottom;
+            int height = Math.round(bottom / getResources().getDisplayMetrics().density);
+            if (height != imeHeight) {
+                imeHeight = height;
+                nativeIme(height);
+            }
+            return insets;
+        });
         addContentView(keyboard, new ViewGroup.LayoutParams(1, 1));
+        keyboard.requestApplyInsets();
         askForFiles();
+    }
+
+    @Override
+    public void onBackPressed() {
+        if (imeHeight > 0) {
+            showKeyboard(false);
+        } else {
+            nativeInput(4, "");
+        }
     }
 
     @Override
@@ -235,6 +257,23 @@ public final class BaeActivity extends NativeActivity {
         });
     }
 
+    static void setNumericKeyboard(boolean numeric) {
+        BaeActivity activity = current;
+        if (activity == null) {
+            return;
+        }
+        activity.runOnUiThread(() -> {
+            if (activity.numericKeyboard == numeric) {
+                return;
+            }
+            activity.numericKeyboard = numeric;
+            View view = activity.keyboard;
+            if (view != null && view.hasFocus()) {
+                activity.getSystemService(InputMethodManager.class).restartInput(view);
+            }
+        });
+    }
+
     /**
      * What the on-screen keyboard types into. A NativeActivity alone hears only single keys,
      * so no Chinese could be entered. Text arrives when it is committed; the keyboard shows
@@ -254,7 +293,10 @@ public final class BaeActivity extends NativeActivity {
 
         @Override
         public InputConnection onCreateInputConnection(EditorInfo info) {
-            info.inputType = InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS;
+            info.inputType = ((BaeActivity) getContext()).numericKeyboard
+                    ? InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_FLAG_DECIMAL
+                            | InputType.TYPE_NUMBER_FLAG_SIGNED
+                    : InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS;
             info.imeOptions = EditorInfo.IME_FLAG_NO_EXTRACT_UI | EditorInfo.IME_FLAG_NO_FULLSCREEN
                     | EditorInfo.IME_ACTION_DONE;
             return new Connection(this);

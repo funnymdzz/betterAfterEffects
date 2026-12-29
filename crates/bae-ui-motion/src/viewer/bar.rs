@@ -20,6 +20,49 @@ use super::{CompositionViewer, MAGNIFICATIONS};
 use crate::common;
 use crate::session::SharedSession;
 
+#[cfg(target_os = "android")]
+fn transport(
+    ui: &Ui, cx: &mut PanelContext<'_>, bar: Rect, info: &CompInfo, time: Time,
+    session: &SharedSession,
+) {
+    use crate::actions::ids;
+    use bae_ui::workbench::touch::{self, HIT, INK, label};
+    let p = ui.painter();
+    p.rect_filled(bar, 0.0, touch::BG);
+    p.hline(bar.x_range(), bar.top(), egui::Stroke::new(1.0, touch::LINE));
+    let width = ((bar.width() - 106.0) / 4.0).clamp(HIT, 64.0);
+    let cell = |index: f32| Rect::from_min_size(
+        pos2(bar.right() - width * index, bar.top()), vec2(width, bar.height()),
+    );
+    let stamp = Rect::from_min_max(bar.min, cell(4.0).left_bottom());
+    let code = common::timecode(info, time);
+    if stamp.width() >= 68.0 {
+        let font = egui::FontId::proportional((stamp.width() / 6.0).clamp(11.0, 18.0));
+        p.with_clip_rect(stamp).text(stamp.center(), Align2::CENTER_CENTER, &code, font, INK);
+        if touch::hit(ui, stamp, "go-to-time", &code).clicked() { cx.invoke(ids::GO_TO_TIME); }
+    } else {
+        let at = bar.left_top() + vec2(8.0, -16.0);
+        p.text(at, Align2::LEFT_CENTER, &code, theme::body(), INK);
+    }
+    let playing = session.lock().is_playing();
+    let (glyph, title) = if playing {
+        (Icon::Pause, label("Pause", "暂停"))
+    } else {
+        (Icon::Play, label("Play", "播放"))
+    };
+    p.rect_filled(cell(3.0).shrink2(vec2(1.0, 5.0)), 9.0, touch::BLUE);
+    if touch::icon(ui, cell(3.0), glyph, title, INK).clicked() { cx.invoke(ids::PLAY); }
+    for (i, step, glyph, title) in [
+        (4.0, -1, Icon::PrevFrame, label("Previous frame", "上一帧")),
+        (2.0, 1, Icon::NextFrame, label("Next frame", "下一帧")),
+    ] {
+        if touch::icon(ui, cell(i), glyph, title, INK).clicked() {
+            cx.invoke_with(ids::STEP, serde_json::json!({"frames":step}));
+        }
+    }
+    touch::expand_button(ui, cell(1.0), true);
+}
+
 /// An AE tooltip: the control's name and, on a second line, what an
 /// Alt-click (Option-click on the Mac) does.
 fn tip(name: &str, mac: &str, other: &str) -> String {
@@ -245,6 +288,11 @@ pub(super) fn bottom_bar(
     // The active camera layer: its name and path.
     camera: Option<(&str, &PrimPath)>,
 ) {
+    #[cfg(target_os = "android")]
+    if bae_ui::workbench::touch::enabled() {
+        transport(ui, cx, bar, info, time, session);
+        return;
+    }
     let camera_name = camera.map(|(name, _)| name);
     ui.painter().rect_filled(bar, 0.0, color::PANEL);
     let mut child = ui.new_child(

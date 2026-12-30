@@ -54,7 +54,7 @@ mod platform {
     fn text(chars: &[libc::c_char]) -> String {
         let bytes: Vec<u8> = chars
             .iter()
-            .map(|c| c.cast_unsigned())
+            .map(|c| *c as u8)
             .take_while(|c| *c != 0)
             .collect();
         String::from_utf8_lossy(&bytes).into_owned()
@@ -125,10 +125,25 @@ mod platform {
 
     /// How many programs wanted a processor in the last 1, 5 and 15 minutes.
     pub fn load() -> [f64; 3] {
+        // Android's libc has no getloadavg; the kernel still reports the same
+        // three averages in /proc/loadavg.
+        #[cfg(target_os = "android")]
+        {
+            let mut load = [0.0; 3];
+            if let Ok(text) = std::fs::read_to_string("/proc/loadavg") {
+                for (slot, field) in load.iter_mut().zip(text.split_whitespace()) {
+                    *slot = field.parse().unwrap_or(0.0);
+                }
+            }
+            return load;
+        }
+        #[cfg(not(target_os = "android"))]
+        {
         let mut load = [0.0; 3];
         // SAFETY: room for three.
         unsafe { libc::getloadavg(load.as_mut_ptr(), 3) };
         load
+        }
     }
 
     pub fn addresses() -> Vec<Address> {

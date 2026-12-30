@@ -21,8 +21,11 @@ pub(crate) fn style(ui: &mut Ui) {
 
 pub(crate) fn panel(ctx: &egui::Context, id: Id, rect: Rect, add: impl FnOnce(&mut Ui)) {
     block_background(ctx, id);
-    ctx.layer_painter(blocker_layer(id))
-        .rect_filled(ctx.content_rect(), 0.0, Color32::from_black_alpha(130));
+    ctx.layer_painter(blocker_layer(id)).rect_filled(
+        ctx.content_rect(),
+        0.0,
+        Color32::from_black_alpha(130),
+    );
     let pass = ctx.cumulative_pass_nr();
     let fresh = ctx
         .data(|d| d.get_temp::<u64>(id.with("pass")))
@@ -85,7 +88,11 @@ pub(crate) fn action(
     primary: bool,
 ) -> egui::Response {
     let button = egui::Button::new(text).min_size(vec2(width, HIT));
-    let button = if primary { button.fill(OK_FILL) } else { button };
+    let button = if primary {
+        button.fill(OK_FILL)
+    } else {
+        button
+    };
     ui.add_enabled(enabled, button)
 }
 
@@ -149,7 +156,15 @@ pub(super) fn window(
         } else {
             0.0
         };
-        ui.data_mut(|d| d.insert_temp(key, Footer { bounds, height: 0.0 }));
+        ui.data_mut(|d| {
+            d.insert_temp(
+                key,
+                Footer {
+                    bounds,
+                    height: 0.0,
+                },
+            )
+        });
         // Custom host drawings can still ask for desktop dimensions. In that
         // case pan the drawing, never the title or the standard actions.
         egui::ScrollArea::both()
@@ -190,7 +205,8 @@ pub(super) fn actions(ui: &mut Ui, enabled: bool, ok: &str, cancel: &str) -> Out
             ui.painter()
                 .layout_no_wrap(s.to_owned(), font.clone(), Color32::WHITE)
                 .size()
-                .x + 26.0
+                .x
+                + 26.0
         })
         .fold(0.0, f32::max);
     let room = slot.map_or(0.0, |s| s.bounds.height());
@@ -245,18 +261,25 @@ pub(super) fn alert(ctx: &egui::Context, id: Id, alert: &Alert) -> Option<usize>
             AlertKind::Error => ALERT_ERROR,
             AlertKind::Info => ALERT_RING,
         };
-        egui::ScrollArea::vertical().min_scrolled_height(1.0).show(ui, |ui| {
-            ui.add_space(8.0);
-            ui.label(egui::RichText::new(&alert.title).size(18.0).strong().color(tone));
-            ui.label(&alert.message);
-            ui.separator();
-            for i in alert.order() {
-                let b = &alert.buttons[i];
-                if action(ui, &b.label, ui.available_width(), true, b.default).clicked() {
-                    chosen = Some(i);
+        egui::ScrollArea::vertical()
+            .min_scrolled_height(1.0)
+            .show(ui, |ui| {
+                ui.add_space(8.0);
+                ui.label(
+                    egui::RichText::new(&alert.title)
+                        .size(18.0)
+                        .strong()
+                        .color(tone),
+                );
+                ui.label(&alert.message);
+                ui.separator();
+                for i in alert.order() {
+                    let b = &alert.buttons[i];
+                    if action(ui, &b.label, ui.available_width(), true, b.default).clicked() {
+                        chosen = Some(i);
+                    }
                 }
-            }
-        });
+            });
     });
     chosen
 }
@@ -291,7 +314,9 @@ pub(crate) fn choices<'a>(
     }
     let key = ui.id().with("choices-pass");
     let pass = ui.ctx().cumulative_pass_nr();
-    let opened = ui.data(|d| d.get_temp::<u64>(key)).is_none_or(|n| n + 1 < pass);
+    let opened = ui
+        .data(|d| d.get_temp::<u64>(key))
+        .is_none_or(|n| n + 1 < pass);
     ui.data_mut(|d| d.insert_temp(key, pass));
     let mut picked = None;
     egui::ScrollArea::vertical()

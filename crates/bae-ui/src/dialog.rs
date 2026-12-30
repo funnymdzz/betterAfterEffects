@@ -1022,7 +1022,10 @@ fn group_box_dyn(ui: &mut Ui, title: GroupTitle<'_>, add: &mut dyn FnMut(&mut Ui
                     on
                 }
                 GroupTitle::Dropdown {
-                    id_salt, selected, choices, width,
+                    id_salt,
+                    selected,
+                    choices,
+                    width,
                 } => {
                     dropdown(ui, id_salt, selected, choices, width);
                     true

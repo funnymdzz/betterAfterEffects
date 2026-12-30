@@ -16,7 +16,10 @@ pub(super) struct Navigation {
 
 impl Navigation {
     pub(super) fn new(detail: bool) -> Self {
-        Self { detail, ..Self::default() }
+        Self {
+            detail,
+            ..Self::default()
+        }
     }
 }
 
@@ -30,7 +33,8 @@ impl SettingsDialog {
         let mut back = false;
         let nested = self.confirm_reset || self.save_theme_name.is_some();
         let popup = egui::Popup::is_any_open(ctx);
-        let editing = ctx.memory(|m| m.focused())
+        let editing = ctx
+            .memory(|m| m.focused())
             .is_some_and(|id| egui::TextEdit::load_state(ctx, id).is_some());
         sheet::panel(ctx, Id::new("bae-settings-touch"), bounds, |ui| {
             if nested {
@@ -70,7 +74,9 @@ impl SettingsDialog {
                     sheet::reveal_input(ui);
                 });
         });
-        if !nested && !editing && !popup
+        if !nested
+            && !editing
+            && !popup
             && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Escape))
         {
             if self.mobile.detail {
@@ -99,7 +105,8 @@ impl SettingsDialog {
         ui.horizontal(|ui| {
             let width = (ui.available_width() - HIT - ui.spacing().item_spacing.x).max(1.0);
             let edit = dialog::text_edit(&mut self.mobile.query, width).hint_text(prompt);
-            let input = ui.add_sized([width, HIT], edit)
+            let input = ui
+                .add_sized([width, HIT], edit)
                 .labeled(egui::WidgetType::TextEdit, prompt);
             if sheet::action(ui, "×", HIT, !self.mobile.query.is_empty(), false)
                 .labeled(egui::WidgetType::Button, label("Clear search", "清空搜索"))
@@ -213,7 +220,10 @@ impl SettingsDialog {
                     ui.label(tr(name));
                     if let Some((_, rows)) = self.tables.iter().find(|(key, _)| key == name) {
                         for (i, row) in rows.iter().enumerate() {
-                            let text = row.cells.iter().enumerate()
+                            let text = row
+                                .cells
+                                .iter()
+                                .enumerate()
                                 .map(|(n, cell)| match columns.get(n) {
                                     Some(column) => format!("{}: {cell}", tr(column)),
                                     None => cell.clone(),
@@ -271,20 +281,34 @@ impl SettingsDialog {
                         self.draft.bool(p.key)
                     };
                     let checkbox = egui::Checkbox::new(&mut on, name);
-                    if ui.add_sized([ui.available_width(), HIT], checkbox).changed() {
+                    if ui
+                        .add_sized([ui.available_width(), HIT], checkbox)
+                        .changed()
+                    {
                         self.set(p.key, on);
                     }
                 }
-                Kind::Slider { min, max, left, right } => {
+                Kind::Slider {
+                    min,
+                    max,
+                    left,
+                    right,
+                } => {
                     field_label(ui, name);
                     ui.label(format!("{}  —  {}", tr(left), tr(right)));
                     ui.spacing_mut().slider_width = ui.available_width();
                     let mut v = self.draft.float(p.key);
-                    if ui.add(egui::Slider::new(&mut v, min..=max).show_value(false)).changed() {
+                    if ui
+                        .add(egui::Slider::new(&mut v, min..=max).show_value(false))
+                        .changed()
+                    {
                         self.set(p.key, v.round());
                     }
                 }
-                Kind::Choice { options, style: Style::Theme | Style::Radio } => {
+                Kind::Choice {
+                    options,
+                    style: Style::Theme | Style::Radio,
+                } => {
                     field_label(ui, name);
                     for option in options {
                         let on = self.draft.str(p.key) == option.value;

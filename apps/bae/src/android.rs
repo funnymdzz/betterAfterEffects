@@ -129,7 +129,8 @@ mod native_crash {
                     out.text("\n");
                     let mut sent = 0;
                     while sent < out.len {
-                        let n = libc::write(fd, out.bytes.as_ptr().add(sent).cast(), out.len - sent);
+                        let n =
+                            libc::write(fd, out.bytes.as_ptr().add(sent).cast(), out.len - sent);
                         if n <= 0 {
                             break;
                         }

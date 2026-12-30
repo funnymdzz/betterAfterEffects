@@ -144,7 +144,12 @@ pub fn calculate(
             let max_canvas = (content.height() - editor_min).max(0.0);
             let canvas_height = wanted.clamp(canvas_min, max_canvas);
             canvas = Rect::new(0.0, 0.0, width, canvas_height);
-            editor = Rect::new(0.0, canvas_height.min(content.bottom), width, content.bottom);
+            editor = Rect::new(
+                0.0,
+                canvas_height.min(content.bottom),
+                width,
+                content.bottom,
+            );
         } else {
             editor = content;
         }
@@ -156,7 +161,12 @@ pub fn calculate(
 
     if mode != 1 && !editor.is_empty() {
         let tab_height = BAR.min(editor.height());
-        tabs = Rect::new(editor.left, editor.bottom - tab_height, editor.right, editor.bottom);
+        tabs = Rect::new(
+            editor.left,
+            editor.bottom - tab_height,
+            editor.right,
+            editor.bottom,
+        );
     }
 
     if show_canvas && !canvas.is_empty() {
@@ -246,11 +256,25 @@ mod tests {
 
     #[test]
     fn ime_does_not_change_orientation_and_rects_never_go_negative() {
-        for (width, height, ime) in [(320.0, 640.0, 700.0), (640.0, 320.0, 700.0), (0.0, 0.0, 4.0)] {
+        for (width, height, ime) in [
+            (320.0, 640.0, 700.0),
+            (640.0, 320.0, 700.0),
+            (0.0, 0.0, 4.0),
+        ] {
             let layout = calculate(width, height, ime, 0, false);
-            let expected = if width >= height { Orientation::Landscape } else { Orientation::Portrait };
+            let expected = if width >= height {
+                Orientation::Landscape
+            } else {
+                Orientation::Portrait
+            };
             assert_eq!(layout.orientation, expected);
-            for rect in [layout.content, layout.canvas, layout.editor, layout.tabs, layout.transport] {
+            for rect in [
+                layout.content,
+                layout.canvas,
+                layout.editor,
+                layout.tabs,
+                layout.transport,
+            ] {
                 assert!(rect.width() >= 0.0);
                 assert!(rect.height() >= 0.0);
                 assert!(rect.right >= rect.left);

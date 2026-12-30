@@ -718,7 +718,11 @@ impl SettingsDialog {
             let id = egui::Id::new("save-expression-theme");
             let draft = &self.draft;
             let shown = dialog::window(ctx, id, tr("Save Theme"), |ui| {
-                ui.set_width(if dialog::phone() { ui.available_width() } else { 280.0 });
+                ui.set_width(if dialog::phone() {
+                    ui.available_width()
+                } else {
+                    280.0
+                });
                 dialog::line(ui, dialog::CONTROL_H, |ui| {
                     let label = ui.label(tr("Theme name"));
                     ui.add_space(8.0);
@@ -743,7 +747,11 @@ impl SettingsDialog {
         if self.confirm_reset {
             let id = egui::Id::new("reset-all-preferences");
             let shown = dialog::window(ctx, id, tr(title()), |ui| {
-                ui.set_width(if dialog::phone() { ui.available_width() } else { 340.0 });
+                ui.set_width(if dialog::phone() {
+                    ui.available_width()
+                } else {
+                    340.0
+                });
                 ui.label(tr("Reset All Preferences to Default..."));
                 dialog::buttons(ui, true)
             });
@@ -1546,7 +1554,11 @@ impl SettingsDialog {
                 let rgb = draft.color(p.key);
                 let mut rgba = [rgb[0], rgb[1], rgb[2], 255].map(|v| f64::from(v) / 255.0);
                 let id = ui.id().with(p.key);
-                let size = if dialog::phone() { vec2(96.0, 48.0) } else { vec2(38.0, 20.0) };
+                let size = if dialog::phone() {
+                    vec2(96.0, 48.0)
+                } else {
+                    vec2(38.0, 20.0)
+                };
                 let name = a11y_name(p);
                 let edit = color_picker::color_button(ui, id, &mut rgba, size, name, name);
                 match edit {
@@ -1580,7 +1592,11 @@ impl SettingsDialog {
                     // ("Solids" → "纯色"), as BAE names the folder (#206).
                     s = tr(d).to_owned();
                 }
-                let width = if dialog::phone() { ui.available_width() } else { 144.0 };
+                let width = if dialog::phone() {
+                    ui.available_width()
+                } else {
+                    144.0
+                };
                 let r = ui.add(dialog::text_edit(&mut s, width).hint_text(a11y_name(p)));
                 if r.changed() {
                     self.set(p.key, s);
@@ -1593,7 +1609,11 @@ impl SettingsDialog {
                 let mut s = ui
                     .data(|d| d.get_temp::<String>(id))
                     .unwrap_or_else(|| draft.str(p.key).to_owned());
-                let width = if dialog::phone() { ui.available_width() } else { 80.0 };
+                let width = if dialog::phone() {
+                    ui.available_width()
+                } else {
+                    80.0
+                };
                 let r = ui.add(dialog::text_edit(&mut s, width));
                 if r.changed() && parse_timecode(&s).is_some() {
                     self.set(p.key, s.clone());

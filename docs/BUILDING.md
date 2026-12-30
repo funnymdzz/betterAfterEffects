@@ -53,9 +53,10 @@ cargo build --release --locked -p bae-android --target "$RUST_TARGET"
 VERSION_CODE=1 bash tools/android/package.sh aarch64
 ```
 
-- 触控测试分支输出 `target/dist/BAE-Touch-<版本>-android-arm64-v8a.apk`。`apps/bae-android` 是 NativeActivity 加载的 cdylib，链接同一份 `bae` 库；`apps/bae/android` 是 Activity、清单和资源。
+- 触控测试分支输出 `target/dist/BAE-Touch-<版本>-android-arm64-v8a.apk`。`apps/bae-android` 是 NativeActivity 加载的 cdylib，链接同一份 `bae-shell`；`apps/bae/android` 是 Activity、清单和资源。
 - 应用名为 BAE Touch。打包时仅把应用 ID 改为 `dev.bae.touch`，Java 类和 JNI 符号仍使用 `dev.bae.port`。可与原版并排安装，文件访问权限、最近工程和设置独立。两个应用仍可读写同一个共享工程，试用时请先另存副本。
-- 自动模式按启动时窗口短边判断：小于 600 dp 使用触控界面，其他情况使用经典界面。用「菜单 → 界面」切换自动、触控、经典。触控界面竖屏上方看画布、下方编辑，横屏左右分区。系统锁定方向时应用不会强制旋转。
+- 自动模式按启动时窗口短边判断：小于 600 dp 使用触控界面，其他情况使用经典界面。用「菜单 → 界面」切换自动、触控、经典。触控界面竖屏上方看画布、下方编辑，横屏左右分区。手机默认横屏；「菜单 → 设置」首屏可选横屏、竖屏或跟随系统，选择会保存。
+- 崩溃诊断：「设置」首屏的「分享诊断日志」会打包最近的日志、崩溃报告与设备/GPU 信息；Android 原生信号（SIGSEGV 等）崩溃时，下次启动会由纯 Java 恢复界面直接提供分享入口，无需先进入编辑器。分享包会脱敏常见绝对路径，不包含工程和素材内容。
 - APK 里带 FFmpeg 解码组件（`tools/media/build-ffmpeg-android.sh`）：项目还没有 Android 的系统解码器。它用 LGPL 共享库，不静态链接。
 - 第一次启动会申请「所有文件访问权限」，因为工程按文件路径引用素材，Android 的文档选择器返回的 content URI 不够用。
 - 默认用生成的调试密钥签名，只用于开发和测试；正式发布前要配置自己的密钥（`ANDROID_KEYSTORE` / `ANDROID_KEYSTORE_PASSWORD`）。

@@ -122,12 +122,7 @@ pub fn set_numeric_keyboard(numeric: bool) {
 /// One APK carries both layouts, so this only turns the activity.
 pub fn set_orientation(mode: i32) {
     with(|env, class| {
-        env.call_static_method(
-            class,
-            "setOrientation",
-            "(I)V",
-            &[JValue::Int(mode)],
-        )?;
+        env.call_static_method(class, "setOrientation", "(I)V", &[JValue::Int(mode)])?;
         Ok(())
     });
 }

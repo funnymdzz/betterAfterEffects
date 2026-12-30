@@ -633,7 +633,11 @@ fn ae_row<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui, f32) -> R) -> egui::InnerRes
     let right = ui.max_rect().right() - GUTTER;
     let height = ROW_H;
     #[cfg(target_os = "android")]
-    let height = if bae_ui::workbench::touch::enabled() { 48.0 } else { height };
+    let height = if bae_ui::workbench::touch::enabled() {
+        48.0
+    } else {
+        height
+    };
     let inner = line(ui, height, |ui| {
         ui.spacing_mut().item_spacing.x = 0.0;
         ui.spacing_mut().interact_size.y = height;
@@ -898,32 +902,72 @@ fn header(
     #[cfg(target_os = "android")]
     if bae_ui::workbench::touch::enabled() && state.rename.is_none() {
         use bae_ui::Icon;
-        use bae_ui::workbench::touch::{self as phone, HIT, BLUE, DIM, INK, label};
+        use bae_ui::workbench::touch::{self as phone, BLUE, DIM, HIT, INK, label};
         let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), HIT), Sense::hover());
         let row = phone::region(ui, effect.as_str(), r);
-        row.painter().rect_filled(r, 0.0, if selected { phone::FIELD } else { phone::WELL });
+        row.painter()
+            .rect_filled(r, 0.0, if selected { phone::FIELD } else { phone::WELL });
         let eye = Rect::from_min_size(r.min, vec2(HIT, HIT));
         let remove = Rect::from_min_size(r.right_top() - vec2(HIT, 0.0), vec2(HIT, HIT));
         let restart = remove.translate(vec2(-HIT, 0.0));
         let title = Rect::from_min_max(eye.right_top(), restart.left_bottom());
         let open = state.is_open(effect);
-        let caption = format!("{}  {}", if open { "−" } else { "+" }, super::shown_name(stage, effect));
+        let caption = format!(
+            "{}  {}",
+            if open { "−" } else { "+" },
+            super::shown_name(stage, effect)
+        );
         phone::text(&row, title, &caption, 16.0, INK);
         if phone::hit(&row, title, "effect", &name).clicked() {
             state.set_open(effect, !open);
-            session.lock().click_effect(stage, effect, egui::Modifiers::NONE);
+            session
+                .lock()
+                .click_effect(stage, effect, egui::Modifiers::NONE);
         }
-        let locked = bae_ui::read_only::locked(ui) || query::locked_layer_of(stage, effect).is_some();
-        if phone::icon(&row, eye, Icon::Fx, label("Toggle effect", "启用或禁用效果"), if enabled { BLUE } else { DIM }).clicked() && !locked {
-            cx.invoke_with("effect.set_enabled", json!({"effects":[effect], "enabled":!enabled}));
+        let locked =
+            bae_ui::read_only::locked(ui) || query::locked_layer_of(stage, effect).is_some();
+        if phone::icon(
+            &row,
+            eye,
+            Icon::Fx,
+            label("Toggle effect", "启用或禁用效果"),
+            if enabled { BLUE } else { DIM },
+        )
+        .clicked()
+            && !locked
+        {
+            cx.invoke_with(
+                "effect.set_enabled",
+                json!({"effects":[effect], "enabled":!enabled}),
+            );
         }
-        if phone::icon(&row, restart, Icon::ResetValue, label("Reset effect", "重置效果"), DIM).clicked() && !locked {
+        if phone::icon(
+            &row,
+            restart,
+            Icon::ResetValue,
+            label("Reset effect", "重置效果"),
+            DIM,
+        )
+        .clicked()
+            && !locked
+        {
             reset(cx, effect, now);
         }
-        if phone::icon(&row, remove, Icon::Trash, label("Remove effect", "删除效果"), DIM).clicked() && !locked {
+        if phone::icon(
+            &row,
+            remove,
+            Icon::Trash,
+            label("Remove effect", "删除效果"),
+            DIM,
+        )
+        .clicked()
+            && !locked
+        {
             cx.invoke_with("effect.remove", json!({"effects":[effect]}));
         }
-        if let Some(warning) = warning { ui.colored_label(DEPTH_WARNING, warning); }
+        if let Some(warning) = warning {
+            ui.colored_label(DEPTH_WARNING, warning);
+        }
         return r;
     }
     // AE 26: a lighter band, no rule; selected effects are lighter still

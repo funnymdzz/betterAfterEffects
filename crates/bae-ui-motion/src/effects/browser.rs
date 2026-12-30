@@ -452,8 +452,12 @@ impl EffectsPanel {
         let (bar, _) = ui.allocate_exact_size(vec2(ui.available_width(), HIT), Sense::hover());
         let controls = egui::Rect::from_min_max(bar.right_top() - vec2(108.0, 0.0), bar.max);
         let search = egui::Rect::from_min_max(bar.min, controls.left_bottom());
-        ui.put(search.shrink(5.0), egui::TextEdit::singleline(&mut self.search)
-            .hint_text(label("Search effects", "搜索效果")).font(egui::FontId::proportional(16.0)));
+        ui.put(
+            search.shrink(5.0),
+            egui::TextEdit::singleline(&mut self.search)
+                .hint_text(label("Search effects", "搜索效果"))
+                .font(egui::FontId::proportional(16.0)),
+        );
         let title = label("Controls", "效果控件");
         phone::text(ui, controls, title, 16.0, INK);
         if phone::hit(ui, controls, "controls", title).clicked() {
@@ -472,7 +476,13 @@ impl EffectsPanel {
         let mut body = phone::region(ui, "effects-list", ui.available_rect_before_wrap());
         if layers.is_empty() {
             body.add_space(6.0);
-            body.colored_label(DIM, label("Select a layer to apply an effect.", "选择图层后，点按 + 添加效果。"));
+            body.colored_label(
+                DIM,
+                label(
+                    "Select a layer to apply an effect.",
+                    "选择图层后，点按 + 添加效果。",
+                ),
+            );
             body.add_space(6.0);
         }
         rows.sort_by(|a, b| (&a.category, &a.name).cmp(&(&b.category, &b.name)));
@@ -480,32 +490,60 @@ impl EffectsPanel {
             body.label(label("No matching effects", "没有匹配的效果"));
         }
         let mut apply = None;
-        ScrollArea::vertical().id_salt(("matches", &self.search)).auto_shrink([false, false])
+        ScrollArea::vertical()
+            .id_salt(("matches", &self.search))
+            .auto_shrink([false, false])
             .show_rows(&mut body, HIT, rows.len(), |ui, range| {
                 for i in range {
                     let e = &rows[i];
-                    let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), HIT), Sense::hover());
+                    let (r, _) =
+                        ui.allocate_exact_size(vec2(ui.available_width(), HIT), Sense::hover());
                     let row = phone::region(ui, &e.match_name, r);
                     let add = Rect::from_min_size(r.right_top() - vec2(HIT, 0.0), vec2(HIT, HIT));
                     let name = Rect::from_min_max(r.min, add.left_bottom());
                     if matches!(&self.selection, Some(Selection::Effect(m)) if *m == e.match_name) {
                         row.painter().rect_filled(r, 0.0, phone::FIELD);
                     }
-                    let (top, bottom) = (pos2(name.right(), name.top()+27.0), pos2(name.left(), name.top()+25.0));
+                    let (top, bottom) = (
+                        pos2(name.right(), name.top() + 27.0),
+                        pos2(name.left(), name.top() + 25.0),
+                    );
                     phone::text(&row, Rect::from_min_max(name.min, top), &e.name, 16.0, INK);
-                    phone::text(&row, Rect::from_min_max(bottom, name.max), tr(&e.category), 12.0, DIM);
+                    phone::text(
+                        &row,
+                        Rect::from_min_max(bottom, name.max),
+                        tr(&e.category),
+                        12.0,
+                        DIM,
+                    );
                     if phone::hit(&row, name, "select", &e.name).clicked() {
                         self.selection = Some(Selection::Effect(e.match_name.clone()));
                     }
                     let can_apply = !layers.is_empty() && !bae_ui::read_only::locked(ui);
                     let ink = if can_apply { BLUE } else { DIM };
-                    if phone::icon(&row, add, bae_ui::Icon::Add, label("Apply effect", "添加效果"), ink).clicked() {
-                        if can_apply { apply = Some(e.match_name.clone()); }
+                    if phone::icon(
+                        &row,
+                        add,
+                        bae_ui::Icon::Add,
+                        label("Apply effect", "添加效果"),
+                        ink,
+                    )
+                    .clicked()
+                    {
+                        if can_apply {
+                            apply = Some(e.match_name.clone());
+                        }
                     }
-                    row.painter().hline(r.x_range(), r.bottom()-0.5, egui::Stroke::new(1.0, phone::LINE));
+                    row.painter().hline(
+                        r.x_range(),
+                        r.bottom() - 0.5,
+                        egui::Stroke::new(1.0, phone::LINE),
+                    );
                 }
             });
-        if let Some(name) = apply { super::apply(cx, &layers, &name); }
+        if let Some(name) = apply {
+            super::apply(cx, &layers, &name);
+        }
     }
 }
 

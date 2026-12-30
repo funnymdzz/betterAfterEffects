@@ -138,7 +138,11 @@ impl SettingsDialog {
                     ui,
                     ("skin-key", key.token()),
                     &mut picked,
-                    if dialog::phone() { vec2(96.0, 48.0) } else { vec2(28.0, 16.0) },
+                    if dialog::phone() {
+                        vec2(96.0, 48.0)
+                    } else {
+                        vec2(28.0, 16.0)
+                    },
                     label,
                     label,
                 );

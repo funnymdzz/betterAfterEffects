@@ -139,10 +139,10 @@ mod platform {
         }
         #[cfg(not(target_os = "android"))]
         {
-        let mut load = [0.0; 3];
-        // SAFETY: room for three.
-        unsafe { libc::getloadavg(load.as_mut_ptr(), 3) };
-        load
+            let mut load = [0.0; 3];
+            // SAFETY: room for three.
+            unsafe { libc::getloadavg(load.as_mut_ptr(), 3) };
+            load
         }
     }
 

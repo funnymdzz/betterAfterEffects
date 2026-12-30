@@ -152,13 +152,7 @@ fn touch_bar(
         Rect::from_min_size(pos2(left, rect.top()), vec2(width.max(0.0), rect.height()))
     };
     let menu_rect = cell(rect.left(), menu_width);
-    let menu_key = touch::icon(
-        ui,
-        menu_rect,
-        Icon::Menu,
-        label("Menu", "菜单"),
-        INK,
-    );
+    let menu_key = touch::icon(ui, menu_rect, Icon::Menu, label("Menu", "菜单"), INK);
     let popup_width = (rect.width() - 16.0).clamp(180.0, 280.0);
     let room = (ui.ctx().content_rect().height() - HIT - 26.0).max(HIT);
     let path_id = ui.id().with("android-menu-path");
@@ -191,6 +185,16 @@ fn touch_bar(
                 .max_height(room)
                 .show(ui, |ui| {
                     if path.is_empty() {
+                        if ui
+                            .add_sized(
+                                [item_width, HIT],
+                                Button::new(label("Settings", "设置")),
+                            )
+                            .clicked()
+                        {
+                            *quick = Some(Invocation::new(bae_ui::settings::ACTION));
+                            ui.close();
+                        }
                         ui.menu_button(label("Interface", "界面"), touch::mode_picker);
                     } else if ui.button(format!("‹   {name}")).clicked() {
                         path.pop();
@@ -255,14 +259,20 @@ fn touch_bar(
         let end = (project.left() + width + 25.0).min(project.right() - 12.0);
         touch::text(
             ui,
-            Rect::from_min_max(project.min, pos2(end.max(project.left() + 1.0) - 8.0, project.bottom())),
+            Rect::from_min_max(
+                project.min,
+                pos2(end.max(project.left() + 1.0) - 8.0, project.bottom()),
+            ),
             &title,
             18.0,
             INK,
         );
         bae_ui::icons::paint(
             p,
-            Rect::from_center_size(pos2(end.max(project.left() + 10.0), rect.center().y), Vec2::splat(16.0)),
+            Rect::from_center_size(
+                pos2(end.max(project.left() + 10.0), rect.center().y),
+                Vec2::splat(16.0),
+            ),
             Icon::ChevronDown,
             INK,
         );
@@ -282,7 +292,10 @@ fn touch_bar(
                 (label("Render queue", "渲染队列"), ids::OPEN_PANEL),
             ] {
                 let button_width = ui.available_width().min(190.0).max(140.0);
-                if ui.add_sized([button_width, HIT], Button::new(name)).clicked() {
+                if ui
+                    .add_sized([button_width, HIT], Button::new(name))
+                    .clicked()
+                {
                     *quick = Some(if action == ids::OPEN_PANEL {
                         Invocation::with_params(action, serde_json::json!({"id":"render_queue"}))
                     } else {

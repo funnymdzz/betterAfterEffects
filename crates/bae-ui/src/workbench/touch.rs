@@ -240,17 +240,23 @@ pub fn long_pressed(ui: &Ui, response: &Response) -> bool {
         return false;
     }
     let Some((origin, pos, elapsed)) = ui.input(|i| {
-        Some((i.pointer.press_origin()?, i.pointer.interact_pos()?,
-            i.time - i.pointer.press_start_time()?))
-    }) else { return false };
+        Some((
+            i.pointer.press_origin()?,
+            i.pointer.interact_pos()?,
+            i.time - i.pointer.press_start_time()?,
+        ))
+    }) else {
+        return false;
+    };
     if origin.distance(pos) > 6.0 || !response.rect.contains(pos) {
         mark_gesture(ui.ctx());
         return false;
     }
     if elapsed < LONG_PRESS_SECONDS {
-        ui.ctx().request_repaint_after(std::time::Duration::from_secs_f64(
-            LONG_PRESS_SECONDS - elapsed,
-        ));
+        ui.ctx()
+            .request_repaint_after(std::time::Duration::from_secs_f64(
+                LONG_PRESS_SECONDS - elapsed,
+            ));
         return false;
     }
     mark_gesture(ui.ctx());
@@ -428,9 +434,17 @@ impl View {
 impl Workbench {
     pub(super) fn touch_ui(&mut self, ui: &mut Ui, cx: &WorkbenchContext<'_>, modal: bool) {
         let (cancel, reset) = ui.input(|i| {
-            let cancel = !i.focused || i.multi_touch().is_some() || i.events.iter().any(|e| {
-                matches!(e, egui::Event::Touch { phase: egui::TouchPhase::Cancel, .. })
-            });
+            let cancel = !i.focused
+                || i.multi_touch().is_some()
+                || i.events.iter().any(|e| {
+                    matches!(
+                        e,
+                        egui::Event::Touch {
+                            phase: egui::TouchPhase::Cancel,
+                            ..
+                        }
+                    )
+                });
             let reset = i.pointer.primary_pressed()
                 || (!i.pointer.primary_down() && !i.pointer.primary_released());
             (cancel, reset)
@@ -438,7 +452,8 @@ impl Workbench {
         if cancel {
             mark_gesture(ui.ctx());
         } else if reset {
-            ui.ctx().data_mut(|data| data.remove::<bool>(Id::new(GESTURE_ID)));
+            ui.ctx()
+                .data_mut(|data| data.remove::<bool>(Id::new(GESTURE_ID)));
         }
         let window = ui.max_rect();
         ui.painter().rect_filled(window, 0.0, BG);

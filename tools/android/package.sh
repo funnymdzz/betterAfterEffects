@@ -56,5 +56,10 @@ out="target/dist/BAE-Touch-$version-android-$abi.apk"
 "$tools/aapt2" dump badging "$out" > "$work/badging.txt"
 grep -F "package: name='dev.bae.touch'" "$work/badging.txt"
 grep -F "launchable-activity: name='dev.bae.port.BaeActivity'" "$work/badging.txt"
+# A landscape-only manifest would make the stacked workspace unreachable.
+if grep -q "uses-feature: name='android.hardware.screen.landscape'" "$work/badging.txt"; then
+  echo 'Unexpected landscape-only device requirement' >&2
+  exit 1
+fi
 rm -f "$out.idsig"
 ls -l "$out"

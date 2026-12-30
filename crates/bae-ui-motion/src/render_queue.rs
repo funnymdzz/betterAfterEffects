@@ -3280,9 +3280,10 @@ impl RenderQueuePanel {
         queue: &SharedRenderQueue, running: bool, queued: usize,
     ) {
         use bae_ui::workbench::touch::{self as phone, BLUE, HIT, INK, label};
-        use egui::{Button, Rect, Sense, vec2};
+        use egui::{Button, Rect, Sense, pos2, vec2};
         let (head, _) = ui.allocate_exact_size(vec2(ui.available_width(), HIT), Sense::hover());
-        let start = Rect::from_min_max(head.right_top() - vec2(124.0, 0.0), head.max);
+        let action_width = 124.0.min(head.width()).max(0.0);
+        let start = Rect::from_min_max(head.right_top() - vec2(action_width, 0.0), head.max);
         let title = format!("{}  ·  {queued}", tr("Render Queue"));
         phone::text(ui, Rect::from_min_max(head.min, start.left_bottom()), &title, 18.0, INK);
         let action = if running { tr("Stop") } else { tr("Render") };
@@ -3317,8 +3318,16 @@ impl RenderQueuePanel {
                         let editable = !running && !matches!(item.status, ItemStatus::Done { .. });
                         let name = format!("{}  ·  {status}", item.comp_name);
                         let (caption, _) = ui.allocate_exact_size(vec2(ui.available_width(), HIT), Sense::hover());
-                        let trash = Rect::from_min_size(caption.right_top()-vec2(HIT, 0.0), vec2(HIT, HIT));
-                        let toggle = Rect::from_min_max(trash.left_top()-vec2(120.0, 0.0), trash.left_bottom());
+                        let trash_width = HIT.min(caption.width());
+                        let trash = Rect::from_min_size(
+                            caption.right_top() - vec2(trash_width, 0.0),
+                            vec2(trash_width, HIT),
+                        );
+                        let toggle_width = 120.0.min((caption.width() - trash_width).max(0.0));
+                        let toggle = Rect::from_min_max(
+                            pos2((trash.left() - toggle_width).max(caption.left()), caption.top()),
+                            pos2(trash.left(), caption.bottom()),
+                        );
                         phone::text(ui, Rect::from_min_max(caption.min, toggle.left_bottom()), &name, 16.0, INK);
                         if !running {
                             if phone::icon(ui, trash, bae_ui::Icon::Trash, label("Remove item", "移除任务"), phone::DIM).clicked() {
@@ -3338,9 +3347,14 @@ impl RenderQueuePanel {
                         ui.add_enabled_ui(editable, |ui| {
                             for (index, output) in item.outputs.iter().enumerate() {
                                 let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), HIT), Sense::hover());
-                                let w = (row.width() * 0.25).clamp(96.0, 180.0);
+                                let w = (row.width() * 0.25)
+                                    .clamp(84.0, 180.0)
+                                    .min((row.width() - 4.0).max(0.0) / 2.0);
                                 let settings = Rect::from_min_size(row.min, vec2(w, HIT));
-                                let format = settings.translate(vec2(w, 0.0));
+                                let format = Rect::from_min_size(
+                                    pos2(settings.right(), row.top()),
+                                    vec2(w.min((row.right() - settings.right()).max(0.0)), HIT),
+                                );
                                 let file = Rect::from_min_max(format.right_top(), row.max);
                                 if ui.put(settings.shrink(2.0), Button::new(label("Render settings", "渲染设置"))).clicked() {
                                     open = Some((id, QueueLink::RenderSettings));

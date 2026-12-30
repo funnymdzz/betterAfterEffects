@@ -69,8 +69,16 @@ impl Input {
         let id = Id::new("phone.precise-value");
         let mut number = None;
         let action = dialog::window_inset(ui.ctx(), id, &self.title, egui::Margin::same(8), |ui| {
+            // The original desktop-sized field plus two 72 dp buttons clipped
+            // on a 320 dp phone.  Keep both actions visible and give the number
+            // field all remaining room, so numeric input remains recoverable
+            // after rotation or an IME resize.
+            let button_width = if ui.available_width() < 360.0 { 64.0 } else { 72.0 };
+            let spacing = ui.spacing().item_spacing.x;
+            let field_width = (ui.available_width() - button_width * 2.0 - spacing * 2.0 - 8.0)
+                .clamp(104.0, 220.0);
             ui.horizontal(|ui| {
-                let field = ui.add_sized([155.0, HIT], egui::TextEdit::singleline(&mut self.text)
+                let field = ui.add_sized([field_width, HIT], egui::TextEdit::singleline(&mut self.text)
                     .id(id.with("number")).font(FontId::proportional(20.0)));
                 if !std::mem::replace(&mut self.focused, true) {
                     field.request_focus();
@@ -78,10 +86,10 @@ impl Input {
                 }
                 if field.has_focus() { phone::numeric_field(); }
                 number = widgets::eval(&self.text.replace(',', "."));
-                if ui.add_sized([72.0, HIT], egui::Button::new(label("Cancel", "取消"))).clicked() {
+                if ui.add_sized([button_width, HIT], egui::Button::new(label("Cancel", "取消"))).clicked() {
                     return Outcome::Cancel;
                 }
-                let ok = egui::Button::new(label("Apply", "确定")).fill(BLUE).min_size(vec2(72.0, HIT));
+                let ok = egui::Button::new(label("Apply", "确定")).fill(BLUE).min_size(vec2(button_width, HIT));
                 if ui.add_enabled(number.is_some(), ok).clicked() { return Outcome::Ok; }
                 dialog::keys(ui.ctx(), number.is_some())
             }).inner

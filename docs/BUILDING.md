@@ -48,11 +48,13 @@ cargo xtask bench                        # 性能基准入口（criterion）
 rustup target add aarch64-linux-android
 source tools/android/env.sh aarch64
 bash tools/media/build-ffmpeg-android.sh aarch64
-cargo build --release -p bae-android --target "$RUST_TARGET"
+cargo build --release --locked -p bae-android --target "$RUST_TARGET"
 VERSION_CODE=1 bash tools/android/package.sh aarch64
 ```
 
-- 输出是 `target/dist/BAE-<版本>-android-arm64-v8a.apk`。`apps/bae-android` 是 NativeActivity 加载的 cdylib，链接同一份 `bae` 库；`apps/bae/android` 是 Activity、清单和资源。
+- 触控测试分支输出 `target/dist/BAE-Touch-<版本>-android-arm64-v8a.apk`。`apps/bae-android` 是 NativeActivity 加载的 cdylib，链接同一份 `bae` 库；`apps/bae/android` 是 Activity、清单和资源。
+- 应用名为 BAE Touch。打包时仅把应用 ID 改为 `dev.bae.touch`，Java 类和 JNI 符号仍使用 `dev.bae.port`。可与原版并排安装，文件访问权限、最近工程和设置独立。两个应用仍可读写同一个共享工程，试用时请先另存副本。
+- 自动模式按启动时窗口短边判断：小于 600 dp 使用触控界面，其他情况使用经典界面。用「菜单 → 界面」切换自动、触控、经典。触控界面竖屏上方看画布、下方编辑，横屏左右分区。系统锁定方向时应用不会强制旋转。
 - APK 里带 FFmpeg 解码组件（`tools/media/build-ffmpeg-android.sh`）：项目还没有 Android 的系统解码器。它用 LGPL 共享库，不静态链接。
 - 第一次启动会申请「所有文件访问权限」，因为工程按文件路径引用素材，Android 的文档选择器返回的 content URI 不够用。
 - 默认用生成的调试密钥签名，只用于开发和测试；正式发布前要配置自己的密钥（`ANDROID_KEYSTORE` / `ANDROID_KEYSTORE_PASSWORD`）。
@@ -80,7 +82,7 @@ VERSION_CODE=1 bash tools/android/package.sh aarch64
 
 - macOS：`~/Library/Logs/BAE/`，崩溃报告在 `~/Library/Logs/BAE/Crashes/`
 - Windows：`%LOCALAPPDATA%\BAE\Logs\`，崩溃报告在 `%LOCALAPPDATA%\BAE\Logs\Crashes\`
-- Android：`Android/data/dev.bae.port/files/logs/`（`BAE_HOME` 设在这里），崩溃报告在 `logs/crashes/`
+- Android 触控测试版：`Android/data/dev.bae.touch/files/logs/`（`BAE_HOME` 是上一级 `files/`），崩溃报告在 `logs/crashes/`
 - 设置了 `BAE_HOME` 时：`<BAE_HOME>/logs/` 和 `<BAE_HOME>/logs/crashes/`
 
 完整的目录表（配置、缓存、插件目录等）见 `crates/bae-platform/src/dirs.rs`。

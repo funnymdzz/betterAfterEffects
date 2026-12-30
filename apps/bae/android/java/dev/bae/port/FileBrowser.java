@@ -68,6 +68,9 @@ final class FileBrowser {
         body.setOrientation(LinearLayout.VERTICAL);
         body.setPadding(pad, pad, pad, 0);
         path = new TextView(context);
+        // Keep the file list usable in narrow portrait dialogs and after rotation.
+        path.setMaxLines(1);
+        path.setEllipsize(android.text.TextUtils.TruncateAt.MIDDLE);
         body.addView(path);
         ListView list = new ListView(context);
         rows = new ArrayAdapter<>(context, android.R.layout.simple_list_item_1);

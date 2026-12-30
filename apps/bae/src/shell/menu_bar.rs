@@ -141,14 +141,25 @@ fn touch_bar(
     let p = ui.painter();
     p.rect_filled(rect, 0.0, touch::BG);
     p.hline(rect.x_range(), rect.bottom(), Stroke::new(1.0, touch::LINE));
-    let cell = |x| Rect::from_min_size(pos2(x, rect.top()), Vec2::splat(HIT));
+    // Keep the menu and the three history buttons usable on a 320 dp phone.
+    // The project title is allowed to become a narrow, clipped cell before
+    // those actions lose their touch targets.
+    let menu_width = HIT.min(rect.width());
+    let export_width = (if rect.width() < 360.0 { 68.0 } else { 80.0 }).min(rect.width());
+    let action_room = (rect.width() - menu_width - export_width).max(0.0);
+    let action_width = (action_room / 3.0).min(HIT);
+    let cell = |left: f32, width: f32| {
+        Rect::from_min_size(pos2(left, rect.top()), vec2(width.max(0.0), rect.height()))
+    };
+    let menu = cell(rect.left(), menu_width);
     let menu_key = touch::icon(
         ui,
-        cell(rect.left()),
+        menu,
         Icon::Menu,
         label("Menu", "菜单"),
         INK,
     );
+    let popup_width = (rect.width() - 16.0).clamp(180.0, 280.0);
     let room = (ui.ctx().content_rect().height() - HIT - 26.0).max(HIT);
     let path_id = ui.id().with("android-menu-path");
     if menu_key.clicked() {
@@ -156,7 +167,7 @@ fn touch_bar(
             .data_mut(|d| d.insert_temp(path_id, Vec::<usize>::new()));
     }
     egui::Popup::menu(&menu_key)
-        .width(280.0)
+        .width(popup_width)
         .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
         .show(|ui| {
             let mut path = ui
@@ -172,7 +183,8 @@ fn touch_bar(
                 name = plain(&sub.text());
                 items = sub.items();
             }
-            ui.spacing_mut().interact_size = vec2(254.0, HIT);
+            let item_width = (popup_width - 26.0).max(140.0);
+            ui.spacing_mut().interact_size = vec2(item_width, HIT);
             ui.spacing_mut().item_spacing.y = 0.0;
             ScrollArea::vertical()
                 .id_salt(&path)
@@ -190,7 +202,7 @@ fn touch_bar(
                                 if ui
                                     .add_enabled(
                                         sub.is_enabled(),
-                                        Button::new(title).min_size(vec2(254.0, HIT)),
+                                        Button::new(title).min_size(vec2(item_width, HIT)),
                                     )
                                     .clicked()
                                 {
@@ -224,11 +236,11 @@ fn touch_bar(
                 });
             ui.ctx().data_mut(|d| d.insert_temp(path_id, path));
         });
-    let export = Rect::from_min_max(pos2(rect.right() - 80.0, rect.top()), rect.max);
-    let save = cell(export.left() - HIT);
-    let redo = cell(save.left() - HIT);
-    let undo = cell(redo.left() - HIT);
-    let project = Rect::from_min_max(pos2(rect.left() + HIT, rect.top()), undo.left_bottom());
+    let export = Rect::from_min_max(pos2(rect.right() - export_width, rect.top()), rect.max);
+    let save = cell(export.left() - action_width, action_width);
+    let redo = cell(save.left() - action_width, action_width);
+    let undo = cell(redo.left() - action_width, action_width);
+    let project = Rect::from_min_max(pos2(menu.right(), rect.top()), undo.left_bottom());
     let project_key = touch::hit(ui, project, "project-menu", title);
     let title = if dirty {
         format!("{title} *")
@@ -239,20 +251,22 @@ fn touch_bar(
         .layout_no_wrap(title.clone(), FontId::proportional(18.0), INK)
         .size()
         .x;
-    let end = (project.left() + width + 25.0).min(project.right() - 12.0);
-    touch::text(
-        ui,
-        Rect::from_min_max(project.min, pos2(end - 8.0, project.bottom())),
-        &title,
-        18.0,
-        INK,
-    );
-    bae_ui::icons::paint(
-        p,
-        Rect::from_center_size(pos2(end, rect.center().y), Vec2::splat(16.0)),
-        Icon::ChevronDown,
-        INK,
-    );
+    if project.width() > 2.0 {
+        let end = (project.left() + width + 25.0).min(project.right() - 12.0);
+        touch::text(
+            ui,
+            Rect::from_min_max(project.min, pos2(end.max(project.left() + 1.0) - 8.0, project.bottom())),
+            &title,
+            18.0,
+            INK,
+        );
+        bae_ui::icons::paint(
+            p,
+            Rect::from_center_size(pos2(end.max(project.left() + 10.0), rect.center().y), Vec2::splat(16.0)),
+            Icon::ChevronDown,
+            INK,
+        );
+    }
     egui::Popup::menu(&project_key).show(|ui| {
         ScrollArea::vertical().max_height(room).show(ui, |ui| {
             for (name, action) in [
@@ -267,7 +281,8 @@ fn touch_bar(
                 ),
                 (label("Render queue", "渲染队列"), ids::OPEN_PANEL),
             ] {
-                if ui.add_sized([190.0, HIT], Button::new(name)).clicked() {
+                let button_width = ui.available_width().min(190.0).max(140.0);
+                if ui.add_sized([button_width, HIT], Button::new(name)).clicked() {
                     *quick = Some(if action == ids::OPEN_PANEL {
                         Invocation::with_params(action, serde_json::json!({"id":"render_queue"}))
                     } else {

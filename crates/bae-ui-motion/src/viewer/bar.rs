@@ -38,25 +38,31 @@ fn transport(
         bar.top(),
         egui::Stroke::new(1.0, touch::LINE),
     );
-    let width = ((bar.width() - 106.0) / 4.0).clamp(HIT, 64.0);
+    // Keep the four transport targets inside the bar even in a narrow split
+    // view.  The old fixed minimum could put the time field at a negative x
+    // once a phone was rotated or the IME left only a short viewer.
+    let width = if bar.width() > 0.0 {
+        ((bar.width() - 106.0) / 4.0)
+            .clamp(HIT, 64.0)
+            .min(bar.width() / 4.0)
+    } else {
+        0.0
+    };
     let cell = |index: f32| {
         Rect::from_min_size(
             pos2(bar.right() - width * index, bar.top()),
             vec2(width, bar.height()),
         )
     };
-    let stamp = Rect::from_min_max(bar.min, cell(4.0).left_bottom());
+    let stamp = Rect::from_min_max(bar.min, cell(4.0).left_bottom()).intersect(bar);
     let code = common::timecode(info, time);
-    if stamp.width() >= 68.0 {
-        let font = egui::FontId::proportional((stamp.width() / 6.0).clamp(11.0, 18.0));
+    if stamp.width() > 0.0 && stamp.height() > 0.0 {
+        let font = egui::FontId::proportional((stamp.width() / 6.0).clamp(9.0, 18.0));
         p.with_clip_rect(stamp)
             .text(stamp.center(), Align2::CENTER_CENTER, &code, font, INK);
         if touch::hit(ui, stamp, "go-to-time", &code).clicked() {
             cx.invoke(ids::GO_TO_TIME);
         }
-    } else {
-        let at = bar.left_top() + vec2(8.0, -16.0);
-        p.text(at, Align2::LEFT_CENTER, &code, theme::body(), INK);
     }
     let playing = session.lock().is_playing();
     let (glyph, title) = if playing {

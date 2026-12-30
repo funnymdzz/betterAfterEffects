@@ -6,6 +6,8 @@ use egui::{Color32, Context, FontId, Id, Response, Sense, Stroke, UiBuilder, Vec
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU8, Ordering};
 
+pub mod layout;
+
 pub const BAR: f32 = 52.0;
 pub const HIT: f32 = 48.0;
 pub const BG: Color32 = Color32::from_rgb(20, 21, 25);
@@ -334,9 +336,26 @@ impl Workbench {
         } else if reset {
             ui.ctx().data_mut(|data| data.remove::<bool>(Id::new(GESTURE_ID)));
         }
-        let mut full = ui.max_rect();
-        ui.painter().rect_filled(full, 0.0, BG);
-        full.max.y = (full.bottom() - ime_height()).max(full.top() + 80.0);
+        let window = ui.max_rect();
+        ui.painter().rect_filled(window, 0.0, BG);
+        if std::mem::take(&mut self.touch.reveal) {
+            set_expanded(ui.ctx(), 0);
+        }
+        let mode = expanded(ui.ctx());
+        let plan = layout::calculate(
+            window.width(),
+            window.height(),
+            ime_height(),
+            mode,
+            self.touch.page.kind() == "render_queue",
+        );
+        let at = |rect: layout::Rect| {
+            Rect::from_min_max(
+                window.min + vec2(rect.left, rect.top),
+                window.min + vec2(rect.right, rect.bottom),
+            )
+        };
+        let full = at(plan.content);
         let mut root = region(ui, "phone", full);
         if modal {
             root.disable();
@@ -344,29 +363,21 @@ impl Workbench {
         let ui = &mut root;
         ui.spacing_mut().scroll.bar_width = 8.0;
         ui.spacing_mut().scroll.handle_min_length = 36.0;
-        if std::mem::take(&mut self.touch.reveal) {
-            set_expanded(ui.ctx(), 0);
-        }
-        let mode = expanded(ui.ctx());
-        let mut picture = full;
-        let mut page = full;
-        let mut show_picture = mode != 2 && self.touch.page.kind() != "render_queue";
+        let picture = at(plan.canvas);
+        let mut page = at(plan.editor);
+        let show_picture = plan.show_canvas && !plan.canvas.is_empty();
         if mode == 0 && show_picture {
-            if full.width() >= 540.0 {
-                picture.max.x = full.left() + (full.width() * 0.445).round();
-                page.min.x = picture.right() + 1.0;
+            if plan.orientation == layout::Orientation::Landscape {
                 ui.painter()
                     .vline(picture.right(), full.y_range(), Stroke::new(1.0, LINE));
-            } else if full.height() > 380.0 {
-                picture.max.y = full.top() + full.height() * 0.42;
-                page.min.y = picture.bottom() + 1.0;
             } else {
-                show_picture = false;
+                ui.painter()
+                    .hline(picture.bottom(), full.x_range(), Stroke::new(1.0, LINE));
             }
         }
         if mode != 1 {
-            let tabs = Rect::from_min_max(pos2(page.left(), page.bottom() - BAR), page.max);
-            page.max.y = tabs.top();
+            let tabs = at(plan.tabs);
+            page.max.y = tabs.top().max(page.top());
             self.touch.tabs(ui, tabs);
         }
         if let Some(at) = ui.input(|i| i.pointer.press_origin().filter(|_| i.pointer.any_pressed()))

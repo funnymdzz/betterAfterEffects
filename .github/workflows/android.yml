@@ -39,6 +39,18 @@ jobs:
       - name: Rust
         run: rustup toolchain install && rustup target add "aarch64-linux-android"
 
+      - name: Check phone rotation and layout geometry
+        run: |
+          python3 - <<'PY'
+          from xml.etree import ElementTree as ET
+          ns = '{http://schemas.android.com/apk/res/android}'
+          activity = ET.parse('apps/bae/android/AndroidManifest.xml').find('application/activity')
+          assert activity.get(ns + 'screenOrientation') == 'fullUser'
+          assert {'orientation', 'screenSize', 'smallestScreenSize'} <= set(activity.get(ns + 'configChanges').split('|'))
+          PY
+          rustc --edition 2024 --test crates/bae-ui/src/workbench/touch/layout.rs -o "$RUNNER_TEMP/layout-tests"
+          "$RUNNER_TEMP/layout-tests"
+
       - name: Collect formatting changes without changing the build inputs
         run: |
           cargo fmt --all

@@ -22,6 +22,7 @@ mod android_dialogs;
 pub(crate) mod builtin_scripts;
 #[cfg(any(target_os = "macos", windows))]
 mod caps_lock;
+#[cfg(any(target_os = "macos", windows))]
 mod cep_cut;
 #[cfg(any(target_os = "macos", windows))]
 mod cep_views;
@@ -959,11 +960,16 @@ pub fn run(mut app: App, global: &GlobalOptions, prefs: Arc<bae_prefs::PrefsStor
     drop(shell);
     drop(instance);
     if let Some(words) = last_words {
+        #[cfg(any(target_os = "macos", windows))]
         rfd::MessageDialog::new()
             .set_level(rfd::MessageLevel::Error)
             .set_title(bae_platform::APP_NAME)
             .set_description(words)
             .show();
+        #[cfg(target_os = "android")]
+        dialogs::show_message(bae_platform::APP_NAME, &words);
+        #[cfg(not(any(target_os = "macos", windows, target_os = "android")))]
+        let _ = words;
     }
     away.wait();
     install_waiting(updates);
@@ -2980,11 +2986,9 @@ impl Shell {
             } else if request == bae_ui::settings::IMPORT_SKIN {
                 self.import_skin();
             } else if request == crate::ae_import::CHOOSE_FOLDER {
-                let mut dialog = rfd::FileDialog::new();
-                if let Some(view) = &self.view {
-                    dialog = dialog.set_parent(&*view.window);
-                }
-                if let Some(folder) = dialog.pick_folder() {
+                let parent = self.view.as_ref().map(|view| view.window.as_ref());
+                let folder = dialogs::pick_folder(parent, tr("Choose Folder..."), None);
+                if let Some(folder) = folder {
                     self.workspace.add_ae_folder(&folder);
                 }
                 self.request_redraw();

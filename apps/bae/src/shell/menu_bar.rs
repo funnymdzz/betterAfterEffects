@@ -145,16 +145,16 @@ fn touch_bar(
     // The project title is allowed to become a narrow, clipped cell before
     // those actions lose their touch targets.
     let menu_width = HIT.min(rect.width());
-    let export_width = (if rect.width() < 360.0 { 68.0 } else { 80.0 }).min(rect.width());
+    let export_width = (if rect.width() < 360.0 { 68.0_f32 } else { 80.0 }).min(rect.width());
     let action_room = (rect.width() - menu_width - export_width).max(0.0);
     let action_width = (action_room / 3.0).min(HIT);
     let cell = |left: f32, width: f32| {
         Rect::from_min_size(pos2(left, rect.top()), vec2(width.max(0.0), rect.height()))
     };
-    let menu = cell(rect.left(), menu_width);
+    let menu_rect = cell(rect.left(), menu_width);
     let menu_key = touch::icon(
         ui,
-        menu,
+        menu_rect,
         Icon::Menu,
         label("Menu", "菜单"),
         INK,
@@ -240,7 +240,7 @@ fn touch_bar(
     let save = cell(export.left() - action_width, action_width);
     let redo = cell(save.left() - action_width, action_width);
     let undo = cell(redo.left() - action_width, action_width);
-    let project = Rect::from_min_max(pos2(menu.right(), rect.top()), undo.left_bottom());
+    let project = Rect::from_min_max(pos2(menu_rect.right(), rect.top()), undo.left_bottom());
     let project_key = touch::hit(ui, project, "project-menu", title);
     let title = if dirty {
         format!("{title} *")

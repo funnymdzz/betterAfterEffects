@@ -660,6 +660,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "bae-android"
+version = "0.2.11"
+dependencies = [
+ "bae-shell",
+ "jni 0.21.1",
+ "winit",
+]
+
+[[package]]
+name = "bae-android-host"
+version = "0.2.11"
+dependencies = [
+ "jni 0.21.1",
+ "ndk-context",
+]
+
+[[package]]
 name = "bae-anim"
 version = "0.2.11"
 dependencies = [
@@ -1086,6 +1103,7 @@ name = "bae-platform"
 version = "0.2.11"
 dependencies = [
  "anyhow",
+ "bae-android-host",
  "bae-app",
  "clap",
  "directories",
@@ -1213,6 +1231,7 @@ dependencies = [
  "anyhow",
  "bae-aex",
  "bae-agent",
+ "bae-android-host",
  "bae-anim",
  "bae-app",
  "bae-cep",
@@ -1335,6 +1354,7 @@ name = "bae-ui"
 version = "0.2.11"
 dependencies = [
  "bae-actions",
+ "bae-android-host",
  "bae-app",
  "bae-i18n",
  "bae-model",
@@ -4059,8 +4079,6 @@ dependencies = [
 [[package]]
 name = "muda"
 version = "0.21.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4340e89c178916e62879c5c36b7f699019369be413e496178a6983ce91b8bc03"
 dependencies = [
  "crossbeam-channel",
  "dpi",
@@ -5656,6 +5674,7 @@ version = "0.15.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a0204d8d85764c3e52c58764a91cfcd962d4f3eeb7cba6f37f570e86d4c3a940"
 dependencies = [
+ "bindgen",
  "cc",
 ]
 

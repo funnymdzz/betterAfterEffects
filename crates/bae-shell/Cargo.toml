@@ -83,6 +83,7 @@ wry.workspace = true
 [target.'cfg(target_os = "android")'.dependencies]
 bae-android-host.workspace = true
 bae-gpu = { workspace = true, features = ["vulkan"] }
+libc.workspace = true
 winit = { workspace = true, features = ["android-native-activity"] }
 
 # Save As on Windows drives IFileSaveDialog itself (`shell::win_save`, issue #126).

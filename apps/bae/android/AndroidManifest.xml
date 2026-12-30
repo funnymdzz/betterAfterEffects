@@ -11,6 +11,7 @@
     <!-- extractNativeLibs: FFmpeg is loaded by path (BAE_FFMPEG_DIR). -->
     <application
         android:label="BAE Touch"
+        android:appComponentFactory="dev.bae.port.RecoveryActivity$Factory"
         android:icon="@drawable/icon"
         android:hasCode="true"
         android:extractNativeLibs="true"
@@ -18,6 +19,12 @@
         android:allowBackup="false"
         android:resizeableActivity="true"
         android:theme="@android:style/Theme.DeviceDefault.NoActionBar.Fullscreen">
+        <provider
+            android:name="dev.bae.port.DiagnosticsProvider"
+            android:authorities="dev.bae.touch.diagnostics"
+            android:exported="false"
+            android:grantUriPermissions="true" />
+        <activity android:name="dev.bae.port.RecoveryActivity" android:exported="false" />
         <!-- Every change of configuration is taken in place: a second activity would need a
              second event loop, which winit does not make. -->
         <activity

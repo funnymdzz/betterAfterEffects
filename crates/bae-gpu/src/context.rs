@@ -449,6 +449,19 @@ fn open(
     desc: &GpuContextDescriptor,
 ) -> Result<(wgpu::AdapterInfo, wgpu::Device, wgpu::Queue), GpuError> {
     let info = adapter.get_info();
+    #[cfg(target_os = "android")]
+    {
+        tracing::info!(
+            adapter = %info.name,
+            vendor = info.vendor,
+            backend = ?info.backend,
+            driver = %info.driver,
+            driver_info = %info.driver_info,
+            "Android GPU adapter"
+        );
+        // Persist the adapter and startup lines before calling into the driver.
+        bae_platform::logging::flush();
+    }
     let adapter_features = adapter.features();
     if !adapter_features.contains(desc.required_features) {
         return Err(GpuError::MissingFeatures {

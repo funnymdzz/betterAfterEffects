@@ -74,6 +74,14 @@ pub fn clipboard_text() -> Option<String> {
     string("clipboardText")
 }
 
+/// Prepare a diagnostics bundle and open Android's share sheet without waiting.
+pub fn share_diagnostics() {
+    with(|env, class| {
+        env.call_static_method(class, "shareDiagnostics", "()V", &[])?;
+        Ok(())
+    });
+}
+
 pub fn set_clipboard_text(value: &str) -> bool {
     with(|env, class| {
         let value = env.new_string(value)?;

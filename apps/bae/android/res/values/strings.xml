@@ -4,4 +4,11 @@
     <string name="files_message">Projects refer to footage by its path. BAE needs access to all files to open and save them.</string>
     <string name="files_allow">Allow</string>
     <string name="new_folder">New folder</string>
+    <string name="crash_title">BAE closed unexpectedly</string>
+    <string name="crash_message">You can share recent logs, crash reports and device information with the developers before starting the editor. Logs may contain project names.</string>
+    <string name="crash_continue">Start BAE</string>
+    <string name="crash_close">Close</string>
+    <string name="share_diagnostics">Share diagnostics</string>
+    <string name="diagnostics_empty">No logs or crash reports were found. Only device information is included.</string>
+    <string name="diagnostics_unavailable">No app is available to share diagnostics.</string>
 </resources>

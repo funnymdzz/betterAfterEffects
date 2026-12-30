@@ -29,11 +29,6 @@ import java.util.concurrent.CountDownLatch;
  * thread (crates/bae-android-host).
  */
 public final class BaeActivity extends NativeActivity {
-    static {
-        // NativeActivity loads the library too, but not so that Java finds nativeInput in it.
-        System.loadLibrary("bae_android");
-    }
-
     private static volatile BaeActivity current;
 
     private KeyboardView keyboard;
@@ -69,6 +64,10 @@ public final class BaeActivity extends NativeActivity {
 
     @Override
     protected void onCreate(Bundle state) {
+        Diagnostics.install(this);
+        // NativeActivity loads the library too, but not so that Java finds nativeInput in it.
+        // Do not load it in a class initializer: recovery must work without this library.
+        System.loadLibrary("bae_android");
         // Before super: it starts BAE's thread, which asks for libraryDir().
         current = this;
         super.onCreate(state);
@@ -215,6 +214,13 @@ public final class BaeActivity extends NativeActivity {
         return activity == null ? null : activity.getApplicationInfo().nativeLibraryDir;
     }
 
+    static void shareDiagnostics() {
+        BaeActivity activity = current;
+        if (activity != null) {
+            activity.runOnUiThread(() -> Diagnostics.share(activity));
+        }
+    }
+
     static String clipboardText() {
         BaeActivity activity = current;
         if (activity == null) {
@@ -284,11 +290,17 @@ public final class BaeActivity extends NativeActivity {
         if (activity == null) {
             return;
         }
-        final int requested = switch (mode) {
-            case 1 -> android.content.pm.ActivityInfo.SCREEN_ORIENTATION_PORTRAIT;
-            case 2 -> android.content.pm.ActivityInfo.SCREEN_ORIENTATION_FULL_USER;
-            default -> android.content.pm.ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE;
-        };
+        final int requested;
+        switch (mode) {
+            case 1:
+                requested = android.content.pm.ActivityInfo.SCREEN_ORIENTATION_PORTRAIT;
+                break;
+            case 2:
+                requested = android.content.pm.ActivityInfo.SCREEN_ORIENTATION_FULL_USER;
+                break;
+            default:
+                requested = android.content.pm.ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE;
+        }
         activity.runOnUiThread(() -> {
             if (activity.getRequestedOrientation() != requested) {
                 activity.setRequestedOrientation(requested);

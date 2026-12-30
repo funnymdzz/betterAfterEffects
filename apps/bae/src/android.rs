@@ -29,6 +29,7 @@ pub fn android_main(app: AndroidApp) {
         .external_data_path()
         .or_else(|| app.internal_data_path())
         .unwrap_or_else(|| PathBuf::from("/data/local/tmp"));
+    native_crash::install(&files);
     let cache = files.with_file_name("cache");
     let _ = std::fs::create_dir_all(&cache);
     let libraries = bae_android_host::library_dir().unwrap_or_default();
@@ -44,6 +45,158 @@ pub fn android_main(app: AndroidApp) {
     // The process stays when an activity ends, but winit makes one event loop per process:
     // the next start needs a new one.
     std::process::exit(0);
+}
+
+/// A driver fault bypasses the panic hook. Leave a small marker for Android's
+/// Java-only recovery screen, without entering tracing, JNI or the allocator.
+mod native_crash {
+    use std::ffi::CString;
+    use std::path::Path;
+    use std::ptr;
+    use std::sync::atomic::{AtomicBool, AtomicPtr, Ordering};
+
+    static PATH: AtomicPtr<libc::c_char> = AtomicPtr::new(ptr::null_mut());
+    static WRITING: AtomicBool = AtomicBool::new(false);
+
+    pub(super) fn install(home: &Path) {
+        let dir = home.join("logs/crashes");
+        if std::fs::create_dir_all(&dir).is_err() {
+            return;
+        }
+        let path = dir.join("last-native-crash.txt");
+        let Ok(path) = CString::new(path.as_os_str().as_encoded_bytes()) else {
+            return;
+        };
+        // Installed once by android_main. Keep the immutable C string alive until exit.
+        PATH.store(path.into_raw(), Ordering::Release);
+        // SAFETY: sigaction is zero-initializable on Android; SA_SIGINFO selects the
+        // three-argument C callback. Respect an alternate stack if the thread has one.
+        unsafe {
+            let mut action: libc::sigaction = std::mem::zeroed();
+            action.sa_sigaction = record as *const () as libc::sighandler_t;
+            action.sa_flags = libc::SA_SIGINFO | libc::SA_ONSTACK;
+            libc::sigemptyset(&mut action.sa_mask);
+            for signal in [
+                libc::SIGSEGV,
+                libc::SIGBUS,
+                libc::SIGILL,
+                libc::SIGABRT,
+                libc::SIGFPE,
+            ] {
+                libc::sigaction(signal, &action, ptr::null_mut());
+            }
+        }
+    }
+
+    extern "C" fn record(signal: libc::c_int, info: *mut libc::siginfo_t, _: *mut libc::c_void) {
+        let path = PATH.load(Ordering::Acquire);
+        if !path.is_null() && !WRITING.swap(true, Ordering::Relaxed) {
+            // SAFETY: the path lives for the process. The kernel supplies siginfo for
+            // this call; only synchronous faults have a meaningful fault address.
+            unsafe {
+                let fd = libc::open(
+                    path,
+                    libc::O_CREAT
+                        | libc::O_TRUNC
+                        | libc::O_WRONLY
+                        | libc::O_CLOEXEC
+                        | libc::O_NOFOLLOW,
+                    0o600 as libc::mode_t,
+                );
+                if fd >= 0 {
+                    let mut out = Report {
+                        bytes: [0; 512],
+                        len: 0,
+                    };
+                    out.text(concat!("BAE ", env!("CARGO_PKG_VERSION"), " Android abi="));
+                    out.text(if cfg!(target_arch = "aarch64") {
+                        "arm64-v8a"
+                    } else {
+                        std::env::consts::ARCH
+                    });
+                    out.number("\nunix_time=", libc::time(ptr::null_mut()));
+                    out.number("\npid=", libc::getpid());
+                    out.number("\nsignal=", signal);
+                    if let Some(info) = info.as_ref() {
+                        out.number("\nsi_code=", info.si_code);
+                        if info.si_code > 0 && signal != libc::SIGABRT {
+                            out.text("\nsi_addr=0x");
+                            out.digits(info.si_addr() as usize as u64, 16);
+                        } else {
+                            out.text("\nsi_addr=n/a");
+                        }
+                    }
+                    out.text("\n");
+                    let mut sent = 0;
+                    while sent < out.len {
+                        let n = libc::write(fd, out.bytes.as_ptr().add(sent).cast(), out.len - sent);
+                        if n <= 0 {
+                            break;
+                        }
+                        sent += n as usize;
+                    }
+                    libc::close(fd);
+                }
+            }
+        }
+        // SAFETY: request default termination on the faulting thread. The signal is
+        // blocked during its handler, so the pending raise takes effect on return.
+        unsafe {
+            let mut default: libc::sigaction = std::mem::zeroed();
+            default.sa_sigaction = libc::SIG_DFL;
+            libc::sigemptyset(&mut default.sa_mask);
+            if libc::sigaction(signal, &default, ptr::null_mut()) != 0 || libc::raise(signal) != 0 {
+                libc::_exit(128 + signal);
+            }
+        }
+    }
+
+    // Decimal and hexadecimal only; no formatting machinery in the signal handler.
+    struct Report {
+        bytes: [u8; 512],
+        len: usize,
+    }
+
+    impl Report {
+        fn byte(&mut self, byte: u8) {
+            if let Some(slot) = self.bytes.get_mut(self.len) {
+                *slot = byte;
+                self.len += 1;
+            }
+        }
+
+        fn text(&mut self, text: &str) {
+            for byte in text.bytes() {
+                self.byte(byte);
+            }
+        }
+
+        fn number(&mut self, label: &str, value: impl Into<i64>) {
+            let value = value.into();
+            self.text(label);
+            if value < 0 {
+                self.byte(b'-');
+            }
+            self.digits(value.unsigned_abs(), 10);
+        }
+
+        fn digits(&mut self, mut value: u64, radix: u64) {
+            let mut reversed = [0; 20];
+            let mut count = 0;
+            for slot in &mut reversed {
+                let n = (value % radix) as u8;
+                *slot = if n < 10 { b'0' + n } else { b'a' + n - 10 };
+                count += 1;
+                value /= radix;
+                if value == 0 {
+                    break;
+                }
+            }
+            for &digit in reversed.iter().take(count).rev() {
+                self.byte(digit);
+            }
+        }
+    }
 }
 
 pub(crate) fn app() -> AndroidApp {

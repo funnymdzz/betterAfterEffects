@@ -164,6 +164,15 @@ pub fn device_options(ui: &mut Ui) {
         }
     }
     ui.add_space(8.0);
+    if ui
+        .add_sized(
+            [ui.available_width(), HIT],
+            egui::Button::new(label("Share diagnostics", "分享诊断日志")),
+        )
+        .clicked()
+    {
+        bae_android_host::share_diagnostics();
+    }
     ui.separator();
 }
 
@@ -467,7 +476,7 @@ impl Workbench {
                     .vline(picture.right(), full.y_range(), Stroke::new(1.0, LINE));
             } else {
                 ui.painter()
-                    .hline(picture.bottom(), full.x_range(), Stroke::new(1.0, LINE));
+                    .hline(full.x_range(), picture.bottom(), Stroke::new(1.0, LINE));
             }
         }
         if mode != 1 {

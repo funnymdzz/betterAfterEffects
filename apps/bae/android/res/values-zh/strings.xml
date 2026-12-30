@@ -4,4 +4,11 @@
     <string name="files_message">工程按路径引用素材。BAE 需要“所有文件访问权限”才能打开和保存它们。</string>
     <string name="files_allow">去开启</string>
     <string name="new_folder">新建文件夹</string>
+    <string name="crash_title">BAE 上次异常退出</string>
+    <string name="crash_message">在启动编辑器之前，你可以把最近的日志、崩溃报告和设备信息分享给开发者。日志中可能包含工程名称。</string>
+    <string name="crash_continue">继续启动 BAE</string>
+    <string name="crash_close">关闭</string>
+    <string name="share_diagnostics">分享诊断日志</string>
+    <string name="diagnostics_empty">未找到日志或崩溃报告，仅包含设备信息。</string>
+    <string name="diagnostics_unavailable">没有可用于分享诊断日志的应用。</string>
 </resources>

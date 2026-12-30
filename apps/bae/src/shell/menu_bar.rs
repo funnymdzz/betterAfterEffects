@@ -186,10 +186,7 @@ fn touch_bar(
                 .show(ui, |ui| {
                     if path.is_empty() {
                         if ui
-                            .add_sized(
-                                [item_width, HIT],
-                                Button::new(label("Settings", "设置")),
-                            )
+                            .add_sized([item_width, HIT], Button::new(label("Settings", "设置")))
                             .clicked()
                         {
                             *quick = Some(Invocation::new(bae_ui::settings::ACTION));

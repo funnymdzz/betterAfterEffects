@@ -3515,7 +3515,7 @@ impl RenderQueuePanel {
         use bae_ui::workbench::touch::{self as phone, BLUE, HIT, INK, label};
         use egui::{Button, Rect, Sense, pos2, vec2};
         let (head, _) = ui.allocate_exact_size(vec2(ui.available_width(), HIT), Sense::hover());
-        let action_width = 124.0.min(head.width()).max(0.0);
+        let action_width = 124.0_f32.min(head.width()).max(0.0);
         let start = Rect::from_min_max(head.right_top() - vec2(action_width, 0.0), head.max);
         let title = format!("{}  ·  {queued}", tr("Render Queue"));
         phone::text(ui, Rect::from_min_max(head.min, start.left_bottom()), &title, 18.0, INK);
@@ -3556,7 +3556,7 @@ impl RenderQueuePanel {
                             caption.right_top() - vec2(trash_width, 0.0),
                             vec2(trash_width, HIT),
                         );
-                        let toggle_width = 120.0.min((caption.width() - trash_width).max(0.0));
+                        let toggle_width = 120.0_f32.min((caption.width() - trash_width).max(0.0));
                         let toggle = Rect::from_min_max(
                             pos2((trash.left() - toggle_width).max(caption.left()), caption.top()),
                             pos2(trash.left(), caption.bottom()),

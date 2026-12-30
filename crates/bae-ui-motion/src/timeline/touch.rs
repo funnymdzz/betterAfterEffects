@@ -178,7 +178,10 @@ impl TimelinePanel {
         for (i, name, by) in [(0.0, "−", -0.14), (1.0, "+", 0.14)] {
             let r = Rect::from_min_size(ruler.min + vec2(i * names * 0.5, 0.0), vec2(names * 0.5, HIT));
             ui.painter().text(r.center(), Align2::CENTER_CENTER, name, FontId::proportional(23.0), DIM);
-            if phone::hit(ui, r, name, name).clicked() { self.zoom_step(by, &info, now); }
+            if phone::hit(ui, r, name, name).clicked() {
+                let next = (self.zoom + by).clamp(0.0, 1.0);
+                self.zoom_to(next, &info, now);
+            }
         }
         let mut axis = self.axis(&info, left, graph_w);
         let pinch = ui.input(|i| i.multi_touch().filter(|g| graph.contains(g.start_pos)));

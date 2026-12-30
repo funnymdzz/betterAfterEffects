@@ -924,7 +924,7 @@ fn header(
             cx.invoke_with("effect.remove", json!({"effects":[effect]}));
         }
         if let Some(warning) = warning { ui.colored_label(DEPTH_WARNING, warning); }
-        return;
+        return r;
     }
     // AE 26: a lighter band, no rule; selected effects are lighter still
     // (their points show in the viewer).

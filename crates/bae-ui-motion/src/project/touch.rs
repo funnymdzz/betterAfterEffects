@@ -43,7 +43,7 @@ impl ProjectPanel {
                     ItemKind::Folder if self.collapsed.contains(path) => Icon::ChevronRight,
                     ItemKind::Folder => Icon::ChevronDown,
                     ItemKind::Comp => Icon::Composition,
-                    _ => Icon::Footage,
+                    _ => Icon::Picture,
                 };
                 let mark = pos2(r.left() + 20.0 + row.depth.min(4) as f32 * 12.0, r.center().y);
                 let missing = matches!(self.unavailable.get(path), Some(crate::footage_status::Unavailable::Missing));
@@ -85,7 +85,7 @@ impl ProjectPanel {
                     let drag = ItemDrag(vec![path.clone()]);
                     let can_add = active.as_ref().is_some_and(|comp| !drag.layer_items(cx.stage, comp).is_empty());
                     if can_add && phone::icon(ui, add, Icon::Add, label("Add to composition", "添加至合成"), BLUE).clicked() {
-                        drag.add_as_layer(cx, session, DropPlacement::Viewer(None));
+                        drag.add_as_layer(cx, session, DropPlacement::Selected);
                         cx.open_panel("timeline");
                     } else if active.is_none() && row.kind != ItemKind::Comp
                         && phone::icon(ui, add, Icon::Add, label("New composition from selection", "从所选素材新建合成"), BLUE).clicked()

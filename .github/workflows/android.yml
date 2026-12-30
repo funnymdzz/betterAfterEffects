@@ -44,7 +44,11 @@ jobs:
           python3 - <<'PY'
           from xml.etree import ElementTree as ET
           ns = '{http://schemas.android.com/apk/res/android}'
-          activity = ET.parse('apps/bae/android/AndroidManifest.xml').find('application/activity')
+          application = ET.parse('apps/bae/android/AndroidManifest.xml').find('application')
+          activity = next(
+              one for one in application.findall('activity')
+              if one.get(ns + 'name') == 'dev.bae.port.BaeActivity'
+          )
           assert activity.get(ns + 'screenOrientation') == 'fullUser'
           assert {'orientation', 'screenSize', 'smallestScreenSize'} <= set(activity.get(ns + 'configChanges').split('|'))
           PY

@@ -92,7 +92,7 @@
 | 缩放 30，低 | 10.06 | 10.52 | 1.63 | 1.67 |
 | 缩放 30，高 | 2.58 | 3.02 | 0.46 | 0.51 |
 
-[早先的径向模糊实验](https://github.com/FELIXDAD/betterAfterEffects/issues/267#issuecomment-7133686086) · [早先的钝化蒙版实验](https://github.com/FELIXDAD/betterAfterEffects/issues/267#issuecomment-7134041541)
+[早先的径向模糊实验](https://github.com/FELIXDAD/BetterEffects/issues/267#issuecomment-7133686086) · [早先的钝化蒙版实验](https://github.com/FELIXDAD/BetterEffects/issues/267#issuecomment-7134041541)
 
 ## 工作流进度
 

@@ -3,7 +3,7 @@
 
 use super::*;
 use bae_anim::FrameBlending;
-use switches::SwitchValue;
+use switches::{Swept, SwitchValue};
 
 /// Where names have to end: the values under them start with the switches.
 fn values_x(cols: &Cols) -> f32 {
@@ -41,6 +41,38 @@ pub(super) fn switch_name(icon: Icon) -> &'static str {
         Icon::Adjustment => "Adjustment Layer",
         Icon::Cube | Icon::AxisLocal => "3D Layer",
         _ => "Switch",
+    }
+}
+
+/// A click on one of the layer's times. One of several selected layers answers for all
+/// of them.
+fn time_clicked(
+    cx: &mut PanelContext<'_>,
+    session: &SharedSession,
+    info: &CompInfo,
+    layer: &PrimPath,
+    click: columns::TimeClick,
+) {
+    use crate::dialogs::{self, go_to_time::Of};
+    let (now, frame) = (session.lock().time(&info.path), info.frame_duration());
+    let stage = cx.stage;
+    let column = match click {
+        columns::TimeClick::ToNow(id) => {
+            return actions::edge_to_time(cx, stage, layer, id, now, frame);
+        }
+        columns::TimeClick::Asks(column) => column,
+    };
+    let mut layers = vec![layer.clone()];
+    let selected = session.lock().selected_layers.clone();
+    if selected.contains(layer) {
+        layers.extend(selected.iter().filter(|l| *l != layer).cloned());
+    }
+    let t = query::layer_timing(stage, layer);
+    let (first, end) = (t.in_point.min(t.out_point), t.in_point.max(t.out_point));
+    match column {
+        Column::In => dialogs::layer_edge_time(cx, info, Of::In(layers), first),
+        Column::Out => dialogs::layer_edge_time(cx, info, Of::Out(layers), end - frame),
+        _ => dialogs::time_stretch(cx, session, &layers),
     }
 }
 
@@ -83,7 +115,7 @@ impl TimelinePanel {
             && (ui.rect_contains_pointer(outline) || graph_ui.rect_contains_pointer(graph));
         if fx_target {
             crate::drag_feedback::accept(ui.ctx());
-            if ui.input(|i| i.pointer.primary_released())
+            if crate::drag_feedback::released(ui.ctx())
                 && let Some(fx) =
                     egui::DragAndDrop::take_payload::<crate::effects::EffectDrag>(ui.ctx())
             {
@@ -109,18 +141,13 @@ impl TimelinePanel {
                 }
                 _ => color::PANEL,
             };
-            p.rect_filled(outline, 0.0, bg);
-            // AE: the time graph is #262626 for layers and properties; a
-            // selected layer's row is highlighted across it.
-            p.rect_filled(
-                graph,
-                0.0,
-                if matches!(row.kind, RowKind::Layer) && layer_selected {
-                    color::ROW_SELECTED
-                } else {
-                    color::TIMELINE_BG
-                },
-            );
+            p.rect_filled(rect, 0.0, bg);
+            // AE: the time graph is #262626 for layers and properties, from the comp's first
+            // frame to its last; a selected layer's row is highlighted across it.
+            if !matches!(row.kind, RowKind::Layer) || !layer_selected {
+                let [first, last] = [Time::ZERO, info.duration].map(|t| axis.x(t));
+                super::no_comp::ground(p, graph, first, last);
+            }
             if !matches!(row.kind, RowKind::Waveform { line } if line + 1 < WAVEFORM_ROWS) {
                 p.hline(
                     rect.x_range(),
@@ -196,50 +223,13 @@ impl TimelinePanel {
                         color::TEXT,
                     );
                 }
-                // Label and # columns: a click selects the layer, a right-click
-                // opens the layer menu, as anywhere on the row in AE.
-                let lead_cols: Vec<Column> = [Column::Label, Column::Index]
-                    .into_iter()
-                    .filter(|c| cols.visible(*c))
-                    .collect();
-                if let (Some(first), Some(last)) = (lead_cols.first(), lead_cols.last()) {
-                    let lead = ui
-                        .interact(
-                            Rect::from_min_max(
-                                pos2(l + cols.x(*first), rect.top()),
-                                pos2(l + cols.right(*last), rect.bottom()),
-                            ),
-                            rid("lead"),
-                            Sense::click(),
-                        )
-                        .labeled_toggle(
-                            egui::WidgetType::SelectableLabel,
-                            &bae_ui::a11y::context(&[&layer_ctx, tr("Label and Layer Number")]),
-                            layer_selected,
-                        );
-                    if lead.clicked() {
-                        select_layer(session, stage, layer, ui.input(|i| i.modifiers));
-                    }
-                    let mut lead_menu = None;
-                    crate::common::context_menu(&lead, &mut |ui| {
-                        if !session.lock().selected_layers.contains(layer) {
-                            select_layer(session, stage, layer, egui::Modifiers::NONE);
-                        }
-                        lead_menu = menus::layer_menu(ui, cx, session, layer);
-                    });
-                    if lead_menu == Some(menus::LayerMenuOut::Rename) {
-                        self.rename = Some((layer.clone(), query::display_name_of(stage, layer)));
-                    }
-                }
-                // AE: a click on the swatch opens Edit ▸ Label (Select Label
-                // Group, the colors) for the layer.
+                // AE: a click on the swatch, with either button, opens Edit ▸
+                // Label (Select Label Group, the colors) for the layer.
                 if cols.visible(Column::Label) {
-                    let swatch = ui
+                    let mut swatch = ui
                         .interact(
-                            Rect::from_center_size(
-                                pos2(l + cols.x(Column::Label) + 10.0, cy),
-                                vec2(16.0, ROW_H),
-                            ),
+                            // (All of its column: beside it is an empty place.)
+                            cols.cell(Column::Label, rect),
                             rid("label"),
                             Sense::click(),
                         )
@@ -247,6 +237,9 @@ impl TimelinePanel {
                             egui::WidgetType::Button,
                             &bae_ui::a11y::context(&[&layer_ctx, tr("Label")]),
                         );
+                    if swatch.secondary_clicked() {
+                        swatch.flags |= egui::response::Flags::FAKE_PRIMARY_CLICKED;
+                    }
                     if swatch.clicked() && !session.lock().selected_layers.contains(layer) {
                         select_layer(session, stage, layer, egui::Modifiers::NONE);
                     }
@@ -266,7 +259,10 @@ impl TimelinePanel {
                     vec2(12.0, 12.0),
                 );
                 let folded = self.is_folded(layer, &session.lock());
+                // U on a layer without keyframes: closed (AE).
+                let empty = self.shows_nothing(layer);
                 let open = !folded
+                    && !empty
                     && (self.expanded.contains(layer.as_str())
                         || session.lock().reveal.contains_key(layer));
                 icons::paint(
@@ -279,8 +275,13 @@ impl TimelinePanel {
                     },
                     color::ICON,
                 );
+                // (Its whole cell: beside it is an empty place.)
+                let cell = Rect::from_min_size(
+                    pos2(l + cols.right(Column::Av), rect.top()),
+                    vec2(15.0, ROW_H),
+                );
                 if ui
-                    .interact(tw, rid("twirl"), Sense::click())
+                    .interact(cell, rid("twirl"), Sense::click())
                     .labeled_toggle(
                         egui::WidgetType::CollapsingHeader,
                         &bae_ui::a11y::context(&[
@@ -293,7 +294,7 @@ impl TimelinePanel {
                 {
                     session.lock().hidden_rows.remove(layer);
                     // A folded layer opens showing all its properties.
-                    if folded {
+                    if folded || empty {
                         session.lock().reveal.remove(layer);
                         self.folded.remove(layer);
                         self.expanded.insert(layer.to_string());
@@ -301,7 +302,9 @@ impl TimelinePanel {
                         // AE: Cmd/Ctrl-click twirls the layer and all of it.
                         session.lock().reveal.remove(layer);
                         self.toggle_all(stage, layer, layer.as_str());
-                    } else if session.lock().reveal.remove(layer).is_none() {
+                    } else if session.lock().reveal.remove(layer).is_some() {
+                        self.expanded.remove(layer.as_str());
+                    } else {
                         self.toggle(layer.as_str());
                     }
                 }
@@ -392,7 +395,12 @@ impl TimelinePanel {
                             - editors.len() as f32 * crate::presence::EDITING_MARK_STEP,
                     );
                     let resp = ui
-                        .interact(name_rect, rid("name"), Sense::click_and_drag())
+                        // (With the type's icon, as in AE.)
+                        .interact(
+                            name_rect.with_min_x(l + cols.x(Column::Name) + 2.0),
+                            rid("name"),
+                            Sense::click_and_drag(),
+                        )
                         // "Layer 2 “Solid 1”": two layers may share a name (#128).
                         .labeled_toggle(
                             egui::WidgetType::SelectableLabel,
@@ -416,7 +424,6 @@ impl TimelinePanel {
                             layer,
                             ui.input(|i| i.modifiers.alt),
                             crate::tools::shared(cx.resources).current(),
-                            &mut self.eval,
                         );
                     }
                     if resp.drag_started_by(egui::PointerButton::Primary) && !locked {
@@ -564,7 +571,14 @@ impl TimelinePanel {
                     );
                     icons::paint(ui.painter(), whip, Icon::Pickwhip, color::ICON);
                     let wresp = ui
-                        .interact(whip, rid("whip"), Sense::click_and_drag())
+                        .interact(
+                            Rect::from_min_max(
+                                pos2(whip.left() - 2.0, rect.top()),
+                                pos2(whip.right() + 4.0, rect.bottom()),
+                            ),
+                            rid("whip"),
+                            Sense::click_and_drag(),
+                        )
                         .labeled(
                             egui::WidgetType::Button,
                             &bae_ui::a11y::context(&[&layer_ctx, tr("Parent Pick Whip")]),
@@ -704,11 +718,10 @@ impl TimelinePanel {
                     cols.cell(Column::In, rect),
                     cols.cell(Column::Out, rect),
                 ));
-                if let Some(id) = cols.extra_cells(ui, stage, info, layer, rect)
+                if let Some(click) = cols.extra_cells(ui, stage, info, layer, rect)
                     && !query::is_locked(stage, layer)
                 {
-                    let now = session.lock().time(&info.path);
-                    actions::edge_to_time(cx, stage, layer, id, now, info.frame_duration());
+                    time_clicked(cx, session, info, layer, click);
                 }
                 // Duration bar.
                 if !self.graph_mode {
@@ -767,6 +780,12 @@ impl TimelinePanel {
                 {
                     let title = bae_ui::a11y::context(&[&layer_ctx, tr(label)]);
                     self.eye(ui, cx, cols, rect, base, &title, &prim);
+                }
+                let effect = crate::session::group_prim(id)
+                    .filter(|p| bae_motion::effect::layer_of_effect(p).is_some());
+                if let Some(effect) = &effect {
+                    let title = bae_ui::a11y::context(&[&layer_ctx, tr(label)]);
+                    self.fx_switch(ui, cx, session, cols, rect, base, &title, effect);
                 }
                 // A paint stroke's eye, blend mode and duration bar (AE).
                 let stroke = crate::session::group_prim(id).filter(|p| {
@@ -831,16 +850,25 @@ impl TimelinePanel {
                         *open,
                     );
                 if twirl.clicked() {
+                    let reveal = self.opened_by(layer, id, &session.lock());
+                    if let Some(reveal) = reveal {
+                        if *open {
+                            self.closed.insert(id.clone(), reveal);
+                        } else {
+                            self.closed.remove(id);
+                            let mut s = session.lock();
+                            let inner = crate::reveal::open_group(stage, &mut s, layer, id);
+                            let inner = inner.into_iter().map(|id| (id, reveal.clone()));
+                            self.closed.extend(inner);
+                        }
                     // AE: Cmd/Ctrl-click twirls the group and all inside it.
-                    if ui.input(|i| i.modifiers.command) {
+                    } else if ui.input(|i| i.modifiers.command) {
                         self.toggle_all(stage, layer, id);
                     } else {
                         self.toggle(id);
                     }
                 }
                 let selected = session.lock().selected_groups.contains(id);
-                let effect = crate::session::group_prim(id)
-                    .filter(|p| bae_motion::effect::layer_of_effect(p).is_some());
                 let name = ui
                     .interact(
                         Rect::from_min_max(
@@ -848,12 +876,9 @@ impl TimelinePanel {
                             pos2(l + cols.x(Column::Switches), rect.bottom()),
                         ),
                         rid("group_name"),
-                        // Effect rows drag (reorder, copy onto another layer).
-                        if effect.is_some() {
-                            Sense::click_and_drag()
-                        } else {
-                            Sense::click()
-                        },
+                        // Effect rows drag (reorder, copy onto another layer);
+                        // any item to Effects & Presets, to be saved there.
+                        Sense::click_and_drag(),
                     )
                     .labeled_toggle(
                         egui::WidgetType::SelectableLabel,
@@ -897,6 +922,15 @@ impl TimelinePanel {
                             );
                         }
                     }
+                }
+                // A mask, a shape, a text animator; Transform, Effects and the
+                // like stay (AE).
+                if effect.is_none() && crate::session::group_prim(id).is_some() {
+                    crate::drag_feedback::source(
+                        &name,
+                        || crate::drag_feedback::Ghost::of(&name, 1),
+                        || crate::presets::save::Part::Group(id.clone()),
+                    );
                 }
                 if name.clicked() && ui.input(|i| i.modifiers.alt && i.modifiers.shift) {
                     // AE: Alt/Opt+Shift-click hides the group from the outline.
@@ -1043,8 +1077,8 @@ impl TimelinePanel {
                     .enumerate()
                     {
                         let b = Rect::from_min_size(
-                            pos2(left + 18.0 * i as f32, rect.top() + 2.0),
-                            vec2(16.0, ROW_H - 4.0),
+                            pos2(left + 18.0 * i as f32, rect.top()),
+                            vec2(18.0, ROW_H),
                         );
                         let sense = if on { Sense::click() } else { Sense::hover() };
                         let bresp = ui
@@ -1055,7 +1089,7 @@ impl TimelinePanel {
                             )
                             .on_hover_text(tr(title));
                         ui.painter().text(
-                            b.center(),
+                            pos2(b.left() + 8.0, b.center().y),
                             Align2::CENTER_CENTER,
                             sign,
                             theme::body(),
@@ -1087,8 +1121,8 @@ impl TimelinePanel {
                         "Animate:"
                     };
                     let b = Rect::from_min_size(
-                        pos2(l + cols.x(Column::Switches) + 4.0, rect.top() + 2.0),
-                        vec2(72.0, ROW_H - 4.0),
+                        pos2(l + cols.x(Column::Switches) + 4.0, rect.top()),
+                        vec2(72.0, ROW_H),
                     );
                     let bresp = ui.interact(b, rid("animate"), Sense::click()).labeled(
                         egui::WidgetType::Button,
@@ -1185,6 +1219,7 @@ impl TimelinePanel {
             .unwrap_or_default();
         let animated = spec.is_animated();
         let key_now = query::to_key_time(stage, path, now);
+        let locked = query::locked_layer_of(stage, path).is_some();
         let id = ui.id().with(("prop", path.as_str(), attr));
         // What screen readers call this property: layer, shape group (when the
         // property is not on the layer itself), property (issue #128).
@@ -1195,88 +1230,87 @@ impl TimelinePanel {
         };
         let prop_name = bae_ui::a11y::context(&[layer_ctx, &group, tr(label)]);
         // Keyframe navigator (A/V columns).
+        let nav_column = match cols.visible(Column::Keys) {
+            true => Column::Keys,
+            false => Column::Av,
+        };
         if animated && (cols.visible(Column::Keys) || cols.visible(Column::Av)) {
             let nav = Rect::from_min_size(
-                pos2(
-                    l + cols.x(if cols.visible(Column::Keys) {
-                        Column::Keys
-                    } else {
-                        Column::Av
-                    }),
-                    rect.top() + 1.0,
-                ),
+                pos2(l + cols.x(nav_column), rect.top() + 1.0),
                 vec2(3.0 * 13.0, ROW_H - 2.0),
             );
-            let has_prev = spec.keyframes.range(..key_now).next_back().is_some();
-            let has_next = spec.keyframes.range(key_now + Time(1)..).next().is_some();
-            let on_key = spec.keyframes.contains_key(&key_now);
+            // (One less than half a frame away is this frame's, the arrows go past it.)
+            let here = query::key_near(stage, path, &spec.keyframes, key_now);
+            let (from, to) = (
+                key_now.min(here.unwrap_or(key_now)),
+                key_now.max(here.unwrap_or(key_now)),
+            );
+            let prev = spec.keyframes.range(..from).next_back().map(|(t, _)| *t);
+            let next = spec.keyframes.range(to + Time(1)..).next().map(|(t, _)| *t);
+            let (has_prev, on_key, has_next) = (prev.is_some(), here.is_some(), next.is_some());
+            let diamond = nav.min.x + 13.0..=nav.min.x + 26.0;
+            let diamond = Rect::from_x_y_ranges(diamond, rect.y_range());
+            let on_key = match locked {
+                true => on_key,
+                false => self.sweep(ui, diamond, Swept::Key, path, attr, on_key),
+            };
             let mut child =
                 ui.new_child(egui::UiBuilder::new().max_rect(nav).id_salt(id.with("nav")));
             match widgets::keyframe_nav_for(&mut child, has_prev, on_key, has_next, &prop_name) {
-                Some(KeyNav::Prev) => {
-                    if let Some((t, _)) = spec.keyframes.range(..key_now).next_back() {
-                        session
-                            .lock()
-                            .set_time(info, query::to_comp_time(stage, path, *t));
-                    }
-                }
-                Some(KeyNav::Next) => {
-                    if let Some((t, _)) = spec.keyframes.range(key_now + Time(1)..).next() {
-                        session
-                            .lock()
-                            .set_time(info, query::to_comp_time(stage, path, *t));
+                Some(to @ (KeyNav::Prev | KeyNav::Next)) => {
+                    if let Some(t) = if to == KeyNav::Prev { prev } else { next } {
+                        let at = query::to_comp_time(stage, path, t);
+                        session.lock().set_time(info, info.nearest_frame(at));
                     }
                 }
                 Some(KeyNav::Toggle) => {
-                    if on_key {
-                        cx.invoke_with(
-                            "key.delete",
-                            json!({"keys": [KeyRef::new(path.clone(), attr, key_now)]}),
-                        );
-                    } else if let Some(v) =
-                        common::current_value(self.eval.get(cx.stage), stage, path, attr, now)
-                    {
-                        cx.invoke_with(
-                            "attr.set_at",
-                            json!({"path": path, "attr": attr, "time": key_now, "value": v}),
-                        );
-                    }
+                    // AE: one of several selected layers answers for all of them.
+                    let peers = common::edit_peers(stage, session, path, attr);
+                    let props = std::iter::once(path).chain(&peers).map(|p| (p, attr));
+                    common::set_keys_here(cx, props, !on_key, now);
                 }
                 None => {}
             }
         }
-        // Stopwatch + name.
-        let x = l + indent(cols, row.depth);
+        // Stopwatch + name; with keyframes the Graph Editor Set switch between
+        // them needs its room as well.
+        let mut x = indent(cols, row.depth);
+        if animated {
+            x = x.min((values_x(cols) - 46.0).max(cols.x(Column::Name)));
+        }
+        let x = l + x;
         let sw = Rect::from_center_size(pos2(x + 6.0, cy), vec2(16.0, 16.0));
-        let mut on = animated;
         let mut child = ui.new_child(egui::UiBuilder::new().max_rect(sw).id_salt(id.with("sw")));
         // Another Project item in this pre-comp layer only.
         let media = bae_model::essential::media_property(stage, path, attr);
+        // (Nor has an effect's layer one in AE.)
         let animatable = media.is_none()
+            && (animated || crate::effects::layer_stage(stage, path, attr).is_none())
             && stage
                 .prim(path)
                 .is_some_and(|v| bae_model::schema::is_animatable(v.prim_type(), attr));
+        #[cfg(test)]
+        self.last_swept.push((
+            path.clone(),
+            attr.to_owned(),
+            Rect::from_center_size(
+                pos2(l + cols.x(nav_column) + 19.5, cy),
+                vec2(13.0, rect.height()),
+            ),
+            sw,
+        ));
+        let mut on = animated;
+        if animatable && !locked && !ui.input(|i| i.modifiers.alt) {
+            on = self.sweep(ui, sw, Swept::Stopwatch, path, attr, animated);
+        }
         if animatable && widgets::stopwatch_for(&mut child, &mut on, &prop_name).clicked() {
             if ui.input(|i| i.modifiers.alt) {
-                // Alt+click: add (or remove) an expression.
-                let source = if spec.expression.is_some() {
-                    None
-                } else {
-                    Some(crate::expr::default_expression(stage, path, attr))
-                };
-                if source.is_some() {
-                    session.lock().focus_expression =
-                        Some((path.clone(), attr.to_owned(), std::time::Instant::now()));
-                }
-                cx.invoke_with(
-                    "attr.set_expression",
-                    json!({"path": path, "attr": attr, "source": source}),
-                );
+                crate::expr::add_or_remove(cx, session, path, attr);
             } else {
-                cx.invoke_with(
-                    "attr.set_animated",
-                    json!({"path": path, "attr": attr, "animated": !animated, "time": key_now}),
-                );
+                // AE: one of several selected layers answers for all of them.
+                let peers = common::edit_peers(stage, session, path, attr);
+                let props = std::iter::once(path).chain(&peers).map(|p| (p, attr));
+                common::set_stopwatches(cx, props, !animated, now);
             }
         }
         let name_color = if spec.expression.is_some() {
@@ -1284,14 +1318,56 @@ impl TimelinePanel {
         } else {
             color::TEXT
         };
-        // Graph Editor Set switch (animated properties), left of the stopwatch so the
-        // stopwatch stays next to the name as in AE.
+        // Beside the stopwatch, each takes its cell of the row whole: a click
+        // between two of them is not one on an empty place.
+        let cell = |from: f32, to: f32| {
+            Rect::from_min_max(pos2(x + from, rect.top()), pos2(x + to, rect.bottom()))
+        };
+        // The arrow of an expression, left of the stopwatch: its text (AE).
         let id_pair = (path.clone(), attr.to_owned());
+        if spec.expression.is_some() {
+            let open = session.lock().open_expressions.contains(&id_pair);
+            let tw = Rect::from_center_size(pos2(x - 8.0, cy), vec2(12.0, 12.0));
+            icons::paint(
+                ui.painter(),
+                tw,
+                if open {
+                    Icon::ChevronDown
+                } else {
+                    Icon::ChevronRight
+                },
+                color::ICON,
+            );
+            let twirl = ui
+                .interact(cell(-17.0, -2.0), id.with("expression"), Sense::click())
+                .labeled_toggle(
+                    egui::WidgetType::CollapsingHeader,
+                    &bae_ui::a11y::context(&[&prop_name, tr("Expression Text")]),
+                    open,
+                );
+            #[cfg(test)]
+            self.last_arrows
+                .push((path.clone(), attr.to_owned(), tw.center()));
+            if twirl.clicked() {
+                let mut s = session.lock();
+                if !s.open_expressions.remove(&id_pair) {
+                    s.open_expressions.insert(id_pair.clone());
+                }
+            }
+        }
+        // Graph Editor Set switch (animated properties), between the stopwatch
+        // and the name.
+        let mut before_name = 14.0;
         if animated {
-            let gs = Rect::from_center_size(pos2(x - 8.0, cy), vec2(14.0, 14.0));
+            let gs = Rect::from_center_size(pos2(x + 22.0, cy), vec2(14.0, 14.0));
+            before_name = 30.0;
             let on = session.lock().graph_set.contains(&id_pair);
             let resp = ui
-                .interact(gs, id.with("graph_set"), Sense::click())
+                .interact(
+                    cell(14.0, before_name),
+                    id.with("graph_set"),
+                    Sense::click(),
+                )
                 .labeled_toggle(
                     egui::WidgetType::Checkbox,
                     &bae_ui::a11y::context(&[&prop_name, tr("Graph Editor Set")]),
@@ -1318,22 +1394,23 @@ impl TimelinePanel {
                 }
             }
         }
+        let name_x = x + if animated { 32.0 } else { 18.0 };
         // The values keep their place, the name gives way to them (AE).
         let marks = crate::origin::Marks::of(cx, path, attr);
         let name_text = widgets::clipped_name(
             &before_values(ui.painter(), cols, rect),
-            pos2(x + 18.0, cy),
+            pos2(name_x, cy),
             label,
             theme::body(),
             name_color,
-            l + values_x(cols) - x - 18.0 - marks.width(),
+            l + values_x(cols) - name_x - marks.width(),
         );
         // Clicking the name selects the property and its keyframes (AE); Shift or
         // Cmd/Ctrl adds it.
         let name_rect = Rect::from_min_max(
-            pos2(x + 16.0, rect.top()),
+            pos2(x + before_name, rect.top()),
             pos2(
-                (l + cols.x(Column::Switches) - 2.0).max(x + 22.0),
+                (l + cols.x(Column::Switches) - 2.0).max(name_x + 4.0),
                 rect.bottom(),
             ),
         );
@@ -1351,20 +1428,17 @@ impl TimelinePanel {
             name_rect.right() - 5.0,
             id.with("origin"),
         );
-        // Dragged to the Essential Graphics panel, it is published there.
-        if !attr.starts_with(bae_model::essential::OVERRIDE_PREFIX)
-            && bae_motion::essential::can_publish(stage, path, attr)
-        {
-            crate::drag_feedback::source(
-                &nresp,
-                || crate::drag_feedback::Ghost::of(&nresp, 1),
-                || crate::essential_graphics::PropDrag {
-                    path: path.clone(),
-                    attr: attr.to_owned(),
-                    label: prop_name.clone(),
-                },
-            );
-        }
+        // Dragged to the Essential Graphics panel, it is published there; to
+        // Effects & Presets, it is saved in a preset.
+        crate::drag_feedback::source(
+            &nresp,
+            || crate::drag_feedback::Ghost::of(&nresp, 1),
+            || crate::essential_graphics::PropDrag {
+                path: path.clone(),
+                attr: attr.to_owned(),
+                label: prop_name.clone(),
+            },
+        );
         let hide = nresp.clicked() && ui.input(|i| i.modifiers.alt && i.modifiers.shift);
         if hide {
             // AE: Alt/Opt+Shift-click hides the property from the outline.
@@ -1411,11 +1485,10 @@ impl TimelinePanel {
             });
         }
         // Value.
-        let value = session
-            .lock()
-            .preview_value(path, attr)
-            .cloned()
-            .or_else(|| common::current_value(self.eval.get(cx.stage), stage, path, attr, now));
+        let eval = self.eval.get(cx.stage);
+        let value = common::shown_value(eval, stage, session, path, attr, now);
+        let of = stage.prim(path).and_then(|v| v.prim_type().cloned());
+        let is_mask = attr == "path" && of == Some(bae_model::PrimType::MASK);
         if let Some(media) = &media {
             let vr = Rect::from_min_max(
                 pos2(l + cols.x(Column::Switches), rect.top()),
@@ -1466,8 +1539,9 @@ impl TimelinePanel {
                     .id_salt(id.with("val")),
             );
             common::clone_source_picker(&mut child, cx, path, id.with("source"));
-        } else if attr == "colors" {
-            // A gradient's Colors: AE's "Edit Gradient..." opens the editor.
+        } else if attr == "colors" || is_mask {
+            // A gradient's Colors: AE's "Edit Gradient..." opens the editor; a mask's
+            // Mask Path: "Shape..." opens the Mask Shape dialog.
             let vr = Rect::from_min_max(
                 pos2(l + cols.x(Column::Switches), rect.top()),
                 pos2(l + cols.end - 2.0, rect.bottom()),
@@ -1478,16 +1552,23 @@ impl TimelinePanel {
                     .layout(egui::Layout::left_to_right(egui::Align::Center))
                     .id_salt(id.with("val")),
             );
-            if widgets::link(&mut child, tr("Edit Gradient..."))
+            let opens = tr(["Edit Gradient...", "Shape..."][usize::from(is_mask)]);
+            if widgets::link(&mut child, opens)
                 .labeled(egui::WidgetType::Button, &prop_name)
                 .clicked()
                 && query::locked_layer_of(stage, path).is_none()
             {
-                crate::dialogs::gradient_editor(cx, std::slice::from_ref(path), now);
+                let these = std::slice::from_ref(path);
+                if is_mask {
+                    let kind = crate::dialogs::MaskKind::Shape;
+                    crate::dialogs::mask_value(cx, &info.path, these, now, kind);
+                } else {
+                    crate::dialogs::gradient_editor(cx, these, now);
+                }
             }
         } else if let Some(value) = value {
-            // AE: Scale's and Size's chain opens the Switches column, the
-            // value after it.
+            // AE: Scale's, Size's and Mask Feather's chain opens the Switches column,
+            // the value after it.
             let chained = query::chain_attr(stage, path, attr).is_some();
             let mut vr = Rect::from_min_max(
                 pos2(l + cols.x(Column::Switches), rect.top()),
@@ -1553,6 +1634,55 @@ impl TimelinePanel {
                 ) {
                     Some(i) if i + 1 != cur => {
                         common::Edit::Commit(bae_model::Value::Int(i as i64 + 1))
+                    }
+                    _ => common::Edit::None,
+                }
+            } else if matches!(
+                value,
+                bae_model::Value::PrimRef(_) | bae_model::Value::String(_)
+            ) && let Some((menu, first)) = crate::effects::layer_stage(stage, path, attr)
+            {
+                // An effect's layer: AE has its two menus here too.
+                let layers = crate::effects::layer_choices(stage, path);
+                let at = value.as_prim_ref();
+                let at = at.and_then(|p| layers.iter().position(|(l, _)| l == p));
+                let none = tr("None");
+                let items: Vec<Option<&str>> = [Some(none), None]
+                    .into_iter()
+                    .chain(layers.iter().map(|(_, name)| Some(name.as_str())))
+                    .collect();
+                const WIDTH: f32 = 78.0;
+                let picked = widgets::list_dropdown(
+                    &mut child,
+                    id.with("fx_layer"),
+                    at.map_or(none, |i| layers[i].1.as_str()),
+                    Some(at.map_or(0, |i| i + 2)),
+                    &items,
+                    WIDTH,
+                    &prop_name,
+                );
+                let set = common::current_value(self.eval.get(cx.stage), stage, path, &menu, now);
+                let read = set.map_or(first, |v| crate::effects::stage_number(Some(v))) as usize;
+                let stages = bae_model::effect::LAYER_STAGES.map(|s| Some(tr(s)));
+                let how = widgets::list_dropdown(
+                    &mut child,
+                    id.with("fx_layer_stage"),
+                    stages[read - 1].unwrap_or_default(),
+                    Some(read - 1),
+                    &stages,
+                    WIDTH,
+                    &prop_name,
+                );
+                if let Some(i) = how.filter(|i| i + 1 != read) {
+                    let to = common::Edit::Commit(bae_model::Value::Int(i as i64 + 1));
+                    common::apply_edit(cx, session, path, &menu, now, to);
+                }
+                match picked {
+                    Some(0) if at.is_some() => {
+                        common::Edit::Commit(bae_model::Value::String(String::new()))
+                    }
+                    Some(i) if i >= 2 && at != Some(i - 2) => {
+                        common::Edit::Commit(bae_model::Value::PrimRef(layers[i - 2].0.clone()))
                     }
                     _ => common::Edit::None,
                 }
@@ -1667,7 +1797,7 @@ impl TimelinePanel {
                     &value,
                     dims,
                     &prop_name,
-                    expression,
+                    common::under_expression(stage, path, attr, now, &value).as_ref(),
                     common::NumStyle {
                         unlinked: chained && !query::constrained(stage, path, attr),
                         range: common::value_range(stage, path, attr),
@@ -1754,8 +1884,12 @@ impl TimelinePanel {
             // Switches column: Enable Expression (= / ≠), pick whip.
             let ix = l + cols.x(Column::Switches);
             let eq = Rect::from_center_size(pos2(ix + SW / 2.0, cy), vec2(16.0, 16.0));
+            // (Side by side and as high as the row, so there is nothing between them.)
+            let cell = |from: f32, to: f32| {
+                Rect::from_min_max(pos2(ix + from, rect.top()), pos2(ix + to, rect.bottom()))
+            };
             let resp = ui
-                .interact(eq, id.with("on"), Sense::click())
+                .interact(cell(-0.5, 16.5), id.with("on"), Sense::click())
                 .labeled_toggle(
                     egui::WidgetType::Checkbox,
                     &bae_ui::a11y::context(&[&name, tr("Enable Expression")]),
@@ -1782,10 +1916,12 @@ impl TimelinePanel {
             let whip = Rect::from_center_size(pos2(ix + SW * 1.5 + 2.0, cy), vec2(14.0, 14.0));
             icons::paint(ui.painter(), whip, Icon::Pickwhip, color::ICON);
             let tip = tr("Expression pick whip (insert reference to target)");
-            let wresp = ui.interact(whip, id.with("whip"), Sense::drag()).labeled(
-                egui::WidgetType::Button,
-                &bae_ui::a11y::context(&[&name, tip]),
-            );
+            let wresp = ui
+                .interact(cell(16.5, 32.5), id.with("whip"), Sense::drag())
+                .labeled(
+                    egui::WidgetType::Button,
+                    &bae_ui::a11y::context(&[&name, tip]),
+                );
             #[cfg(test)]
             self.last_expr
                 .push((path.clone(), attr.to_owned(), eq.center(), whip.center()));
@@ -1810,10 +1946,12 @@ impl TimelinePanel {
             let mr = Rect::from_center_size(pos2(ix + SW * 2.5 + 4.0, cy), vec2(16.0, 16.0));
             icons::paint(ui.painter(), mr, Icon::PlayCircle, color::ICON);
             let mtip = tr("Expression language menu");
-            let mresp = ui.interact(mr, id.with("lang"), Sense::click()).labeled(
-                egui::WidgetType::Button,
-                &bae_ui::a11y::context(&[&name, mtip]),
-            );
+            let mresp = ui
+                .interact(cell(32.5, 50.0), id.with("lang"), Sense::click())
+                .labeled(
+                    egui::WidgetType::Button,
+                    &bae_ui::a11y::context(&[&name, mtip]),
+                );
             if ui.input(|i| i.pointer.primary_pressed()) && mresp.contains_pointer() {
                 self.lang_press = Some((path.clone(), attr.to_owned(), self.caret(path, attr)));
             }
@@ -1903,8 +2041,10 @@ impl TimelinePanel {
             state.store(ui.ctx(), field_id);
             ui.memory_mut(|m| m.request_focus(field_id));
         }
-        // Keypad Enter ends editing (Return adds a line).
+        // Keypad Enter ends editing (Return adds a line), but for an open
+        // completion it writes that (AE).
         let keypad = ui.memory(|m| m.has_focus(field_id))
+            && !crate::expr_menu::assist::has_list(ui, field_id)
             && ui.input_mut(|i| bae_ui::keymap::consume_pad_enter(i, egui::Modifiers::NONE));
         let shown = crate::expr_menu::assist::show(
             ui,
@@ -2162,8 +2302,8 @@ fn paint_guide_mark(painter: &egui::Painter, c: egui::Pos2) {
 
 /// The layer's type as AE 26 shows it before the name: T for text, a star for
 /// shapes, the color of a solid (a white one for adjustment layers), a hollow
-/// square for nulls, the comp or footage icon (colour bars for footage whose
-/// file is `missing` or cannot be read).
+/// square for nulls, the comp icon or that of what the footage is (colour bars for footage
+/// whose file is `missing` or cannot be read).
 fn paint_layer_type(
     painter: &egui::Painter,
     stage: &bae_model::Stage,
@@ -2211,7 +2351,11 @@ fn paint_layer_type(
         "pre_comp" => icons::paint(painter, square.expand(2.0), Icon::Composition, color::ICON),
         "footage" if missing => crate::footage_status::paint_icon(painter, square.expand(1.0)),
         "footage" | "audio" => {
-            icons::paint(painter, square.expand(2.0), Icon::Footage, color::ICON)
+            let source = stage.prim(layer);
+            let source = source.and_then(|l| l.value("source")?.as_prim_ref().cloned());
+            if let Some(item) = source.and_then(|s| stage.prim(&s)) {
+                crate::item_icon::Media::of(&item).paint(painter, square.expand(2.0));
+            }
         }
         _ => {}
     }

@@ -8,6 +8,7 @@
 //! `proposal.reject` commands like any other change.
 
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use bae_model::Stage;
 use egui::{RichText, Ui};
@@ -45,9 +46,11 @@ pub struct AgentActivity {
 #[derive(Clone, Debug, PartialEq)]
 pub struct ProposedPrim {
     pub path: String,
+    /// Where it is, by the names people see ([`crate::names::place`]).
+    pub place: String,
     /// The agent created it (rather than overriding an existing prim).
     pub created: bool,
-    /// Attributes with proposed values.
+    /// The attributes with proposed values, as the Timeline names them.
     pub attrs: Vec<String>,
 }
 
@@ -56,6 +59,8 @@ pub struct ProposedPrim {
 #[derive(Clone, Debug, PartialEq)]
 pub struct TakenOver {
     pub path: String,
+    /// Where it is, by the names people see.
+    pub place: String,
     /// The attribute's name as the Timeline shows it.
     pub label: String,
 }
@@ -66,6 +71,8 @@ pub struct TakenOver {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Kept {
     pub path: String,
+    /// Where it is, by the names people see.
+    pub place: String,
     pub attr: String,
     /// The attribute's name as the Timeline shows it.
     pub label: String,
@@ -154,11 +161,59 @@ fn feed(cx: &PanelContext<'_>) -> Option<Arc<dyn AgentFeed>> {
     cx.resources.get::<Arc<dyn AgentFeed>>().cloned()
 }
 
+pub(crate) const CONNECT_PROMPT: &str = "Connect to the project I have open in BAE via MCP. If needed, use the stdio configuration below. Call stage_describe and selection_get, then summarize the active composition, current time and selected layers. Do not edit or save the project. If you cannot connect, tell me how to set up the connection.";
+
+/// The CLI locates the running endpoint itself. Include only the executable
+/// and the optional portable root, never endpoint credentials or project data.
+fn connection_prompt(executable: &str, home: Option<&str>) -> String {
+    let mut server = serde_json::json!({"command": executable, "args": ["mcp", "--attach"]});
+    if let Some(home) = home {
+        server["env"] = serde_json::json!({"BAE_HOME": home});
+    }
+    format!("{}\n\n{server}", tr(CONNECT_PROMPT))
+}
+
+fn current_prompt() -> Option<String> {
+    let executable = std::env::current_exe().ok()?;
+    let root = std::env::var_os("BAE_HOME").filter(|v| !v.is_empty());
+    let root = root.map(std::path::absolute).transpose().ok()?;
+    let home = match root.as_deref() {
+        Some(path) => Some(path.to_str()?),
+        None => None,
+    };
+    Some(connection_prompt(executable.to_str()?, home))
+}
+
 /// "Agent Activity" (`"agent_activity"`).
 #[derive(Default)]
 pub struct ActivityPanel {
     entries: Vec<AgentActivity>,
     errors_only: bool,
+    copied_at: Option<Instant>,
+}
+
+impl ActivityPanel {
+    fn copy_prompt(&mut self, ui: &mut Ui, cx: &mut PanelContext<'_>, listening: bool) {
+        let feedback = Duration::from_secs(2);
+        let copied = listening && self.copied_at.is_some_and(|at| at.elapsed() < feedback);
+        let label = if copied {
+            tr("Prompt Copied")
+        } else {
+            tr("Copy Prompt")
+        };
+        let button = ui.add_enabled(listening, egui::Button::new(label))
+            .on_hover_text(tr("Paste into your agent to connect and inspect the current project. Includes local paths."))
+            .on_disabled_hover_text(tr("Enable MCP to copy the connection prompt."));
+        if button.clicked() {
+            if let Some(prompt) = current_prompt() {
+                ui.ctx().copy_text(prompt);
+                self.copied_at = Some(Instant::now());
+                ui.ctx().request_repaint_after(feedback);
+            } else {
+                cx.notice(tr("Could not determine the BAE launch path."));
+            }
+        }
+    }
 }
 
 /// Entries kept in the panel.
@@ -184,7 +239,12 @@ impl Panel for ActivityPanel {
                     endpoint_header(ui, cx, status);
                     ui.add_space(4.0);
                 }
-                crate::widgets::checkbox(ui, &mut self.errors_only, tr("Only Errors"));
+                ui.horizontal_wrapped(|ui| {
+                    crate::widgets::checkbox(ui, &mut self.errors_only, tr("Only Errors"));
+                    if let Some(status) = &endpoint {
+                        self.copy_prompt(ui, cx, status.port.is_some());
+                    }
+                });
                 ui.add_space(4.0);
                 if self.entries.is_empty() {
                     ui.weak(tr("No agent activity yet."));
@@ -285,7 +345,7 @@ impl ProposalsPanel {
             }
             ui.label(RichText::new(&p.agent).color(color::ACCENT));
             ui.label(
-                RichText::new(format!("{} {}", p.prims.len(), tr("prims")))
+                RichText::new(format!("{} {}", p.prims.len(), tr("items")))
                     .size(10.5)
                     .color(color::TEXT_DIM),
             );
@@ -313,10 +373,10 @@ impl ProposalsPanel {
                     tr("Changed")
                 };
                 ui.label(RichText::new(badge).size(10.0).color(color::TEXT_DIM));
-                ui.label(RichText::new(&prim.path).color(color::TEXT_STRONG));
+                ui.label(RichText::new(&prim.place).color(color::TEXT_STRONG));
                 if !prim.attrs.is_empty() {
                     ui.label(
-                        RichText::new(prim.attrs.join(", "))
+                        RichText::new(prim.attrs.join(tr(", ")))
                             .size(10.5)
                             .color(color::TEXT_DIM),
                     );
@@ -340,7 +400,7 @@ impl ProposalsPanel {
                         .size(10.0)
                         .color(color::TEXT_DIM),
                 );
-                ui.label(RichText::new(&k.path).color(color::TEXT_STRONG));
+                ui.label(RichText::new(&k.place).color(color::TEXT_STRONG));
                 ui.label(RichText::new(&k.label).size(10.5).color(color::TEXT_DIM));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     let params = serde_json::json!({
@@ -363,7 +423,7 @@ impl ProposalsPanel {
                         .size(10.0)
                         .color(color::TEXT_DIM),
                 );
-                ui.label(RichText::new(&t.path).color(color::TEXT_DIM));
+                ui.label(RichText::new(&t.place).color(color::TEXT_DIM));
                 ui.label(RichText::new(&t.label).size(10.5).color(color::TEXT_DIM));
             });
         }
@@ -387,6 +447,65 @@ mod tests {
     use bae_model::AuthorId;
     use std::sync::Mutex;
 
+    #[test]
+    fn prompt_config_only_uses_the_executable_and_portable_root() {
+        let exe = r"C:\BAE Test\bae.exe";
+        for root in [None, Some(r"D:\试用版\home")] {
+            let prompt = connection_prompt(exe, root);
+            let (request, config) = prompt.split_once("\n\n").unwrap();
+            assert!(request.contains("stage_describe") && request.contains("selection_get"));
+            let server: serde_json::Value = serde_json::from_str(config).unwrap();
+            let mut expected = serde_json::json!({"command": exe, "args": ["mcp", "--attach"]});
+            if let Some(root) = root {
+                expected["env"] = serde_json::json!({"BAE_HOME": root});
+            }
+            assert_eq!(server, expected);
+        }
+    }
+
+    #[test]
+    fn copy_prompt_only_writes_to_the_clipboard_while_listening() {
+        let ctx = crate::testing::ctx_with_fonts();
+        let id = PanelId::new("agent_activity");
+        let (stage, author) = (Stage::new(), AuthorId::system());
+        let (resources, mut requests) = (Resources::new(), PanelRequests::default());
+        let mut cx = PanelContext::new(&id, "", &stage, &author, &resources, &mut requests);
+        let mut panel = ActivityPanel::default();
+        for listening in [false, true] {
+            let mut pos = egui::Pos2::ZERO;
+            let mut first = ctx.run_ui(egui::RawInput::default(), |ui| {
+                panel.copy_prompt(ui, &mut cx, listening);
+                pos = ui.min_rect().center();
+            });
+            first.textures_delta.clear();
+            let mut input = egui::RawInput::default();
+            input.events.push(egui::Event::PointerMoved(pos));
+            for pressed in [true, false] {
+                input.events.push(egui::Event::PointerButton {
+                    pos,
+                    pressed,
+                    button: egui::PointerButton::Primary,
+                    modifiers: Default::default(),
+                });
+            }
+            let mut out = ctx.run_ui(input, |ui| panel.copy_prompt(ui, &mut cx, listening));
+            out.textures_delta.clear();
+            let copied = out
+                .platform_output
+                .commands
+                .iter()
+                .find_map(|cmd| match cmd {
+                    egui::OutputCommand::CopyText(text) => Some(text.as_str()),
+                    _ => None,
+                });
+            assert_eq!(
+                copied,
+                listening.then(|| current_prompt().unwrap()).as_deref()
+            );
+            assert_eq!(panel.copied_at.is_some(), listening);
+        }
+    }
+
     struct Fake {
         calls: Mutex<Vec<AgentActivity>>,
     }
@@ -404,6 +523,7 @@ mod tests {
                 agent: "claude".into(),
                 prims: vec![ProposedPrim {
                     path: "/Comp1".into(),
+                    place: "Comp 1".into(),
                     created: true,
                     attrs: vec![],
                 }],
@@ -466,10 +586,12 @@ mod tests {
                 prims: vec![],
                 taken_over: vec![TakenOver {
                     path: "/comps/c/layers/title".into(),
+                    place: "Comp 1 ▸ Title".into(),
                     label: "Position".into(),
                 }],
                 kept: vec![Kept {
                     path: "/comps/c/layers/title".into(),
+                    place: "Comp 1 ▸ Title".into(),
                     attr: "transform:scale".into(),
                     label: "Scale".into(),
                 }],
@@ -513,6 +635,9 @@ mod tests {
             "{shown:?}"
         );
         assert!(shown.iter().any(|t| t == "Position"), "{shown:?}");
+        // By the names people see, not by the path.
+        assert!(shown.iter().any(|t| t == "Comp 1 ▸ Title"), "{shown:?}");
+        assert!(!shown.iter().any(|t| t.contains('/')), "{shown:?}");
         for text in [
             tr("Changed After Proposal"),
             "Scale",

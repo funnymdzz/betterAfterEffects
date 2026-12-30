@@ -91,6 +91,8 @@ pub struct ScriptWindow {
     pub script: Arc<str>,
     /// When it began to wait, or to run ([`Self::is_running`]).
     pub since: Instant,
+    /// The undo step it is at: a menu command it runs joins it.
+    pub step: UndoGroup,
 }
 
 impl ScriptWindow {
@@ -292,6 +294,7 @@ impl ScriptWindows {
                 let _ = requests.send(Request::Done(result));
             })
             .map_err(|e| e.to_string())?;
+        let undo = RunUndo::new();
         let window = ScriptWindow {
             id,
             panel,
@@ -300,6 +303,7 @@ impl ScriptWindows {
             images: Arc::default(),
             script: state.report.name.as_str().into(),
             since: Instant::now(),
+            step: undo.group,
         };
         let worker = Worker {
             events: send,
@@ -312,7 +316,7 @@ impl ScriptWindows {
             Waiting {
                 worker,
                 window,
-                undo: RunUndo::new(),
+                undo,
                 limit,
                 unfinished: None,
                 later: Vec::new(),
@@ -367,6 +371,7 @@ impl ScriptWindows {
         let kind = script.window.tree["type"].as_str();
         if !matches!(kind, Some("dialog" | "application")) && script.undo.state.depth == 0 {
             script.undo = RunUndo::new();
+            script.window.step = script.undo.group;
         }
         if kind != Some("application") {
             script.window.behind = Some(script.window.tree.clone());
@@ -387,6 +392,7 @@ impl ScriptWindows {
         state.scope = script.worker.scope.clone();
         state.window = Some(script.window.id);
         state.tx.join_undo_group(script.undo.group);
+        state.step = Some(script.undo.group);
         state.undo = script.undo.state;
         let start = Instant::now();
         let (mut part, mut quiet) = (ALONE, ALONE);

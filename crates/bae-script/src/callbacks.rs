@@ -203,6 +203,196 @@ fn a_panel_and_a_window_work_after_their_script_ended() {
     assert!(all.iter().all(|shown| *shown == all[0]));
 }
 
+/// What `onDraw` draws goes with the control, drawn again when the pointer comes and presses;
+/// listeners hear where that was.
+#[test]
+fn a_script_draws_its_controls() {
+    let source = r#"var w = new Window("palette", "T"), b = w.add("button", undefined, "Go"), said = [];
+        b.preferredSize = [90, 30];
+        b.onDraw = function (state) {
+            with (this) {
+                graphics.newPath(); graphics.rectPath(0, 0, size[0], size[1]);
+                graphics.fillPath(graphics.newBrush(graphics.BrushType.SOLID_COLOR, state.mouseOver ? [1, 0, 0, 1] : [0, 0, 1]));
+                graphics.newPath(); graphics.moveTo(5, 5); graphics.lineTo(10, 15);
+                graphics.strokePath(graphics.newPen(graphics.PenType.SOLID_COLOR, [1, 1, 1, 0.5], 2));
+                if (state.leftButtonPressed) graphics.drawOSControl();
+                graphics.drawString(text, graphics.newPen(graphics.PenType.SOLID_COLOR, [1, 1, 1, 1], 1), 8, 6, ScriptUI.newFont("Arial", "BOLD", 14));
+            }
+        };
+        b.addEventListener("mousedown", function (e) { said.push(e.type + e.clientX + "," + e.clientY); });
+        b.addEventListener("mouseup", function (e) { said.push(e.type); });
+        b.onClick = function () { alert(said.join() + " " + String(this.graphics.measureString("Go")[1] > 10)); };
+        var title = w.add("statictext", undefined, "Title"); title.graphics.font = ScriptUI.newFont("Arial", ScriptUI.FontStyle.BOLD, 24);
+        w.add("edittext").graphics.font = ScriptUI.newFont("Arial-ItalicMT:10");
+        var broken = w.add("group"); broken.onDraw = function () { nothing.at.all; };
+        w.show();"#;
+    let mut desk = Desk::new(false);
+    let opened = desk.run(json!({"source": source, "interactive": true}));
+    assert_eq!(opened.error, None);
+    let title = desk.control("statictext");
+    assert_eq!(
+        title["font"],
+        json!({"size": 24, "bold": true, "italic": false})
+    );
+    let of = |v: &Json| v.as_f64().unwrap();
+    assert!(
+        of(&title["size"][0]) > 45.0 && of(&title["size"][1]) > 30.0,
+        "{title}"
+    );
+    assert_eq!(
+        desk.control("edittext")["font"],
+        json!({"size": 10, "bold": false, "italic": true})
+    );
+    let button = desk.control("button");
+    let blue = json!({"path": [["rectPath", 0, 0, 90, 30]], "fill": [0, 0, 1, 1]});
+    let line =
+        json!({"path": [["moveTo", 5, 5], ["lineTo", 10, 15]], "line": [1, 1, 1, 0.5], "width": 2});
+    let text = json!({"text": "Go", "color": [1, 1, 1, 1], "at": [8, 6], "font": 14, "bold": true});
+    assert_eq!(button["draw"], json!([blue, line, text]));
+    assert_eq!(
+        (&button["hover"], &button["presses"]),
+        (&json!(true), &json!(true))
+    );
+    let id = button["id"].clone();
+    desk.event(&id, "mouseover", json!([1, 1]));
+    assert_eq!(
+        desk.control("button")["draw"][0]["fill"],
+        json!([1, 0, 0, 1])
+    );
+    desk.event(&id, "mousedown", json!([12, 7]));
+    assert_eq!(desk.control("button")["draw"][2], json!({"os": true}));
+    let window = desk.windows.windows().remove(0);
+    let event = json!({"id": id, "kind": "onClick", "value": null});
+    let clicked = desk.run(json!({"window": window.id, "event": event}));
+    assert_eq!(clicked.alerts, ["mousedown12,7,mouseup true"]);
+    assert_eq!(desk.control("button")["draw"].as_array().unwrap().len(), 3);
+}
+
+/// The keys, the focus, lists with columns, and `onClose`, which can keep the window.
+#[test]
+fn a_window_hears_keys_and_is_asked_before_it_closes() {
+    let source = r#"var w = new Window("palette", "T"), e = w.add("edittext", undefined, "5"), said = [], asked = 0;
+        var list = w.add("listbox", undefined, undefined, {numberOfColumns: 2, showHeaders: true, columnTitles: ["Name", "Size"], columnWidths: [60, 40]});
+        var item = list.add("item", "one"); item.subItems[0].text = "12"; list.add("item", "two");
+        e.addEventListener("keydown", function (k) { if (k.keyName === "Up") this.text = String(Number(this.text) + (k.shiftKey ? 10 : 1)); });
+        e.onEnterKey = function () { said.push("enter " + this.text); };
+        e.onActivate = function () { said.push("active " + this.active); };
+        list.onDoubleClick = function () { said.push("double " + this.selection.text); };
+        w.onClose = function () { alert(said.join()); return ++asked > 1; };
+        e.active = true;
+        w.show();"#;
+    let mut desk = Desk::new(false);
+    let opened = desk.run(json!({"source": source, "interactive": true}));
+    assert_eq!(opened.error, None);
+    let (edit, list) = (desk.control("edittext"), desk.control("listbox"));
+    assert_eq!((&edit["focus"], &edit["keys"]), (&json!(1), &json!(true)));
+    assert_eq!(list["items"], json!([["one", "12"], ["two", ""]]));
+    assert_eq!(
+        list["columns"],
+        json!({"widths": [60, 40], "titles": ["Name", "Size"]})
+    );
+    let window = desk.windows.windows().remove(0).id;
+    let mut tell = |id: &Json, kind: &str, value: Json, shift: bool| {
+        let event = json!({"id": id, "kind": kind, "value": value, "modifiers": {"shift": shift}});
+        let report = desk.run(json!({"window": window, "event": event}));
+        assert_eq!(report.error, None, "{kind}");
+    };
+    tell(&edit["id"], "onActivate", Json::Null, false);
+    tell(&edit["id"], "keydown", json!("Up"), false);
+    tell(&edit["id"], "keydown", json!("Up"), true);
+    tell(&edit["id"], "keydown", json!("Down"), false);
+    tell(&edit["id"], "onEnterKey", json!("16"), false);
+    tell(&list["id"], "onChange", json!(1), false);
+    tell(&list["id"], "onDoubleClick", json!(1), false);
+    assert_eq!(desk.control("edittext")["text"], "16");
+    let close = |desk: &mut Desk| desk.run(json!({"window": window, "event": {"close": true}}));
+    assert_eq!(close(&mut desk).alerts, ["active true,enter 16,double two"]);
+    assert_eq!(desk.windows.windows().len(), 1);
+    close(&mut desk);
+    assert!(desk.windows.windows().is_empty());
+}
+
+/// A panel whose controls fill it hears how large its place is and lays them out for that, larger
+/// and smaller, as in AE; rows it adds later go into the same place. One that does not listen
+/// stays as it was.
+#[test]
+fn a_panel_lays_itself_out_for_the_place_it_has() {
+    let _turn = COLLECTING.read().unwrap_or_else(|e| e.into_inner());
+    let folder = tempfile::tempdir().unwrap();
+    let file = folder.path().join("Fill.jsx");
+    let source = |listens: bool| {
+        let listens = match listens {
+            true => "w.onResizing = w.onResize = function () { heard++; this.layout.resize(); };",
+            false => "",
+        };
+        format!(
+            r#"(function (w) {{
+                var heard = 0;
+                w.orientation = "column"; w.alignChildren = ["fill", "top"];
+                var more = w.add("button", undefined, "More");
+                var text = w.add("edittext", undefined, "", {{multiline: true}}); text.alignment = ["fill", "fill"];
+                var row = w.add("group"); row.alignment = ["fill", "bottom"]; row.alignChildren = ["fill", "center"];
+                row.add("checkbox", undefined, "A"); row.add("slider", undefined, 0, 0, 9);
+                more.onClick = function () {{ w.add("progressbar"); w.layout.layout(true); more.text = String(heard); }};
+                {listens}
+                w.layout.layout(true);
+            }})(this);"#
+        )
+    };
+    let place = |node: &Json| -> [f64; 4] {
+        let n = |v: &Json| v.as_f64().unwrap_or(-1.0);
+        let (at, size) = (&node["at"], &node["size"]);
+        [n(&at[0]), n(&at[1]), n(&size[0]), n(&size[1])]
+    };
+    for listens in [true, false] {
+        std::fs::write(&file, source(listens)).unwrap();
+        let mut desk = Desk::new(false);
+        let program = Arc::new(PanelProgram::new(file.clone()));
+        desk.windows.register_panel("fill".into(), program);
+        let opened = desk.run(json!({"source": "", "panel": "fill", "interactive": true}));
+        assert_eq!(opened.error, None);
+        let root = desk.windows.windows().remove(0).tree.clone();
+        if !listens {
+            let before = place(&desk.control("button"));
+            desk.event(&root["id"], "onResize", json!([420.0, 300.0]));
+            assert_eq!(place(&desk.control("button")), before);
+            continue;
+        }
+        for [width, height] in [[420.0, 300.0], [200.0, 180.0]] {
+            desk.event(&root["id"], "onResize", json!([width, height]));
+            let now = desk.windows.windows().remove(0).tree.clone();
+            assert_eq!(place(&now), [0.0, 0.0, width, height]);
+            let [x, y, w, h] = place(&desk.control("button"));
+            assert_eq!((x, y, w), (5.0, 5.0, width - 10.0), "from edge to edge");
+            let text = place(&desk.control("edittext"));
+            assert_eq!(
+                (text[0], text[1], text[2]),
+                (5.0, y + h + 10.0, width - 10.0)
+            );
+            let row = place(&desk.control("group"));
+            assert_eq!(row[1] + row[3], height - 5.0, "at the lower edge");
+            assert_eq!(text[1] + text[3] + 10.0, row[1], "the text has the rest");
+            let (a, b) = (
+                place(&desk.control("checkbox")),
+                place(&desk.control("slider")),
+            );
+            assert_eq!(b[0] + b[2], row[2], "both share the row");
+            assert_eq!(b[0], a[0] + a[2] + 10.0);
+        }
+        let more = desk.control("button")["id"].clone();
+        desk.event(&more, "onClick", Json::Null);
+        assert_eq!(desk.control("button")["text"], "2", "once for each size");
+        let now = desk.windows.windows().remove(0).tree.clone();
+        assert_eq!(
+            place(&now),
+            [0.0, 0.0, 200.0, 180.0],
+            "the place is as large as before"
+        );
+        let [_, y, w, h] = place(&desk.control("progressbar"));
+        assert!(w == 190.0 && y + h <= 175.0, "in it: {y} {w} {h}");
+    }
+}
+
 /// A task calls the functions of the script that scheduled it, as in AE, where
 /// all of them are in one engine: with a window or a panel, after it was
 /// closed, and without one.
@@ -670,4 +860,22 @@ fn what_a_script_hands_over_is_limited() {
     assert_eq!(report.error, None);
     assert_eq!(report.result.as_array().map(Vec::len), Some(1_000_000));
     assert_eq!(report.result[3], json!([3, 1.5]));
+}
+
+/// `$.colorPicker()` waits for the application's Color Picker: the color as a number, -1 for Cancel.
+#[test]
+fn a_script_asks_for_a_color() {
+    for (event, says) in [
+        (json!({"color": [1.0, 0.5, 0.0]}), "16744448"),
+        (json!({"close": true}), "-1"),
+    ] {
+        let mut desk = Desk::new(false);
+        let source = "alert(String($.colorPicker(0x3366FF)));";
+        let begun = desk.run(json!({"source": source, "interactive": true}));
+        assert_eq!((begun.error, begun.alerts.len()), (None, 0));
+        let window = desk.windows.windows().remove(0);
+        assert_eq!(window.tree["color"], json!([0.2, 0.4, 1]));
+        let report = desk.run(json!({"window": window.id, "event": event}));
+        assert_eq!(report.alerts, [says]);
+    }
 }

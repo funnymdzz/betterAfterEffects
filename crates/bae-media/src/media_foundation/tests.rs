@@ -568,12 +568,42 @@ fn h264_422_10_uses_the_component_or_reports_the_missing_decoder_at_open() {
         matches!(error, MediaError::UnsupportedH264422TenBit),
         "{error}"
     );
-    assert_eq!(library.open_error(&path), Some(error.to_string()));
+    assert_eq!(library.open_error(&path, None), Some(error.to_string()));
     let direct = MediaFormats::builtin().open(&path, &options).err().unwrap();
     assert_eq!(direct.to_string(), error.to_string());
     library
         .info(&dir.join("h264-192x128.mp4"), &options)
         .unwrap();
+}
+
+/// What an import finds and what the viewer opens are the same: without a decoder for H.265
+/// the viewer's file opened all the same, and failed at its first frame, where nobody asked
+/// the decoder component any more.
+#[test]
+fn a_missing_decoder_shows_when_the_library_opens_a_file() {
+    let formats = MediaFormats::builtin();
+    for name in ["hevc-192x128.mp4", "hevc-192x128.mov", "hevc10-192x128.mp4"] {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures")
+            .join(name);
+        let options = OpenOptions::default();
+        // Twice: the second time the answer is known.
+        for _ in 0..2 {
+            let imported = formats.open(&path, &options);
+            let shown = formats.open_for_library(&path, &options);
+            match (imported, shown) {
+                (Ok(_), Ok((mut source, _))) => {
+                    source.decode_cpu(&FrameRequest::new(0)).unwrap();
+                }
+                (Err(import), Err(show)) => assert_eq!(import.to_string(), show.to_string()),
+                (import, show) => panic!(
+                    "{name}: imported {:?}, shown {:?}",
+                    import.map(|_| ()),
+                    show.map(|_| ())
+                ),
+            }
+        }
+    }
 }
 
 #[test]

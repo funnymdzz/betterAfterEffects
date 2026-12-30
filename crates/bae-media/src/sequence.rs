@@ -16,6 +16,7 @@ use crate::gpu::MediaGpu;
 use crate::meta::{MediaInfo, MediaKind, SequenceInfo};
 use crate::source::{MediaError, MediaFormat, MediaSource, check_index};
 use crate::time::{DEFAULT_SEQUENCE_RATE, FrameRate, Time, is_valid_rate};
+use bae_model::ColdSort;
 
 /// The timeline's actual render order, shared by all sequences in one
 /// presentation. Each layer maps comp offsets to its own source clock.
@@ -282,6 +283,24 @@ pub fn same_sequence(reference: &NumberedName, candidate: &NumberedName) -> bool
     }
 }
 
+/// Whether the file with the next number, or with the one before it, is beside `path`: then
+/// it is one of a series, and not a picture whose name happens to have a number in it
+/// (`IMG_001.jpg`, a date).
+pub fn has_neighbor(path: &Path) -> bool {
+    let name = path.file_name().and_then(|n| n.to_str());
+    let Some(name) = name.and_then(parse_numbered_name) else {
+        return false;
+    };
+    let digits = name.digits;
+    let there = |number: String| {
+        let file = format!("{}{number}{}", name.prefix, name.suffix);
+        path.with_file_name(file).is_file()
+    };
+    [name.number - 1, name.number + 1].into_iter().any(|n| {
+        n >= 0 && (there(format!("{n:0digits$}")) || !name.is_padded() && there(n.to_string()))
+    })
+}
+
 /// The image sequence `path` belongs to, or `None` if its name has no frame
 /// number. A numbered file without siblings is a one-frame sequence.
 pub fn detect_sequence(path: &Path) -> Result<Option<ImageSequence>, MediaError> {
@@ -401,7 +420,7 @@ pub fn scan_directory(dir: &Path, extensions: &[&str]) -> Result<Vec<ScannedItem
     }
     let mut items: Vec<ScannedItem> = singles.into_iter().map(ScannedItem::File).collect();
     for (key, mut members) in groups {
-        members.sort_unstable_by_key(|(number, _)| *number);
+        members.cold_sort_by_key(|(number, _)| *number);
         if members.len() == 1 {
             let (number, suffix) = &members[0];
             let seq = ImageSequence {
@@ -427,7 +446,7 @@ pub fn scan_directory(dir: &Path, extensions: &[&str]) -> Result<Vec<ScannedItem
             range: None,
         }));
     }
-    items.sort_by_key(item_sort_key);
+    items.cold_sort_by_cached_key(item_sort_key);
     Ok(items)
 }
 
@@ -690,6 +709,40 @@ mod tests {
                 .unwrap()
                 .is_none()
         );
+    }
+
+    #[test]
+    fn a_neighbor_makes_a_series() {
+        let dir = tempfile::tempdir().unwrap();
+        let names = [
+            "图1.jpg",
+            "图3.jpg",
+            "图4.jpg",
+            "IMG_0009.jpg",
+            "IMG_0010.jpg",
+            "p9.jpg",
+            "p10.jpg",
+            "m01.jpg",
+            "m2.jpg",
+            "20261229_101010.jpg",
+            "20261229_101533.jpg",
+            "a1.jpg",
+            "a2.png",
+            "logo.jpg",
+        ];
+        touch(dir.path(), &names);
+        let series: Vec<_> = (names.into_iter())
+            .filter(|name| has_neighbor(&dir.path().join(name)))
+            .collect();
+        let expected = [
+            "图3.jpg",
+            "图4.jpg",
+            "IMG_0009.jpg",
+            "IMG_0010.jpg",
+            "p9.jpg",
+            "p10.jpg",
+        ];
+        assert_eq!(series, expected);
     }
 
     #[test]

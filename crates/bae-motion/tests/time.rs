@@ -148,6 +148,25 @@ fn time_stretch_holds_the_chosen_point() {
         s(2.0),
         "still shows what 4 s showed"
     );
+    // A marker stays as long as it is in the comp: half as long at half the speed.
+    let marker = fx.run(
+        "marker.add",
+        json!({"owner": layer, "time": SEC, "duration": SEC}),
+    );
+    let marker = PrimPath::new(marker["path"].as_str().unwrap()).unwrap();
+    let long = |fx: &Fx| {
+        fx.stage
+            .prim(&marker)
+            .unwrap()
+            .value("duration")
+            .unwrap()
+            .as_time()
+    };
+    fx.run(
+        "layer.time_stretch",
+        json!({"layers": [layer], "stretch": -400.0, "hold": "in_point"}),
+    );
+    assert_eq!(long(&fx), Some(s(0.5)));
     // Needs exactly one of stretch / new_duration, and the time for current_frame.
     assert!(
         fx.try_run("layer.time_stretch", json!({"layers": [layer]}))

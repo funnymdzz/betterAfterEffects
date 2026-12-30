@@ -14,11 +14,15 @@ const LOOKAHEAD: usize = 2;
 mod admission;
 #[cfg(windows)]
 mod cuda;
+#[cfg(any(test, all(windows, target_arch = "x86_64")))]
+mod download;
 mod ffi;
 #[cfg(all(windows, target_arch = "x86_64"))]
 mod install;
 #[cfg(all(windows, target_arch = "x86_64"))]
-pub use install::install;
+pub use download::Progress;
+#[cfg(all(windows, target_arch = "x86_64"))]
+pub use install::{DOWNLOAD, install};
 mod pixels;
 mod queue;
 mod reader;
@@ -43,7 +47,7 @@ pub fn installed() -> bool {
 
 const MOVIES: &[&str] = &[
     "mp4", "mov", "m4v", "qt", "3gp", "mkv", "avi", "webm", "wmv", "mxf", "mts", "m2ts", "ts",
-    "gif", "mpg", "mpeg", "vob", "m1v", "m2v", "flv", "dv", "dif", "h263", "263", "ogv",
+    "mpg", "mpeg", "vob", "m1v", "m2v", "flv", "dv", "dif", "h263", "263", "ogv",
 ];
 pub(crate) fn supports(path: &Path) -> bool {
     crate::audio::is_audio_file(path)

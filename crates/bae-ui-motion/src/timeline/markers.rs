@@ -8,7 +8,7 @@ use bae_motion::markers::{marker_time, markers_of};
 use super::*;
 use bae_ui::dialog;
 
-/// How wide the comp marker bin is, at the right end of the work area's row.
+/// How wide the comp marker bin is, right of the time graph beside the work area's row.
 pub(super) const BIN_WIDTH: f32 = 18.0;
 
 /// Half width of a marker glyph.

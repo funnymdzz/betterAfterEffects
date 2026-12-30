@@ -2,8 +2,8 @@
 //! Layouts measured from our own AE 26 projects, not a project template.
 use super::versions::{self, FORMAT, VERSION};
 use super::{
-    BLEND_MODES, LETTERS_ORIENT, LIGHT_TYPES, QUALITIES, TRACK_MATTES, TRANSFORM, footage_colors,
-    format_error, settings, trackers,
+    BLEND_MODES, LETTERS_ORIENT, LIGHT_TYPES, QUALITIES, TRACK_MATTES, TRANSFORM, default_camera,
+    footage_colors, format_error, settings, trackers,
 };
 use crate::mapping::mesh;
 use crate::{Error, Interchange, names};
@@ -29,7 +29,9 @@ use definitions::Definitions;
 pub use check::{NotWritable, Unwritable, unread, unwritable};
 pub use effects::{EffectDefs, missing_ae_params};
 pub(super) use effects::{new_state, on_own_layer, with_aes_kind};
-pub use leave_out::without_unwritable;
+pub use leave_out::{unwritable_as_before, without_unwritable};
+pub(super) use property::FONT_AXIS;
+pub(super) use streams::font_axis_name;
 pub(super) use text::fingerprint;
 type Result<T> = std::result::Result<T, Error>;
 
@@ -206,9 +208,16 @@ fn number(t: &PrimTree, k: &str, d: f64) -> f64 {
 pub(super) fn flag(t: &PrimTree, k: &str, d: bool) -> bool {
     value(t, k).and_then(Value::as_bool).unwrap_or(d)
 }
-/// What AE calls the numbered sequence `t` by itself.
+/// What AE calls the sequence `t` by itself.
 fn sequence_name(t: &PrimTree) -> Option<String> {
-    let pattern = string(t, "sequence:pattern").filter(|p| p.contains('#'))?;
+    let pattern = string(t, "sequence:pattern")?;
+    if pattern.starts_with("*.") {
+        let folder = bae_model::asset::folder_name(string(t, "file:original")?);
+        return folder.map(str::to_owned);
+    }
+    if !pattern.contains('#') {
+        return None;
+    }
     let first = number(t, "sequence:first_frame", 0.) as i64;
     let last = first + (sequence_length(t) - 1).max(0);
     let part = flag(t, "sequence:part", false);
@@ -217,6 +226,41 @@ fn sequence_name(t: &PrimTree) -> Option<String> {
         (first, last),
         part,
     ))
+}
+/// Whether `t` is an image sequence in alphabetical order.
+fn is_in_order(t: &PrimTree) -> bool {
+    string(t, "kind") == Some("sequence")
+        && string(t, "sequence:pattern").is_some_and(|p| p.starts_with("*."))
+}
+/// The frames of the sequence in alphabetical order whose first is the file at `path`, as they
+/// are played; none where its folder cannot be read.
+fn names_in_order(path: &str) -> Vec<String> {
+    let frames = bae_model::asset::alphabetical_frames(std::path::Path::new(path));
+    (frames.unwrap_or_default().iter())
+        .filter_map(|f| Some(f.file_name()?.to_str()?.to_owned()))
+        .collect()
+}
+/// The sequences in alphabetical order of `doc` of which `file`, an `.aep` of it, has only the
+/// first frame, as their folder could not be read when BAE wrote it: each one's name, and
+/// whether there are more now ([`encode_edits`] puts them in).
+pub fn only_first_frames(file: &[u8], doc: &Interchange) -> Vec<(String, bool)> {
+    let assets = children(&doc.prims, "assets").iter();
+    let assets: Vec<_> = assets
+        .filter(|t| is_in_order(t) && value(t, super::KEPT_SOURCE).is_none())
+        .collect();
+    if assets.is_empty() {
+        return Vec::new();
+    }
+    let short = super::update::of_one_frame(file);
+    let id = |t: &PrimTree| id_in(t, "ae:id").or(id_in(t, bae_model::AE_ID));
+    let assets = assets.into_iter();
+    let assets = assets.filter(|t| id(t).is_some_and(|id| short.contains(&id)));
+    let look = |t: &PrimTree| match names_in_order(string(t, "file:original")?).len() {
+        0 => Some((name(t).to_owned(), false)),
+        1 => None,
+        _ => Some((name(t).to_owned(), true)),
+    };
+    assets.filter_map(look).collect()
 }
 /// How many frames the numbered sequence `t` has.
 fn sequence_length(t: &PrimTree) -> i64 {
@@ -231,6 +275,14 @@ fn time(t: &PrimTree, k: &str, d: f64) -> f64 {
 fn name(t: &PrimTree) -> &str {
     string(t, "name").unwrap_or(&t.name)
 }
+/// Whether the points of `layer`'s effects are a fraction of the comp's size, not its source's.
+fn effects_in_comp_space(layer: &PrimTree) -> bool {
+    let kind = string(layer, "kind").unwrap_or("solid");
+    let collapsed = flag(layer, "collapse_transformation", false);
+    let adjustment = flag(layer, "adjustment_layer", kind == "adjustment");
+    bae_model::effect::effects_in_comp_space(kind, collapsed, adjustment)
+}
+
 pub(super) fn children<'a>(trees: &'a [PrimTree], key: &str) -> &'a [PrimTree] {
     trees
         .iter()
@@ -254,7 +306,7 @@ fn size(t: &PrimTree) -> (u16, u16) {
 /// A time as AE keeps a layer's start, in and out points: seconds as a
 /// fraction, `base` ticks when it falls on one, else the simplest fraction
 /// within one BAE time unit.
-fn time_pair(b: &mut [u8], at: usize, seconds: f64, base: u32) {
+pub(super) fn time_pair(b: &mut [u8], at: usize, seconds: f64, base: u32) {
     let ticks = seconds * f64::from(base);
     let exact = simplest_fraction(seconds.abs(), 1. / 705_600_000., u64::from(i32::MAX as u32))
         .filter(|(n, _)| (ticks - ticks.round()).abs() >= 1e-6 && *n <= i32::MAX as u32);
@@ -310,6 +362,9 @@ struct Timing {
     base: u32,
     start: f64,
     stretch: f64,
+    /// Whether it is for a preset (`.ffx`): AE takes from one what is not
+    /// hidden, and its paths are in pixels ([`streams`]).
+    preset: bool,
 }
 impl Timing {
     fn ticks(self, seconds: f64) -> Result<u32> {
@@ -345,6 +400,10 @@ struct Index<'a> {
     // owned entirely by the original RIFX tree. They need no encoder.
     /// Whether to mark what cannot be written ([`MARK`]) instead of failing.
     marks: bool,
+    /// Whether to write effect parameters at their defaults too: into a file
+    /// that has definitions of its own, with other defaults than BAE's, and
+    /// into a preset, which another layer has other defaults for.
+    defaults: bool,
     /// The id of a footage item for layers whose source is not there.
     missing: Option<u32>,
     ids: HashMap<String, u32>,
@@ -357,6 +416,8 @@ struct Index<'a> {
     salt: u64,
     /// The configuration of a project OCIO manages the colors of.
     ocio: Option<std::sync::Arc<bae_color::ocio::Config>>,
+    /// The sequences in alphabetical order the file has only the first frame of.
+    one_frame: std::collections::HashSet<u32>,
 }
 /// The items and layers of `doc` by path: what has an id of AE's.
 fn numbered_prims(doc: &Interchange) -> Vec<(String, &PrimTree)> {
@@ -417,7 +478,7 @@ fn assign(
 /// The id a thing has in the project (0: none) where the one of the file
 /// (`ae:id`) is another, in an [`Interchange`] from [`with_ids`]. A project
 /// nothing was changed in is the same with its ids as without.
-const OWN_ID: &str = "ae:own_id";
+pub(super) const OWN_ID: &str = "ae:own_id";
 
 pub(super) fn id_in(t: &PrimTree, attr: &str) -> Option<u32> {
     let id = number(t, attr, 0.) as u32;
@@ -578,6 +639,7 @@ impl<'a> Index<'a> {
     ) -> Self {
         let mut index = Index {
             marks: false,
+            defaults: false,
             missing: None,
             ids: HashMap::new(),
             trees: HashMap::new(),
@@ -586,6 +648,7 @@ impl<'a> Index<'a> {
             defs,
             salt: 0,
             ocio: super::color::configuration(doc.root("project")).flatten(),
+            one_frame: std::collections::HashSet::new(),
         };
         let mut paths = numbered_prims(doc);
         for (path, t) in paths.iter().filter(|(p, _)| !p.contains("/layers/")) {
@@ -743,7 +806,10 @@ impl<'a> Index<'a> {
                     item.list(b"Sfdr", sub);
                 }
                 4 => self.comp(&p, t, &mut item)?,
-                _ => asset(t, id, self.ocio.as_deref(), &mut item)?,
+                _ => {
+                    let one_frame = self.one_frame.contains(&id);
+                    asset(t, id, self.ocio.as_deref(), one_frame, &mut item)?;
+                }
             }
             // AE does not save a project whose footage items and comps
             // have no guide list.
@@ -757,22 +823,7 @@ impl<'a> Index<'a> {
     }
     fn comp(&mut self, path: &str, t: &PrimTree, out: &mut Chunks) -> Result<()> {
         let (w, h) = size(t);
-        let rate = match value(t, "frame_rate") {
-            Some(Value::FrameRate(r)) => *r,
-            _ => FrameRate::FPS_30,
-        };
-        // AE 26 takes compositions of 1–999 fps (AE CS6 stopped at 99).
-        let rate = match rate.as_f64() {
-            fps if fps < 1. => FrameRate::from_fps(1.),
-            fps if fps > 999. => FrameRate::from_fps(999.),
-            _ => rate,
-        };
-        let factor = (32000 / rate.num).clamp(1, 1024);
-        let clock = Timing {
-            base: rate.num * factor,
-            start: 0.,
-            stretch: 100.,
-        };
+        let (rate, factor, clock) = comp_clock(t);
         // A frame at least.
         let duration = time(t, "duration", 0.).max(1. / rate.as_f64());
         let mut data = [0; 204];
@@ -855,6 +906,7 @@ impl<'a> Index<'a> {
             let comp = (path, (w, h));
             out.layer(b"Layr", self.layer(l, id, clock, duration, zoom, comp)?);
         }
+        let seen_through = default_camera::as_layer(t);
         // Even a 2D comp must have exactly 1 default, 6 side and 3 custom
         // cameras, and a separate marker layer. None are user layers.
         for (i, label) in [
@@ -890,7 +942,11 @@ impl<'a> Index<'a> {
                 ld[99] = 2;
                 ld[131] = 4;
             } else {
-                ld[38] = 68;
+                ld[38] = match i == 0 && !default_camera::aims(t) {
+                    true => 4,
+                    // Towards its point of interest.
+                    false => 68,
+                };
                 ld[39] = 1;
                 ld[61] = 4;
                 ld[131] = 2;
@@ -906,12 +962,19 @@ impl<'a> Index<'a> {
                 group.markers(t, clock)?;
             }
             let zoom = super::default_zoom(w.into(), number(t, "pixel_aspect", 1.));
+            let kept = (i == 0).then_some(&seen_through);
+            let middle = [f64::from(w) / 2., f64::from(h) / 2.];
             group.subgroup(
                 "ADBE Transform Group",
-                hidden_transform(i, [f64::from(w) / 2., f64::from(h) / 2.], zoom, clock)?,
+                hidden_transform(i, middle, zoom, clock, kept)?,
             );
             if i < 10 {
-                group.subgroup("ADBE Camera Options Group", Chunks::group("-_0_/-"));
+                let mn = "ADBE Camera Options Group";
+                let mut options = Chunks::group("-_0_/-");
+                if let Some(kept) = kept {
+                    options.attributes(kept, clock, &[mn])?;
+                }
+                group.subgroup(mn, options);
             }
             l.list(b"tdgp", group.end());
             l.list(b"Gide", guides(None));
@@ -1195,9 +1258,8 @@ impl<'a> Index<'a> {
             |root| root.trackers(t, timing, id, &|p| self.tracker_target(comp, p)),
         )?;
         // Effects' points are a fraction of the source's size (the comp's
-        // for text, shapes and collapsed layers).
-        let collapsed = flag(t, "collapse_transformation", false);
-        let sourced = kind != "audio" && !bae_model::effect::effects_in_comp_space(kind, collapsed);
+        // for text, shapes, collapsed and adjustment layers).
+        let sourced = kind != "audio" && !effects_in_comp_space(t);
         let fx_size = match reference(t, "source").filter(|_| sourced) {
             Some(p) => self.trees.get(p).map_or((1, 1), |t| size(t)),
             _ => comp_size,
@@ -1222,7 +1284,7 @@ impl<'a> Index<'a> {
             ),
             &layer_id,
             self.defs,
-            self.marks,
+            (self.marks, self.defaults),
         )?;
         if kind == "shape" {
             self.or_mark(
@@ -1240,6 +1302,7 @@ impl<'a> Index<'a> {
                 |root| root.text_layer(t, timing, id),
             )?;
         }
+        let model = self.shows_model(t);
         for &mn in TRANSFORM {
             let key = names::encode_names(&["ADBE Transform Group", mn]);
             let Some(a) = t.spec.attrs.get(&key) else {
@@ -1268,17 +1331,24 @@ impl<'a> Index<'a> {
                 a
             };
             let units = match mn {
-                "ADBE Anchor Point" => [f64::from(w), f64::from(h), f64::from(h)],
+                "ADBE Anchor Point" if !model => [f64::from(w), f64::from(h), f64::from(h)],
                 "ADBE Scale" | "ADBE Opacity" => [100.; 3],
                 _ => [1.; 3],
             };
             if mn == "ADBE Orientation" {
                 transform.orientation(a, timing)?;
             } else if separate && mn == "ADBE Position" {
+                let start = transform.0.len();
                 transform.position(a, timing)?;
+                if timing.preset {
+                    transform.hide(start);
+                }
             } else {
                 let start = transform.0.len();
                 transform.property(mn, a, timing, units)?;
+                if timing.preset && !separate && mn.starts_with("ADBE Position_") {
+                    transform.hide(start);
+                }
                 if streams::unlinked(t, &key) {
                     transform.unlink(start);
                 }
@@ -1316,6 +1386,28 @@ impl<'a> Index<'a> {
                 root.subgroup(mn, group);
             }
         }
+        if model {
+            // (AE has its shadows off where nothing is said of them.)
+            let switches = match value(t, super::MODEL_OPTIONS) {
+                Some(Value::FloatList(own)) if own.len() == 4 => own.clone(),
+                _ => vec![1.; 4],
+            };
+            let material = ["ADBE Material Options Group", "ADBE Casts Shadows"];
+            let material = names::encode_names(&material);
+            let ours = |a: &&AttrSpec| number(t, &material, 0.) != 0. || !a.keyframes.is_empty();
+            let ours = t.spec.attrs.get(&material).filter(ours);
+            let mut group = Chunks::group("-_0_/-");
+            for ((mn, unsaid), on) in super::MODEL_SWITCHES.into_iter().zip(switches) {
+                let own = AttrSpec::with_value(Value::Float(on));
+                let casts = ours.filter(|_| mn == "ADBE Casts Shadows");
+                // (Of the reflections AE always says something.)
+                let said = on != unsaid || mn == "ADBE Appears in Reflections";
+                if casts.is_some() || said {
+                    group.property(mn, casts.unwrap_or(&own), timing, [1.; 3])?;
+                }
+            }
+            root.subgroup(mesh::COMPOSITING, group);
+        }
         self.or_mark(
             &mut root,
             "ADBE Layer Overrides",
@@ -1325,7 +1417,7 @@ impl<'a> Index<'a> {
         root.0.extend(unknown.0);
         out.list(b"tdgp", root.end());
         out.list(b"Gide", guides(value(t, "ae:guides")));
-        if self.shows_model(t) {
+        if model {
             // Which of the file's animations plays (0: none), and whether the
             // file is an FBX.
             let mut animation = [0; 256];
@@ -1342,6 +1434,84 @@ impl<'a> Index<'a> {
         out.comment(t);
         Ok(out)
     }
+}
+
+/// The frame rate of comp `t`, how many ticks a frame is of its
+/// denominator, and its clock.
+fn comp_clock(t: &PrimTree) -> (FrameRate, u32, Timing) {
+    let rate = match value(t, "frame_rate") {
+        Some(Value::FrameRate(r)) => *r,
+        _ => FrameRate::FPS_30,
+    };
+    // AE 26 takes compositions of 1–999 fps (AE CS6 stopped at 99).
+    let rate = match rate.as_f64() {
+        fps if fps < 1. => FrameRate::from_fps(1.),
+        fps if fps > 999. => FrameRate::from_fps(999.),
+        _ => rate,
+    };
+    let factor = (32000 / rate.num).clamp(1, 1024);
+    let clock = Timing {
+        base: rate.num * factor,
+        start: 0.,
+        stretch: 100.,
+        preset: false,
+    };
+    (rate, factor, clock)
+}
+
+/// A layer as an `.aep` has it, for a preset of parts of it.
+pub(super) struct Alone {
+    /// What is in its `Layr`.
+    pub(super) chunks: Vec<u8>,
+    /// Ticks in a second, frames in a second (16.16).
+    pub(super) base: u32,
+    pub(super) rate: u32,
+    /// The size of its source (a pixel without one) and of what its effects
+    /// work on; the pixel aspect ratios of these and of the comp.
+    pub(super) source: (u16, u16),
+    pub(super) size: (u16, u16),
+    pub(super) aspects: [f64; 2],
+}
+
+/// The layer `layer` of the comp `comp` (their paths in `doc`), with every
+/// effect parameter.
+pub(super) fn alone(
+    doc: &Interchange,
+    comp: &str,
+    layer: &str,
+    defs: &dyn EffectDefs,
+) -> Result<Alone> {
+    let doc = &*param_names::numbered(doc, defs);
+    let defs = Definitions::new(doc, defs);
+    let missing = missing_footage();
+    let mut index = Index::new(doc, &defs, &missing, &HashMap::new(), 1);
+    index.defaults = true;
+    let not_there = || format_error(format!("no layer {layer}"));
+    let (c, l) = (index.trees.get(comp), index.trees.get(layer));
+    let (c, l) = c.copied().zip(l.copied()).ok_or_else(not_there)?;
+    let id = *index.ids.get(layer).ok_or_else(not_there)?;
+    let (rate, _, clock) = comp_clock(c);
+    let clock = Timing {
+        preset: true,
+        ..clock
+    };
+    let duration = time(c, "duration", 0.).max(1. / rate.as_f64());
+    let aspect = |t: &PrimTree| number(t, "pixel_aspect", 1.);
+    let comp_size = size(c);
+    let zoom = super::default_zoom(comp_size.0.into(), aspect(c));
+    let source = reference(l, "source").and_then(|p| index.trees.get(p).copied());
+    let source = source.filter(|_| string(l, "kind") != Some("audio"));
+    let sourced = !effects_in_comp_space(l);
+    Ok(Alone {
+        chunks: index
+            .layer(l, id, clock, duration, zoom, (comp, comp_size))?
+            .0,
+        base: clock.base,
+        rate: (rate.as_f64() * 65536.).round() as u32,
+        source: source.map_or((1, 1), size),
+        size: source.filter(|_| sourced).map_or(comp_size, size),
+        aspects: [source.map_or(1., aspect), aspect(c)],
+    })
 }
 
 /// What comp `t` publishes, in order, with the names if `named` (a comment is
@@ -1409,8 +1579,14 @@ fn guides(guides: Option<&Value>) -> Chunks {
 /// (0), the six side views (1–6: 5000 pixels out, front, left, top, back,
 /// right, bottom), the three custom views (7–9: a default zoom out, up and
 /// to the left, centre and right), the marker layer (10). Without it AE
-/// does not save the project.
-fn hidden_transform(i: usize, center: [f64; 2], zoom: f64, timing: Timing) -> Result<Chunks> {
+/// does not save the project. `kept`: what the layer has of its own.
+fn hidden_transform(
+    i: usize,
+    center: [f64; 2],
+    zoom: f64,
+    timing: Timing,
+    kept: Option<&PrimTree>,
+) -> Result<Chunks> {
     let [x, y] = center;
     let number = |v: f64| AttrSpec::with_value(Value::Float(v));
     let point = |v: [f64; 3]| AttrSpec::with_value(Value::Vec3(v));
@@ -1448,6 +1624,20 @@ fn hidden_transform(i: usize, center: [f64; 2], zoom: f64, timing: Timing) -> Re
         props.push(("ADBE Rotate Y", number(0.)));
     }
     props.push(("ADBE Envir Appear in Reflect", number(1.)));
+    for (at, mn) in TRANSFORM.iter().enumerate() {
+        let key = names::encode_names(&["ADBE Transform Group", mn]);
+        let Some(a) = kept.and_then(|t| t.spec.attrs.get(&key)) else {
+            continue;
+        };
+        let before = |known: &str| TRANSFORM.iter().take(at).any(|mn| *mn == known);
+        match props.iter().position(|(known, _)| known == mn) {
+            Some(i) => props[i].1 = a.clone(),
+            None => {
+                let place = props.iter().rposition(|(known, _)| before(known));
+                props.insert(place.map_or(0, |i| i + 1), (*mn, a.clone()));
+            }
+        }
+    }
     let mut transform = Chunks::group("-_0_/-");
     for (mn, a) in &props {
         if *mn == "ADBE Orientation" {
@@ -1744,7 +1934,12 @@ impl Importer {
             }
             // A PSD: the whole file, merged (a layer's index replaces -1,
             // `psd_layer`); with 0, AE shows only the bottom layer.
-            b"8BPS" => opt[14..18].fill(255),
+            b"8BPS" => {
+                // (AE has these in each. By the first a layer in a group is not cut by the
+                // mask of the group, which AE leaves out when it imports the file: 26.2.1.)
+                opt[12..14].fill(1);
+                opt[14..18].fill(255);
+            }
             b"TEXT" => {
                 // The page's size, twice.
                 put(&mut opt, 24, w.to_be_bytes());
@@ -1883,7 +2078,12 @@ fn psd_layer(t: &PrimTree, path: &str) -> Option<PsdLayer> {
             let index = layers.as_ref().and_then(at);
             (index.map_or(NO_LAYER, |i| i as u32), Some(id))
         }
-        Err(_) => (u32::try_from(!*key).unwrap_or(NO_LAYER), None),
+        // (AE 26.2.1 finds the layer by the index alone; the id is the file's.)
+        Err(_) => {
+            let index = u32::try_from(!*key).unwrap_or(NO_LAYER);
+            let record = layers.as_ref().and_then(|l| l.get(index as usize));
+            (index, record.and_then(|(id, _)| *id))
+        }
     };
     let name = layers
         .and_then(|l| l.get(index as usize).map(|(_, n)| n.clone()))
@@ -1895,6 +2095,13 @@ fn psd_layer(t: &PrimTree, path: &str) -> Option<PsdLayer> {
         name,
         canvas,
     })
+}
+
+/// When the file at `path` was modified, in milliseconds since 1970; `None`: it is not here.
+fn modified(path: &str) -> Option<i64> {
+    let at = std::fs::metadata(path).ok()?.modified().ok()?;
+    let since = at.duration_since(std::time::UNIX_EPOCH).ok()?;
+    i64::try_from(since.as_millis()).ok()
 }
 
 /// A PSD's layer records in order: Photoshop's id and the name.
@@ -1928,11 +2135,13 @@ fn psd_layers(path: &str) -> Option<PsdLayers> {
     })
 }
 
-/// `ocio`: the project's configuration, where OCIO manages its colors.
+/// `ocio`: the project's configuration, where OCIO manages its colors; `one_frame`: only the
+/// first frame of a sequence in alphabetical order.
 fn asset(
     t: &PrimTree,
     id: u32,
     ocio: Option<&bae_color::ocio::Config>,
+    one_frame: bool,
     out: &mut Chunks,
 ) -> Result<()> {
     // Sound and data files have none.
@@ -1947,6 +2156,19 @@ fn asset(
         word(&mut ftgi, 4, 1);
         word(&mut ftgi, 8, u32::MAX);
         word(&mut ftgi, 12, 600);
+        // The Footage panel's in and out point (the end of the last frame, AE 26.2.1); as
+        // above from the first frame to the last.
+        let base = match value(t, "frame_rate") {
+            Some(Value::FrameRate(rate)) => rate.num,
+            _ => 600,
+        };
+        let (first, end) = (time(t, "footage:in", 0.), time(t, "footage:out", 0.));
+        if first > 0. {
+            time_pair(&mut ftgi, 0, first, base);
+        }
+        if end > first && end < time(t, "duration", f64::MAX) {
+            time_pair(&mut ftgi, 8, end, base);
+        }
         out.leaf(b"ftgi", &ftgi);
         out.text("");
     };
@@ -1962,6 +2184,7 @@ fn asset(
     let mut opt;
     let mut alias = None;
     let mut psd = None;
+    let mut art = None;
     if let Some(Value::Color(c)) = value(t, "solid_color") {
         put(&mut s, 22, *b"Soli");
         s[73] = 3;
@@ -2010,7 +2233,19 @@ fn asset(
             .zip(folder)
             .filter(|_| string(t, "kind") == Some("sequence"))
             .and_then(|(p, folder)| Some((folder, p.split_once('#')?)));
-        let sequence = numbers.is_some();
+        // In alphabetical order: the frames' names, listed.
+        let in_order = folder.filter(|_| is_in_order(t)).map(|folder| {
+            let mut names = if one_frame {
+                Vec::new()
+            } else {
+                names_in_order(path)
+            };
+            if names.is_empty() {
+                names.push(file_name.to_owned());
+            }
+            (folder, names)
+        });
+        let sequence = numbers.is_some() || in_order.is_some();
         let codec = importer.code;
         put(&mut s, 22, codec);
         s[63] = if w > 0 { importer.depth } else { 0 };
@@ -2045,23 +2280,30 @@ fn asset(
         }
         s[79] = 1;
         word(&mut s, 208, number(t, "file:size", 0.) as u32);
-        // When the file was modified: AE reads one of another time again.
-        if let Some(Value::Int(ms)) = value(t, "file:mtime") {
+        // When the file was modified: AE reads one of another time again. Where the project does
+        // not know it, the file says.
+        let known = match value(t, "file:mtime") {
+            Some(Value::Int(ms)) => Some(*ms),
+            // (As it was written.)
+            _ if one_frame => None,
+            _ => modified(path),
+        };
+        if let Some(ms) = known {
             word(&mut s, 118, (ms.div_euclid(1000) + super::MAC_EPOCH) as u32);
         }
         // Whether the file (a sequence: its folder) is there as the project
         // is saved, as AE records it. AE looks every file up again when it
         // opens the project and does not go by this (AE 26.2.1).
         let present = if sequence {
-            folder.is_some_and(|f| std::path::Path::new(f).exists())
+            !one_frame && folder.is_some_and(|f| std::path::Path::new(f).exists())
         } else {
             std::path::Path::new(path).exists()
         };
         s[115] = u8::from(!present);
         opt = importer.options(w, h, file_name, name(t));
         // One layer of a PSD: its index in the importer's options (AE finds
-        // the layer by it and fills in the rest: Photoshop's id, the bounds,
-        // the name), and Photoshop's id when BAE has it.
+        // the layer by it and fills in the rest: the bounds, the name), and
+        // Photoshop's id, which BAE has, or the file while it is there.
         if let Some(layer) = psd_layer(t, path).filter(|_| &codec == b"8BPS") {
             put(&mut opt, 14, (layer.index as i32).to_be_bytes());
             if let Some(id) = layer.id {
@@ -2069,6 +2311,18 @@ fn asset(
             }
             fixed(&mut opt[344..600], &layer.name);
             psd = Some(layer);
+        }
+        // One of an Illustrator or PDF file, as `super::footage` reads it.
+        let of_file = bae_model::art_layer::ArtLayer::read(|key| value(t, key));
+        if let Some(layer) = of_file.filter(|_| &codec == b"TEXT") {
+            word(&mut opt, 48, layer.of.unwrap_or(layer.index + 1));
+            opt[61] = 1;
+            fixed(&mut opt[68..582], &layer.name);
+            for (i, side) in layer.area.iter().flatten().enumerate() {
+                let side = (side * 65536.0).round() as i32;
+                put(&mut opt, 16 + 4 * i, side.to_be_bytes());
+            }
+            art = Some(layer);
         }
         if importer.generic() {
             s[if sequence { 114 } else { 112 }] = 8;
@@ -2132,8 +2386,21 @@ fn asset(
             settings::interpret(t, importer.movie && !sequence, &mut s);
         }
         let windows = path.as_bytes().get(1) == Some(&b':') || path.starts_with("//");
-        let mut names = Vec::new();
-        let target = if let Some((folder, (prefix, rest))) = numbers {
+        let mut after = Chunks::default();
+        let target = if let Some((folder, frames)) = in_order {
+            // Without this AE looks for numbers, finds none and says the footage is missing.
+            s[116] = 1;
+            word(&mut s, 168, 1);
+            word(&mut s, 172, u32::MAX);
+            word(&mut s, 176, u32::MAX);
+            let mut list = Chunks::default();
+            list.leaf(b"StVS", &(frames.len() as u32).to_le_bytes());
+            for name in &frames {
+                list.text(name);
+            }
+            after.list(b"StVc", list);
+            folder
+        } else if let Some((folder, (prefix, rest))) = numbers {
             // The folder, and where the numbers are in the names.
             let suffix = rest.trim_start_matches('#');
             let first = number(t, "sequence:first_frame", 0.) as u32;
@@ -2147,12 +2414,9 @@ fn asset(
             s[185] = u8::from(flag(t, "sequence:part", false));
             s[186] = u8::from(!prefix.is_empty());
             s[187] = u8::from(!suffix.is_empty());
-            names.extend(
-                [prefix, suffix]
-                    .into_iter()
-                    .filter(|n| !n.is_empty())
-                    .map(str::to_owned),
-            );
+            for name in [prefix, suffix].into_iter().filter(|n| !n.is_empty()) {
+                after.text(name);
+            }
             folder
         } else {
             path
@@ -2164,10 +2428,6 @@ fn asset(
         let ascend = u32::from(!sequence);
         let mut file = Chunks::default();
         file.leaf(b"alas",serde_json::json!({"ascendcount_base":ascend,"ascendcount_target":ascend,"fullpath":if windows{target.replace('/',"\\")}else{target.to_owned()},"platform":if windows{1}else{0},"server_name":"","server_volume_name":"","target_is_folder":sequence}).to_string().as_bytes());
-        let mut after = Chunks::default();
-        for n in &names {
-            after.text(n);
-        }
         alias = Some((file, after));
     } else {
         unreachable!("a placeholder without a file");
@@ -2197,10 +2457,15 @@ fn asset(
         put(&mut s, 192, layer.index.to_be_bytes());
         s[199] = u8::from(layer.canvas);
     }
+    if let Some(layer) = &art {
+        word(&mut s, 192, layer.index);
+        s[199] = u8::from(layer.area.is_none());
+    }
     s[212] = 1;
     pin.leaf(b"sspc", &s);
-    // One layer of a PSD: its name, which AE finds it by with the index.
-    pin.text(psd.as_ref().map_or("", |l| l.name.as_str()));
+    // One layer of a file: its name, which AE finds it by with the index.
+    let of_psd = psd.as_ref().map(|l| l.name.as_str());
+    pin.text((of_psd.or(art.as_ref().map(|l| l.name.as_str()))).unwrap_or(""));
     if let Some((a, names)) = alias {
         pin.list(b"Als2", a);
         pin.0.extend(names.0);
@@ -2283,12 +2548,17 @@ pub fn encode_edits(
     let mut old = Index::new(before, &was, &missing, &HashMap::new(), 1);
     let mut new = Index::new(after, &is, &missing, &old.ids, free);
     (old.marks, new.marks) = (true, true);
+    (old.defaults, new.defaults) = (true, true);
     // Ids of published properties the file does not have yet. Those it has are
     // put back after (`update::patch_filled`), one for one: were they made as
     // these are, from the entries' names at an earlier save, one could stand
     // for two.
     let salt = super::update::controllers_hash(original);
     (old.salt, new.salt) = (salt, salt);
+    // What BAE wrote while a sequence's folder could not be read is less than it is now.
+    if children(&before.prims, "assets").iter().any(is_in_order) {
+        old.one_frame = super::update::of_one_frame(original);
+    }
     let effects = new.effect_definitions()?;
     // What is in other surroundings than it was: what AE left out of it is
     // something else now.

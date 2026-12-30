@@ -38,6 +38,10 @@ pub(super) enum Choice {
     NewProject,
     OpenProject,
     Open(PathBuf),
+    PluginMarket,
+    ImportFromAe,
+    /// The offer to do that is not to come again.
+    NoAeOffer,
     /// Esc: the empty project behind it.
     Close,
 }
@@ -75,8 +79,15 @@ pub(super) fn rows(list: Vec<RecentProject>) -> Vec<Row> {
 }
 
 /// Draws Home over `area` (the window below its title bar); `now` is the
-/// time in seconds since 1970 (for "2 hours ago").
-pub(super) fn show(ctx: &egui::Context, area: Rect, recent: &[Row], now: u64) -> Option<Choice> {
+/// time in seconds since 1970 (for "2 hours ago"); `ae`: the After Effects whose
+/// settings are offered for import.
+pub(super) fn show(
+    ctx: &egui::Context,
+    area: Rect,
+    recent: &[Row],
+    now: u64,
+    ae: Option<&str>,
+) -> Option<Choice> {
     let mut choice = None;
     egui::Area::new(egui::Id::new("bae-home"))
         .order(egui::Order::Foreground)
@@ -128,7 +139,7 @@ pub(super) fn show(ctx: &egui::Context, area: Rect, recent: &[Row], now: u64) ->
                 });
                 return;
             }
-            choice = contents(ui, area, recent, now);
+            choice = contents(ui, area, recent, now, ae);
         });
     if choice.is_none() && ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
         choice = Some(Choice::Close);
@@ -136,7 +147,7 @@ pub(super) fn show(ctx: &egui::Context, area: Rect, recent: &[Row], now: u64) ->
     choice
 }
 
-fn contents(ui: &egui::Ui, r: Rect, recent: &[Row], now: u64) -> Option<Choice> {
+fn contents(ui: &egui::Ui, r: Rect, recent: &[Row], now: u64, ae: Option<&str>) -> Option<Choice> {
     let mut choice = None;
     let p = ui.painter().clone();
     p.rect_filled(r, 0.0, BG);
@@ -177,6 +188,17 @@ fn contents(ui: &egui::Ui, r: Rect, recent: &[Row], now: u64) -> Option<Choice> 
         13.0,
         TEXT,
     );
+    // BAE's own.
+    let market = text_button(ui, pos2(x0 + 26.0, home + 22.0), tr("Plug-in Market"), true);
+    icons::paint(
+        &p,
+        Rect::from_center_size(pos2(x0 + 21.0, home + 37.5), Vec2::splat(16.0)),
+        Icon::Fx,
+        TEXT,
+    );
+    if market.clicked() {
+        choice = Some(Choice::PluginMarket);
+    }
     // AE's team projects (Creative Cloud): none in BAE yet.
     for (label, from_bottom) in [("New Team Project", 104.0), ("Open Team Project", 62.0)] {
         text_button(ui, pos2(x0, r.bottom() - from_bottom), tr(label), false)
@@ -194,13 +216,14 @@ fn contents(ui: &egui::Ui, r: Rect, recent: &[Row], now: u64) -> Option<Choice> 
         FontId::proportional(28.0),
         TEXT,
     );
-    let card = Rect::from_min_max(
-        pos2(left, r.top() + 203.0),
-        pos2(
-            right,
-            r.top() + 203.0 + 336.0f32.min((r.height() - 230.0).max(220.0)),
-        ),
-    );
+    let mut top = r.top() + 203.0;
+    if let Some(ae) = ae {
+        let line = Rect::from_min_max(pos2(left, top - 12.0), pos2(right, top + 24.0));
+        choice = offer(ui, line, ae).or(choice);
+        top += 40.0;
+    }
+    let height = 336.0f32.min((r.height() - 230.0).max(220.0));
+    let card = Rect::from_min_max(pos2(left, top), pos2(right, top + height));
     p.rect_filled(card, CornerRadius::same(4), CARD);
     let art = (card.top() + card.height() * 0.36).min(card.bottom() - 140.0);
     illustration(&p, pos2(mid, art));
@@ -229,6 +252,53 @@ fn contents(ui: &egui::Ui, r: Rect, recent: &[Row], now: u64) -> Option<Choice> 
         choice = Some(Choice::Open(open));
     }
     choice
+}
+
+/// The line that offers to import the settings of `ae`, until it is closed.
+fn offer(ui: &egui::Ui, r: Rect, ae: &str) -> Option<Choice> {
+    let p = ui.painter();
+    let border = Stroke::new(1.0, DIVIDER);
+    p.rect(r, 4.0, CARD, border, egui::StrokeKind::Inside);
+    let close = Rect::from_center_size(pos2(r.right() - 18.0, r.center().y), Vec2::splat(20.0));
+    let closed = ui.interact(close, ui.id().with("ae-offer-close"), Sense::click());
+    let name = tr("Do Not Offer This Again");
+    closed.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, name));
+    let ink = if closed.hovered() { TEXT } else { TEXT_DIM };
+    bae_ui::widgets::paint_cross(p, close.shrink(5.0), ink);
+    let label = tr("Import from After Effects...");
+    let width = text_width(ui, label, 13.0) + 8.0;
+    let link = Rect::from_min_max(
+        pos2(close.left() - 10.0 - width, r.top()),
+        pos2(close.left() - 10.0, r.bottom()),
+    );
+    let asked = ui.interact(link, ui.id().with("ae-offer"), Sense::click());
+    asked.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, label));
+    let ink = match asked.hovered() {
+        true => bae_ui::theme::color::ACCENT_HOVER,
+        false => bae_ui::theme::color::ACCENT,
+    };
+    bold(p, link.center(), Align2::CENTER_CENTER, label, 13.0, ink);
+    let text = tr(
+        "{name} is on this computer. Its preferences, keyboard shortcuts and workspaces can be taken over.",
+    );
+    let text = text.replace("{name}", ae);
+    let font = FontId::proportional(13.0);
+    let mut job = egui::text::LayoutJob::simple_singleline(text.clone(), font, ART);
+    let room = link.left() - r.left() - 24.0;
+    job.wrap = egui::text::TextWrapping::truncate_at_width(room);
+    let galley = p.layout_job(job);
+    let at = pos2(r.left() + 14.0, r.center().y - galley.size().y / 2.0);
+    let place = Rect::from_min_size(at, galley.size());
+    p.galley(at, galley, ART);
+    let said = ui.interact(place, ui.id().with("ae-offer-text"), Sense::hover());
+    said.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, &text));
+    if asked
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .clicked()
+    {
+        return Some(Choice::ImportFromAe);
+    }
+    closed.clicked().then_some(Choice::NoAeOffer)
 }
 
 fn text_width(ui: &egui::Ui, text: &str, size: f32) -> f32 {

@@ -59,6 +59,10 @@ pub struct EvaluatedComp {
     /// Index of the active camera: the topmost camera layer that is visible (switched
     /// on, active at this time, not hidden by another camera's solo). `None` = AE's default comp camera.
     pub camera: Option<usize>,
+    /// The default camera the comp keeps, for when there is none; `None`: AE's
+    /// own for its size ([`crate::default_camera`]).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub default_camera: Option<CameraState>,
     /// Attribute evaluation problems (expression errors, type mismatches), shown on the
     /// offending property in the UI like AE's expression error bar.
     pub errors: Vec<AttrError>,
@@ -234,7 +238,8 @@ impl EvaluatedLayer {
                 LayerSource::Asset { info, .. } => info.kind == "vector",
                 LayerSource::None => false,
             };
-        bae_model::effect::effects_in_comp_space(self.kind.as_str(), collapsed)
+        let adjustment = self.switches.adjustment || self.kind == LayerKind::Adjustment;
+        bae_model::effect::effects_in_comp_space(self.kind.as_str(), collapsed, adjustment)
     }
 
     /// Effect points to composition pixels. A shape or text raster has
@@ -478,6 +483,9 @@ pub struct EvaluatedEffect {
     /// The mask of its layer it is limited to (Compositing Options > Masks,
     /// [`bae_model::effect::MASK_ATTR`]).
     pub mask: Option<PrimPath>,
+    /// How much of its result shows, 0 to 1 (Compositing Options > Effect Opacity,
+    /// [`bae_model::effect::OPACITY_ATTR`]).
+    pub opacity: f64,
 }
 
 impl EvaluatedEffect {

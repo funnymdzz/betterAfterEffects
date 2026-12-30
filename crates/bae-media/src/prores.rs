@@ -10,6 +10,8 @@ use crate::share::Turn;
 use bae_gpu::wgpu::WriteOnly;
 use std::sync::Mutex;
 
+pub(crate) mod encode;
+
 /// What a frame header says (RDD 36 §5.1.1).
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Header {

@@ -136,10 +136,13 @@ pub(super) fn frame(
             json!({"path": c.layer, "attr": attr, "time": query::to_key_time(stage, &c.layer, t), "value": Value::Vec3([p.x, p.y, z])})
         })
         .collect();
-    cx.invoke_with(
-        "attr.set_animated",
-        json!({"path": c.layer, "attr": attr, "animated": true, "time": query::to_key_time(stage, &c.layer, c.samples[0].0)}),
-    );
-    cx.invoke_with("attr.set_many", json!({ "edits": edits }));
+    let start = query::to_key_time(stage, &c.layer, c.samples[0].0);
+    cx.one_step_named("Motion Sketch", |cx| {
+        cx.invoke_with(
+            "attr.set_animated",
+            json!({"path": c.layer, "attr": attr, "animated": true, "time": start}),
+        );
+        cx.invoke_with("attr.set_many", json!({ "edits": edits }));
+    });
     true
 }

@@ -151,11 +151,13 @@ pub(crate) fn publish_media(
     session: &SharedSession,
     layers: &[PrimPath],
 ) {
-    for layer in addable_media(cx.stage, layers) {
-        if let Some(comp) = bae_motion::essential::comp_of(cx.stage, &layer) {
-            publish(cx, session, &comp, &layer, essential::MEDIA, "", None);
+    cx.one_step(|cx| {
+        for layer in addable_media(cx.stage, layers) {
+            if let Some(comp) = bae_motion::essential::comp_of(cx.stage, &layer) {
+                publish(cx, session, &comp, &layer, essential::MEDIA, "", None);
+            }
         }
-    }
+    });
     cx.open_panel(ID);
 }
 
@@ -452,14 +454,19 @@ impl EssentialGraphicsPanel {
                             }
                             _ => 1,
                         };
-                        let expression = query::attr_spec(stage, target, attr)
-                            .and_then(|s| s.expression.as_ref())
-                            .is_some_and(|e| e.enabled);
+                        let under = common::under_expression(stage, target, attr, now, &v);
                         let mut child = ui.new_child(egui::UiBuilder::new().max_rect(control));
                         let id = child.id().with(("essential-value", entry.as_str()));
                         let range = common::value_range(stage, target, attr);
                         let edit = common::value_editor(
-                            &mut child, id, attr, &v, dims, &name, expression, range,
+                            &mut child,
+                            id,
+                            attr,
+                            &v,
+                            dims,
+                            &name,
+                            under.as_ref(),
+                            range,
                         );
                         common::apply_edit(cx, session, target, attr, now, edit);
                     }

@@ -284,3 +284,24 @@ fn collapsing_a_layer_converts_its_effect_points() {
         }
     }
 }
+
+/// Effects on an adjustment layer see what is below it, as large as the comp:
+/// turning the switch on or off converts their points the same way (a 1280 × 720
+/// solid in a 640 × 360 comp), and a new effect's start from the comp's size.
+#[test]
+fn the_adjustment_switch_converts_effect_points() {
+    let mut fx = Fx::new();
+    let comp = fx.comp((640, 360));
+    let l = fx.layer(&comp, "solid", json!({"size": [1280, 720]}));
+    let point = fx.point(&l, "still", false);
+    for (on, want) in [(true, [30.0, 25.0]), (false, [60.0, 50.0])] {
+        fx.run(
+            "layer.set_attr",
+            json!({"layers": [l], "attr": "adjustment_layer", "value": Value::Bool(on)}),
+        );
+        let got = fx.attr(&point, POINT).value;
+        assert_eq!(got, Some(Value::Vec2(want)), "{on}");
+        let space = bae_model::effect::point_space(&fx.stage, &l);
+        assert_eq!(space, if on { "composition" } else { "layer" });
+    }
+}

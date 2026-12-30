@@ -2,11 +2,11 @@
 //! values and parameter order. The project stores only stable disk ids.
 
 use super::*;
-use bae_aex_host::ipc::{Dialog, DialogResult, KeptData};
-pub use bae_aex_host::ipc::{DialogAction, ParamControls};
+use bae_aex_host::ipc::{Dialog, DialogResult, KeptData, PluginScript};
+pub use bae_aex_host::ipc::{DialogAction, ParamControls, ParamUi};
 use bae_aex_host::ui::UiAnswer;
 use bae_model::{PrimType, Stage, effect::param_attr};
-use bae_render::{AnimEvaluator, CompEvaluator, graph::CompFrames};
+use bae_render::{AnimEvaluator, graph::CompFrames};
 use serde_json::json;
 use std::sync::atomic::Ordering;
 
@@ -137,6 +137,11 @@ fn plugin_of(stage: &Stage, effect: &PrimPath) -> Option<Arc<AexEffect>> {
         return None;
     }
     find(prim.value("match_name")?.as_str()?)
+}
+
+/// What the plug-in of `effect` is called in the menu.
+pub fn plugin_name(stage: &Stage, effect: &PrimPath) -> Option<String> {
+    Some(plugin_of(stage, effect)?.def.name.clone())
 }
 
 /// Whether an AE plug-in renders effect `name` now, not BAE.
@@ -330,7 +335,7 @@ fn ask_quietly(
             dialog.owner = bae_aex_host::windows::unseen_owner();
         }
         let (path, pick) = (plugin.path.clone(), &mut super::drawn::pick);
-        let script = &mut |source: &str| super::scripts::run(&plugin.name, source);
+        let script = &mut |asked: &PluginScript| super::scripts::run(&plugin.name, asked);
         runner.dialog(path, plugin.effect, dialog, |_, _| None, pick, script)
     };
     let clicked = dialog.action.may_take_long();
@@ -403,6 +408,15 @@ impl AexEffect {
         }
     }
 
+    /// The text beside the box of checkbox `id`; its name is in the name column. `None`
+    /// for other parameters.
+    pub fn beside_box(&self, id: u32) -> Option<&str> {
+        match &self.params.iter().find(|p| p.disk_id.0 == id)?.kind {
+            ParamKind::Checkbox { label, .. } => Some(label),
+            _ => None,
+        }
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn changes(
         &self,
@@ -421,6 +435,10 @@ impl AexEffect {
                 .ok_or("invalid effect parameter index")
         };
         let source = stage.prim(&effect).ok_or("missing effect")?;
+        if result.again && result.values.is_empty() && result.kept.is_none() {
+            // (What changed of it draws its frames again by itself.)
+            self.again(self.ours.clone());
+        }
         let mut parameters = Vec::new();
         for (index, value) in result.values {
             let p = descriptor(index)?;
@@ -444,7 +462,7 @@ impl AexEffect {
                 attr: STATE_ATTR.to_owned(),
                 name: self.def.name.clone(),
                 before: source.attr(STATE_ATTR).cloned(),
-                value: Value::Bytes(data),
+                value: Value::Bytes(data.into()),
             });
         }
         let mut controls = ParamControls::new();
@@ -494,7 +512,7 @@ pub fn new_state(name: &str) -> Option<Vec<u8>> {
     };
     // Asked once: no runner stays for it.
     let (path, pick) = (fx.plugin.path.clone(), &mut super::drawn::pick);
-    let script = &mut |source: &str| super::scripts::run(&fx.plugin.name, source);
+    let script = &mut |asked: &PluginScript| super::scripts::run(&fx.plugin.name, asked);
     let effect = fx.plugin.effect;
     let mut ask = || {
         let mut runner = fx.plugin.start_runner()?;
@@ -543,7 +561,7 @@ pub fn run(
     let mut eval = AnimEvaluator::new(base);
     // (The time may be before or after the layer: AE asks the plug-in then too.)
     let scene = eval
-        .evaluate_beyond(stage, &comp, time, &layer)
+        .evaluate_around(stage, &comp, time, &layer)
         .map_err(|e| e.to_string())?;
     let index = scene
         .layers
@@ -586,11 +604,15 @@ pub fn run(
         stage,
         evaluator: &mut eval,
     };
-    let layers = bae_render::graph::scene_layers(
+    let mut layers = bae_render::graph::scene_layers(
         &scene,
         Some(&frames),
         bae_render::effect::LayerDetail::Trees,
     );
+    // (Those the effect does not read are not drawn, and so are none of them active there.)
+    for l in &mut layers {
+        l.active = (l.in_point..l.out_point).contains(&time);
+    }
     let facts = frames.comp_facts(&comp);
     let keys = frames.parameter_keys(&effect, &[]);
     // BeforeEffect already places text and shapes in the composition. Use
@@ -634,7 +656,7 @@ pub fn run(
     };
     let mut context = fx.context(&params);
     if let Some(Value::Bytes(kept)) = stage.prim(&effect).and_then(|p| p.value(STATE_ATTR)) {
-        context.kept = Kept::new(kept.clone());
+        context.kept = Kept::new(kept.to_vec());
     }
     let dialog = Dialog {
         action,
@@ -642,7 +664,7 @@ pub fn run(
         owner,
         layer,
         at: AexEffect::at(&params),
-        comp: fx.comp(&params, true),
+        comp: fx.comp(&params, true).to_vec(),
         context,
         values: fx.values(&params, 1.0),
         controls: fx
@@ -726,7 +748,7 @@ pub fn run(
                 Some(([width, height], pixels))
             },
             &mut super::drawn::pick,
-            &mut |source| super::scripts::run(&fx.plugin.name, source),
+            &mut |asked| super::scripts::run(&fx.plugin.name, asked),
         )
         .map_err(|e| e.to_string())?;
     let result = check_preview(result, preview_error)?;

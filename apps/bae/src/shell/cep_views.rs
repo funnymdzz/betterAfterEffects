@@ -1,7 +1,7 @@
 //! The system WebView (WKWebView / WebView2, through wry) over each open
 //! CEP panel (`crate::cep`): created when the panel is first drawn, moved
-//! with it every frame, hidden while it is not drawn or something BAE draws
-//! covers it, dropped when the panel closes. The page is a `file:` page, as in
+//! with it every frame, hidden while it is not drawn, without the parts that
+//! something BAE draws lies over ([`cep_cut`]), dropped when the panel closes. The page is a `file:` page, as in
 //! CEP, and talks to BAE through the `bae-cep` scheme ([`bae_cep::bridge`]).
 
 use std::cell::RefCell;
@@ -15,6 +15,7 @@ use bae_ui::PanelId;
 use wry::http::header::{ACCESS_CONTROL_ALLOW_ORIGIN, CONTENT_TYPE};
 use wry::http::{Request, Response};
 
+use super::cep_cut;
 use crate::cep::{Loaded, Placement};
 
 /// The scheme BAE answers pages through (`crate::cep::PAGE_ORIGIN`).
@@ -65,8 +66,8 @@ fn open_page(webview: &wry::WebView, loaded: &Loaded) -> wry::Result<()> {
 struct View {
     webview: wry::WebView,
     loaded: Arc<Loaded>,
-    /// Bounds (logical pixels) and visibility last given to the WebView.
-    shown: Option<([f64; 4], bool)>,
+    /// What was last given to the WebView.
+    shown: Option<Shown>,
     /// Whether the panel is drawn (its tab shown, also while something BAE
     /// draws covers it); the page hears `WindowVisibilityChanged` when this
     /// changes.
@@ -77,6 +78,15 @@ struct View {
     /// The window the WebView is in (its panel's: the main window's, or a
     /// floating panel window's).
     parent: egui::ViewportId,
+    /// WebView2's processes ended, and the page with them ([`watch`]).
+    #[cfg(windows)]
+    ended: Rc<std::cell::Cell<bool>>,
+}
+
+impl Drop for View {
+    fn drop(&mut self) {
+        cep_cut::forget(&self.webview);
+    }
 }
 
 /// The WebViews of the open CEP panels, and the menus their pages set.
@@ -99,7 +109,17 @@ pub(super) struct CepViews {
     activated: bool,
     /// Background pages that closed themselves since the last sync.
     stopped: Vec<PanelId>,
+    /// How often the page of each panel ended by itself, and the panels whose page did so too
+    /// often ([`Self::take_ended`]).
+    #[cfg(windows)]
+    ends: HashMap<PanelId, u32>,
+    #[cfg(windows)]
+    ended: Vec<PanelId>,
 }
+
+/// A page that ends by itself is opened again so many times.
+#[cfg(windows)]
+const AGAIN: u32 = 3;
 
 impl CepViews {
     /// After a frame: each placed panel's page over its area in its window
@@ -132,6 +152,8 @@ impl CepViews {
                 }
             }
         }
+        #[cfg(windows)]
+        self.renew();
         for loaded in std::mem::take(&mut self.to_start) {
             match loaded.trust.get() {
                 None => {
@@ -147,6 +169,8 @@ impl CepViews {
                     self.views.insert(
                         panel,
                         View {
+                            #[cfg(windows)]
+                            ended: watch(&webview, wake),
                             webview,
                             loaded,
                             shown: None,
@@ -175,6 +199,12 @@ impl CepViews {
             self.flyouts_open.remove(panel);
             self.text_focus.remove(panel);
         }
+        #[cfg(windows)]
+        {
+            let views = &self.views;
+            self.ends
+                .retain(|panel, _| open.contains(panel) || views.contains_key(panel));
+        }
         for view in self.views.values_mut() {
             if !placements.iter().any(|p| p.key == view.loaded.key) {
                 if view.drawn {
@@ -194,6 +224,34 @@ impl CepViews {
             let Some(host) = windows(placement.viewport) else {
                 continue;
             };
+            // Regions of windows are of pixels, layers of points.
+            let unit = if cfg!(windows) {
+                host.scale_factor()
+            } else {
+                1.0
+            };
+            let [size, corner] = [placement.rect.size(), placement.rect.min.to_vec2()]
+                .map(|v| [f64::from(v.x * zoom) * unit, f64::from(v.y * zoom) * unit]);
+            let holes: Vec<_> = placement
+                .over
+                .iter()
+                .map(|over| {
+                    let at = [over.min.x, over.min.y].map(|v| f64::from(v * zoom) * unit);
+                    let [w, h] = [over.width(), over.height()].map(|v| f64::from(v * zoom) * unit);
+                    [at[0] - corner[0], at[1] - corner[1], w, h]
+                })
+                .collect();
+            let shown = Shown {
+                bounds,
+                visible: !crate::cep::without(size, &holes).is_empty(),
+                size,
+                holes,
+                inert: placement.inert,
+            };
+            #[cfg(windows)]
+            if self.ends.get(&placement.panel).is_some_and(|n| *n > AGAIN) {
+                continue;
+            }
             if !self.views.contains_key(&placement.panel) {
                 let Some(loaded) = pages.extensions.by_key(&placement.key) else {
                     continue;
@@ -203,9 +261,17 @@ impl CepViews {
                         self.views.insert(
                             placement.panel.clone(),
                             View {
+                                #[cfg(windows)]
+                                ended: watch(&webview, wake),
                                 webview,
                                 loaded: loaded.clone(),
-                                shown: Some((bounds, true)),
+                                // (Made whole.)
+                                shown: Some(Shown {
+                                    visible: true,
+                                    holes: Vec::new(),
+                                    inert: false,
+                                    ..shown.clone()
+                                }),
                                 drawn: true,
                                 background: false,
                                 parent: placement.viewport,
@@ -225,29 +291,78 @@ impl CepViews {
                 // Its panel moved into another window.
                 if view.parent != placement.viewport && reparent(view, &host) {
                     view.parent = placement.viewport;
-                    view.shown = None;
+                    anew(view);
                 }
                 if !view.drawn {
                     view.drawn = true;
                     evaluate(view, &bridge::visibility_changed(true));
                 }
-                show(view, Some((bounds, !placement.covered)));
+                show(view, Some(shown));
             }
         }
         closed
     }
 
+    /// Pages whose processes ended go, and are opened again where their panels are. Left
+    /// alone, such a page's window stayed where it was, black, over whatever came there.
+    #[cfg(windows)]
+    fn renew(&mut self) {
+        let ended = self.views.iter().filter(|(_, view)| view.ended.get());
+        let ended: Vec<PanelId> = ended.map(|(panel, _)| panel.clone()).collect();
+        for panel in ended {
+            let Some(view) = self.views.remove(&panel) else {
+                continue;
+            };
+            self.context_menus.remove(&panel);
+            self.flyouts_open.remove(&panel);
+            self.text_focus.remove(&panel);
+            let times = self.ends.entry(panel.clone()).or_default();
+            *times += 1;
+            tracing::warn!(
+                "the page of the CEP extension {} ended by itself ({times}×)",
+                view.loaded.extension.id
+            );
+            if *times > AGAIN {
+                self.ended.push(panel);
+            } else if view.background {
+                self.to_start.push(view.loaded.clone());
+            }
+        }
+    }
+
+    /// The panels whose pages are not opened again: they ended too often.
+    #[cfg(windows)]
+    pub fn take_ended(&mut self) -> Vec<PanelId> {
+        std::mem::take(&mut self.ended)
+    }
+
     /// The user pressed the mouse in the window `viewport`, outside its
     /// pages: the keyboard is BAE's again. Windows leaves it with the page
-    /// clicked last (a child window of its own), and what was typed went on
-    /// going there.
-    #[cfg(windows)]
+    /// clicked last (a child window of its own), macOS after a click with the
+    /// right button, and what was typed went on going there: Esc did not close
+    /// the menu that click had opened.
+    #[cfg(any(windows, target_os = "macos"))]
     pub fn give_back_keyboard(&self, viewport: egui::ViewportId) {
         if let Some(view) = self.views.values().find(|v| v.parent == viewport)
             && let Err(error) = view.webview.focus_parent()
         {
             tracing::debug!("the keyboard stays with a CEP page: {error}");
         }
+    }
+
+    /// The panel whose page has the keyboard.
+    #[cfg(windows)]
+    pub fn with_keyboard(&self) -> Option<&PanelId> {
+        use windows::Win32::Foundation::HWND;
+        use windows::Win32::UI::Input::KeyboardAndMouse::GetFocus;
+        use windows::Win32::UI::WindowsAndMessaging::IsChild;
+        use wry::WebViewExtWindows as _;
+        // SAFETY: plain queries; the pages' windows are alive.
+        let has = |view: &View| unsafe {
+            let (page, focus) = (HWND(view.webview.hwnd().0), GetFocus());
+            page == focus || IsChild(page, focus).as_bool()
+        };
+        self.views.iter().find(|(_, v)| has(v)).map(|(p, _)| p)
     }
 
     /// The window `panel`'s page is in.
@@ -262,7 +377,7 @@ impl CepViews {
             show(view, None);
             if reparent(view, main) {
                 view.parent = egui::ViewportId::ROOT;
-                view.shown = None;
+                anew(view);
             }
         }
     }
@@ -282,6 +397,7 @@ impl CepViews {
         let (inbox, panel, wake) = (self.inbox.clone(), panel.clone(), wake.clone());
         let [r, g, b, _] = bae_ui::theme::color::PANEL.to_array();
         let [x, y, w, h] = bounds.unwrap_or_default();
+        cep_cut::before_the_first();
         let builder = wry::WebViewBuilder::new();
         #[cfg(windows)]
         let builder = {
@@ -319,9 +435,14 @@ impl CepViews {
         if stored {
             // Then the page ([`Self::open_page`]).
             let url = format!("{}{}", crate::cep::PAGE_ORIGIN, crate::cep::STORED_PATH);
-            return builder.with_url(url).build_as_child(window);
+            let webview = builder.with_url(url).build_as_child(window)?;
+            #[cfg(windows)]
+            pass_on_alt_f4(&webview);
+            return Ok(webview);
         }
         let webview = builder.build_as_child(window)?;
+        #[cfg(windows)]
+        pass_on_alt_f4(&webview);
         open_page(&webview, loaded)?;
         Ok(webview)
     }
@@ -472,6 +593,10 @@ impl CepViews {
 
     /// Whether there is nothing to sync: no page open or to start.
     pub fn is_idle(&self) -> bool {
+        #[cfg(windows)]
+        if !self.ends.is_empty() {
+            return false;
+        }
         self.views.is_empty() && self.activated && self.to_start.is_empty()
     }
 }
@@ -592,6 +717,89 @@ pub fn page_edit(action: &str) {
     }
 }
 
+/// Whether the processes of `webview` ended, from now on: nothing it is told arrives any more,
+/// and its window neither moves nor shows a page. `wake` is called then.
+#[cfg(windows)]
+fn watch(webview: &wry::WebView, wake: &Rc<dyn Fn()>) -> Rc<std::cell::Cell<bool>> {
+    use webview2_com::Microsoft::Web::WebView2::Win32::{
+        COREWEBVIEW2_PROCESS_FAILED_KIND, COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED,
+        COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED,
+    };
+    use wry::WebViewExtWindows as _;
+    let ended = Rc::new(std::cell::Cell::new(false));
+    let (told, wake) = (ended.clone(), wake.clone());
+    let handler = webview2_com::ProcessFailedEventHandler::create(Box::new(move |_, what| {
+        let mut kind = COREWEBVIEW2_PROCESS_FAILED_KIND::default();
+        if let Some(what) = what {
+            // SAFETY: writes the number.
+            unsafe { what.ProcessFailedKind(&mut kind)? };
+        }
+        // (It starts the others again itself.)
+        if [
+            COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED,
+            COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED,
+        ]
+        .contains(&kind)
+        {
+            told.set(true);
+            wake();
+        }
+        Ok(())
+    }));
+    let mut token = 0;
+    // SAFETY: a live WebView of this thread, which is where the handler is called.
+    let added = unsafe { webview.webview().add_ProcessFailed(&handler, &mut token) };
+    if let Err(error) = added {
+        tracing::warn!("nobody hears of the end of a CEP page: {error}");
+    }
+    ended
+}
+
+/// Alt+F4 pressed in the page of `webview` closes what it closes elsewhere in the same window:
+/// WebView2 keeps the key to itself and does nothing with it.
+#[cfg(windows)]
+fn pass_on_alt_f4(webview: &wry::WebView) {
+    use webview2_com::Microsoft::Web::WebView2::Win32::{
+        COREWEBVIEW2_KEY_EVENT_KIND, COREWEBVIEW2_KEY_EVENT_KIND_SYSTEM_KEY_DOWN,
+    };
+    use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
+    use windows::Win32::UI::Input::KeyboardAndMouse::VK_F4;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GA_ROOT, GetAncestor, PostMessageW, SC_CLOSE, WM_SYSCOMMAND,
+    };
+    use wry::WebViewExtWindows as _;
+    let handler = webview2_com::AcceleratorKeyPressedEventHandler::create(Box::new(|page, key| {
+        let (Some(page), Some(key)) = (page, key) else {
+            return Ok(());
+        };
+        let (mut kind, mut code) = (COREWEBVIEW2_KEY_EVENT_KIND::default(), 0);
+        let mut inside = HWND::default();
+        // SAFETY: each writes what it is asked for; the page's window is alive while it is called.
+        unsafe {
+            key.KeyEventKind(&mut kind)?;
+            key.VirtualKey(&mut code)?;
+            if kind == COREWEBVIEW2_KEY_EVENT_KIND_SYSTEM_KEY_DOWN && code == u32::from(VK_F4.0) {
+                page.ParentWindow(&mut inside)?;
+                key.SetHandled(true)?;
+                let window = GetAncestor(inside, GA_ROOT);
+                PostMessageW(
+                    Some(window),
+                    WM_SYSCOMMAND,
+                    WPARAM(SC_CLOSE as usize),
+                    LPARAM(0),
+                )?;
+            }
+        }
+        Ok(())
+    }));
+    let mut token = 0;
+    // SAFETY: a live WebView of this thread, which is where the handler is called.
+    let added = unsafe { (webview.controller()).add_AcceleratorKeyPressed(&handler, &mut token) };
+    if let Err(error) = added {
+        tracing::warn!("Alt+F4 stays with a CEP page: {error}");
+    }
+}
+
 /// Runs `script` in the view's page.
 fn evaluate(view: &View, script: &str) {
     if let Err(error) = view.webview.evaluate_script(script) {
@@ -643,13 +851,43 @@ fn reparent(view: &View, window: &winit::window::Window) -> bool {
     }
 }
 
-fn show(view: &mut View, state: Option<([f64; 4], bool)>) {
-    let visible = state.is_some_and(|(_, v)| v);
-    let bounds = state.map(|(b, _)| b);
-    let (old_bounds, old_visible) = view.shown.map_or((None, false), |(b, v)| (Some(b), v));
-    if let Some([x, y, w, h]) = bounds
-        && old_bounds != bounds
-    {
+/// How a page is shown.
+#[derive(Clone, Debug, PartialEq)]
+struct Shown {
+    /// `[x, y, width, height]` in the window, in logical pixels.
+    bounds: [f64; 4],
+    /// Not while all of it is under something.
+    visible: bool,
+    /// What lies over it, from its corner, and its size: as [`cep_cut::apply`] takes them.
+    size: [f64; 2],
+    holes: Vec<[f64; 4]>,
+    inert: bool,
+}
+
+/// The page is in another window now: it is placed and shown there from the start. What was
+/// cut out of it stays.
+fn anew(view: &mut View) {
+    if let Some(shown) = &mut view.shown {
+        shown.bounds = [f64::NAN; 4];
+        shown.visible = false;
+    }
+}
+
+/// Moves, shows and cuts the page of `view` as `state` says; `None`: hides it.
+fn show(view: &mut View, state: Option<Shown>) {
+    let before = view.shown.take();
+    let Some(now) = state else {
+        if before.as_ref().is_some_and(|b| b.visible) {
+            set_visible(view, false);
+        }
+        view.shown = before.map(|b| Shown {
+            visible: false,
+            ..b
+        });
+        return;
+    };
+    if before.as_ref().map(|b| b.bounds) != Some(now.bounds) {
+        let [x, y, w, h] = now.bounds;
         let moved = view.webview.set_bounds(wry::Rect {
             position: wry::dpi::LogicalPosition::new(x, y).into(),
             size: wry::dpi::LogicalSize::new(w, h).into(),
@@ -661,17 +899,26 @@ fn show(view: &mut View, state: Option<([f64; 4], bool)>) {
             );
         }
     }
-    if visible != old_visible
-        && let Err(error) = view.webview.set_visible(visible)
-    {
+    let cut = |s: &Shown| (s.size, s.holes.clone(), s.inert);
+    // (One nothing ever lay over is left alone.)
+    let whole = |s: &Shown| s.holes.is_empty() && !s.inert;
+    let was_whole = before.as_ref().is_none_or(whole);
+    if before.as_ref().map(cut) != Some(cut(&now)) && !(was_whole && whole(&now)) {
+        cep_cut::apply(&view.webview, now.size, &now.holes, now.inert);
+    }
+    if before.is_none_or(|b| b.visible != now.visible) {
+        set_visible(view, now.visible);
+    }
+    view.shown = Some(now);
+}
+
+fn set_visible(view: &View, visible: bool) {
+    if let Err(error) = view.webview.set_visible(visible) {
         tracing::warn!(
             "CEP panel {}: showing or hiding the WebView failed: {error}",
             view.loaded.extension.id
         );
     }
-    view.shown = bounds
-        .map(|b| (b, visible))
-        .or(view.shown.map(|(b, _)| (b, false)));
 }
 
 /// A page request (on the UI thread): a synchronous call (`/__host/…`),

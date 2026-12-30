@@ -17,9 +17,15 @@ struct State {
     generation: u64,
     ready: VecDeque<Result<Image, MediaError>>,
     capacity: usize,
+    /// The decoder holds two pictures more: fewer are made ahead, its surfaces are as many.
+    uneven: bool,
     stop: bool,
 }
 impl State {
+    fn lookahead(&self) -> usize {
+        super::LOOKAHEAD - usize::from(self.uneven)
+    }
+
     // An interrupt can reach the asynchronous worker after the caller
     // already received its picture. Never deliver that stale cancellation
     // to the next demand, even if the new picture is close to the cursor.
@@ -51,51 +57,134 @@ pub(super) struct Queue {
     decoder: Option<Decoder>,
     count: Option<u64>,
 }
+/// Each picture belongs to the frame it is nearest to; a frame with none shows the one before,
+/// one with several the last of them, whichever way the decoder got there (as Media Foundation's
+/// reader has it).
 struct Decoder {
     reader: Reader,
+    /// The frame after the one that was asked for last: only that is read on to.
     next: Option<i64>,
     rate: FrameRate,
+    /// Some frames have no picture or several (recorded screens, telephones): the second one of
+    /// a frame is looked for.
+    uneven: bool,
+    /// The last picture that is due, and one that was read and is not. The decoder's surfaces are
+    /// few: that one is in the queue or with its reader as well, but where the frames are uneven,
+    /// and there the queue is shorter ([`State::uneven`]).
+    last: Option<(i64, Image)>,
+    ahead: Option<(i64, Image)>,
+    /// `last` is the last one of the movie: it stays.
+    ended: bool,
+    /// The stream is to be one without times.
+    #[cfg(test)]
+    timeless: bool,
 }
 impl Decoder {
-    fn advance(&mut self, index: i64) -> Result<(), MediaError> {
-        let frame_seconds = self.rate.den as f64 / self.rate.num as f64;
-        let next = self.next.take();
-        if next != Some(index) {
-            self.reader.seek(index as f64 * frame_seconds)?;
+    /// Rates as the file has them: its pictures by its length, and the one that fits them all.
+    fn new(reader: Reader, rate: FrameRate) -> Self {
+        let stream = reader.stream();
+        let even = |of: f64| (rate.as_f64() / of - 1.0).abs() < 1e-3;
+        Self {
+            uneven: stream.guessed.valid() && !even(stream.guessed.seconds()),
+            reader,
+            next: Some(0),
+            rate,
+            last: None,
+            ahead: None,
+            ended: false,
+            #[cfg(test)]
+            timeless: false,
         }
-        while self.reader.next()? {
-            if next == Some(index)
-                || self
-                    .reader
-                    .seconds()
-                    .is_none_or(|pts| (pts / frame_seconds).round() >= index as f64)
-            {
-                self.next = index.checked_add(1);
-                return Ok(());
+    }
+    /// The picture at frame `index`, and whether one was decoded for it.
+    fn advance(&mut self, index: i64) -> Result<(Image, bool), MediaError> {
+        let decoded = match self.next.take() == Some(index) {
+            true => self.read_on(index)?,
+            false => self.jump(index)?,
+        };
+        self.next = index.checked_add(1);
+        match self.last.as_ref().or(self.ahead.as_ref()) {
+            Some((_, image)) => Ok((image.again()?, decoded)),
+            None => Err(MediaError::decode(&self.reader.path, "end of video")),
+        }
+    }
+    /// Reads to `index` from the keyframe before it. The files are searched by the times at which
+    /// pictures are decoded: the one that is found can be shown later than `index`, and then it is
+    /// looked for farther back.
+    fn jump(&mut self, index: i64) -> Result<bool, MediaError> {
+        let mut back = 0;
+        loop {
+            let from = (index - back).max(0);
+            (self.last, self.ahead, self.ended) = (None, None, false);
+            self.reader.seek(from as f64 * self.frame_seconds())?;
+            let decoded = self.read_on(index)?;
+            if self.last.is_some() || from == 0 {
+                return Ok(decoded);
+            }
+            back = (back * 4).max(8);
+        }
+    }
+    /// Reads until `last` is what frame `index` shows; whether a picture was decoded for it.
+    fn read_on(&mut self, index: i64) -> Result<bool, MediaError> {
+        if let Some((frame, image)) = self.ahead.take_if(|(frame, _)| *frame <= index) {
+            self.last = Some((frame, image));
+        }
+        let due = |last: &Option<(i64, Image)>| last.as_ref().is_some_and(|(at, _)| *at == index);
+        let mut decoded = false;
+        while !self.ended && self.ahead.is_none() && (self.uneven || !due(&self.last)) {
+            if !self.reader.next()? {
+                self.ended = true;
+                break;
+            }
+            decoded = true;
+            let seconds = self.reader.seconds();
+            #[cfg(test)]
+            let seconds = seconds.filter(|_| !self.timeless);
+            let frame = match seconds {
+                Some(at) => (at / self.frame_seconds()).round() as i64,
+                // (A stream without times: one after the other.)
+                None => self.last.as_ref().map_or(index, |(before, _)| before + 1),
+            };
+            let image = self.reader.take_image()?;
+            if frame > index {
+                // (A movie whose header does not tell. After a jump it can be the keyframe alone.)
+                self.uneven |= self.last.is_some();
+                self.ahead = Some((frame, image));
+            } else {
+                self.last = Some((frame, image));
             }
         }
-        Err(MediaError::decode(&self.reader.path, "end of video"))
+        Ok(decoded)
+    }
+    fn frame_seconds(&self) -> f64 {
+        self.rate.den as f64 / self.rate.num as f64
+    }
+    /// Frame `index` by a new reader that does without the graphics card.
+    fn in_software(&mut self, index: i64) -> Result<Image, MediaError> {
+        let path = &self.reader.path;
+        let reader = Reader::open(path, 0, false, self.reader.cancel.clone())?;
+        *self = Self::new(reader, self.rate);
+        self.advance(index).map(|(image, _)| image)
     }
     fn read(&mut self, index: i64) -> Result<Image, MediaError> {
         let _timer = crate::timing::Timed::new(crate::timing::Stage::Decode);
         let sequential = self.next == Some(index) && index > 0;
         let start = std::time::Instant::now();
         match self.advance(index) {
-            Err(MediaError::Canceled) => return Err(MediaError::Canceled),
-            Err(_) if self.reader.hardware => {
-                self.reader =
-                    Reader::open(&self.reader.path, 0, false, self.reader.cancel.clone())?;
-                self.next = Some(0);
-                self.advance(index)?;
+            Err(MediaError::Canceled) => Err(MediaError::Canceled),
+            Err(_) if self.reader.hardware => self.in_software(index),
+            Ok((image, decoded)) => {
+                if sequential && decoded {
+                    super::admission::observe(
+                        self.reader.params(),
+                        self.reader.hardware,
+                        start.elapsed(),
+                    );
+                }
+                Ok(image)
             }
-            Ok(()) if sequential => super::admission::observe(
-                self.reader.params(),
-                self.reader.hardware,
-                start.elapsed(),
-            ),
-            other => other?,
+            Err(error) => Err(error),
         }
-        self.reader.take_image()
     }
     fn run(mut self, shared: &Shared, count: Option<u64>) {
         let mut state = shared.state.lock();
@@ -119,6 +208,8 @@ impl Decoder {
             drop(state);
             let frame = self.read(index);
             state = shared.state.lock();
+            state.uneven = self.uneven;
+            state.capacity = state.capacity.min(state.lookahead());
             if state.generation == generation && !state.stop {
                 state.ready.push_back(frame);
                 shared.wake.notify_one();
@@ -132,6 +223,7 @@ impl Decoder {
 impl Queue {
     pub fn new(reader: Reader, rate: FrameRate, count: Option<u64>) -> Self {
         let cancel = reader.cancel.clone();
+        let decoder = Decoder::new(reader, rate);
         Self {
             shared: Arc::new(Shared {
                 state: Mutex::new(State {
@@ -139,17 +231,14 @@ impl Queue {
                     generation: 0,
                     ready: VecDeque::new(),
                     capacity: 1,
+                    uneven: decoder.uneven,
                     stop: false,
                 }),
                 wake: Condvar::new(),
                 cancel,
             }),
             worker: None,
-            decoder: Some(Decoder {
-                reader,
-                next: Some(0),
-                rate,
-            }),
+            decoder: Some(decoder),
             count,
         }
     }
@@ -190,7 +279,7 @@ impl Queue {
             state.head = Some(index);
             state.capacity = 1;
         } else {
-            state.capacity = super::LOOKAHEAD;
+            state.capacity = state.lookahead();
         }
         loop {
             self.shared.wake.notify_one();
@@ -236,6 +325,7 @@ mod tests {
             generation: 1,
             ready: VecDeque::new(),
             capacity: super::super::LOOKAHEAD,
+            uneven: false,
             stop: false,
         };
         assert!(state.continues(10, false));
@@ -244,5 +334,44 @@ mod tests {
         assert!(!state.continues(13, true));
         assert!(!state.continues(9, false));
         assert!(!state.continues(19, false));
+    }
+
+    fn opened(name: &str) -> Decoder {
+        assert!(super::super::installed());
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
+        let cancel = Arc::new(AtomicBool::new(false));
+        let reader = Reader::open(&path.join(name), 0, false, cancel).unwrap();
+        let rate = reader.stream().rate;
+        Decoder::new(reader, FrameRate::new(rate.num as u32, rate.den as u32))
+    }
+
+    /// Pictures that come without a time are a frame each: looking for a second one of a frame
+    /// ends with the next picture, not with the movie.
+    #[test]
+    #[ignore = "needs the decoder component in a BAE_HOME of its own"]
+    fn pictures_without_times_follow_one_another() {
+        for uneven in [false, true] {
+            let mut decoder = opened("h264-192x128.mp4");
+            (decoder.uneven, decoder.timeless) = (uneven, true);
+            for index in 0..47 {
+                decoder.advance(index).unwrap();
+                assert_eq!(decoder.last.as_ref().unwrap().0, index, "uneven: {uneven}");
+                assert!(!decoder.ended, "uneven: {uneven}, {index}");
+            }
+        }
+    }
+
+    /// Without the graphics card it goes on where it was, not at the start.
+    #[test]
+    #[ignore = "needs the decoder component in a BAE_HOME of its own"]
+    fn software_goes_on_at_the_frame_that_failed() {
+        let mut decoder = opened("h264-192x128.mp4");
+        for index in 0..30 {
+            decoder.advance(index).unwrap();
+        }
+        decoder.in_software(30).unwrap();
+        assert_eq!(decoder.last.as_ref().unwrap().0, 30);
+        decoder.advance(31).unwrap();
+        assert_eq!(decoder.last.as_ref().unwrap().0, 31);
     }
 }

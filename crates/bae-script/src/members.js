@@ -216,6 +216,8 @@
   var single = { Application: g.app, Project: g.app.project, RenderQueue: g.app.project.renderQueue };
   Object.keys(MEMBERS).forEach(function (cls) {
     var owner = single[cls] || g[cls].prototype;
+    // (Text and shapes have these too, and are no AVLayer.)
+    if (cls === "AVLayer") owner = Object.getPrototypeOf(owner);
     complete(owner, cls, MEMBERS[cls][0], notYet);
     complete(owner, cls, MEMBERS[cls][1], readOnly);
   });

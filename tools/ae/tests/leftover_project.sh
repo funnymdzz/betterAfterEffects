@@ -21,7 +21,7 @@ PLIST
   echo 123 > "$dir/state/aectl.pid"
   printf '#!/usr/bin/env bash\necho "123 S %s"\n' "$AE_APP/Contents/MacOS/After Effects" > "$dir/bin/ps"
   # AE's main thread, waiting for something to do.
-  printf '#!/usr/bin/env bash\necho "    800 Thread_1 DispatchQueue_1: com.apple.main-thread  (serial)"\n' > "$dir/bin/sample"
+  printf '#!/usr/bin/env bash\necho "    800 Thread_1 DispatchQueue_1: com.apple.main-thread  (serial)"\necho "    + 800 mach_msg2_trap  (in libsystem_kernel.dylib) + 8"\n' > "$dir/bin/sample"
   cat > "$dir/bin/osascript" <<FAKE
 #!/usr/bin/env bash
 echo event >> "$dir/events"

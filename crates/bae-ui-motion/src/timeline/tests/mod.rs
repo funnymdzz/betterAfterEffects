@@ -30,6 +30,8 @@ struct H {
     painted_text: Option<Vec<(String, Rect)>>,
     /// The lines painted down, if [`Self::painted_text`] is wanted.
     painted_lines: Vec<(Rect, egui::Color32)>,
+    /// The filled rectangles, likewise.
+    painted_fills: Vec<(Rect, egui::Color32)>,
     /// The meshes painted, and what each is clipped to, if wanted.
     painted_meshes: Option<Vec<(Rect, egui::Mesh)>>,
 }
@@ -54,6 +56,7 @@ impl H {
             tessellate: false,
             painted_text: None,
             painted_lines: Vec::new(),
+            painted_fills: Vec::new(),
             painted_meshes: None,
         };
         h.comp = path(
@@ -104,12 +107,7 @@ impl H {
     }
 
     /// One frame of the timeline with `events` and modifiers held.
-    fn frame(
-        &mut self,
-        tl: &mut TimelinePanel,
-        events: Vec<Event>,
-        mods: Modifiers,
-    ) -> PanelRequests {
+    fn frame(&mut self, tl: &mut dyn Panel, events: Vec<Event>, mods: Modifiers) -> PanelRequests {
         let mut requests = PanelRequests::default();
         let id = PanelId::new("timeline");
         // Modifiers first, as egui-winit sends them.
@@ -154,6 +152,11 @@ impl H {
             }
             self.painted_lines.clear();
             (out.shapes.iter()).for_each(|s| down(&s.shape, &mut self.painted_lines));
+            let fills = out.shapes.iter().filter_map(|s| match &s.shape {
+                egui::Shape::Rect(r) => Some((r.rect, r.fill)),
+                _ => None,
+            });
+            self.painted_fills = fills.collect();
             text.clear();
             for s in &out.shapes {
                 collect(&s.shape, text);
@@ -210,6 +213,7 @@ impl H {
     }
 
     fn apply(&mut self, r: &PanelRequests) {
+        bae_ui::testing::assert_one_undo_step(&r.invocations);
         for inv in &r.invocations {
             let params = if inv.params.is_null() {
                 json!({})
@@ -234,7 +238,9 @@ impl H {
             &mut requests,
         );
         cx.focused = true;
-        assert!(tl.on_action(&inv, &mut cx), "{} not handled", inv.id);
+        // As the workbench does.
+        let done = cx.one_step_of(&inv, |cx| tl.on_action(&inv, cx));
+        assert!(done, "{} not handled", inv.id);
         requests
     }
 
@@ -244,7 +250,7 @@ impl H {
 
     /// Press at `a`, drag to `b` in steps and release; asserts that nothing is
     /// committed before the release and returns the release frame's requests.
-    fn drag(&mut self, tl: &mut TimelinePanel, a: Pos2, b: Pos2, mods: Modifiers) -> PanelRequests {
+    fn drag(&mut self, tl: &mut dyn Panel, a: Pos2, b: Pos2, mods: Modifiers) -> PanelRequests {
         self.frame(tl, vec![Event::PointerMoved(a)], mods);
         self.frame(tl, vec![button(a, true, mods)], mods);
         for i in 1..=6 {
@@ -259,7 +265,7 @@ impl H {
         self.frame(tl, vec![button(b, false, mods)], mods)
     }
 
-    fn click(&mut self, tl: &mut TimelinePanel, p: Pos2, mods: Modifiers) -> PanelRequests {
+    fn click(&mut self, tl: &mut dyn Panel, p: Pos2, mods: Modifiers) -> PanelRequests {
         self.frame(tl, vec![Event::PointerMoved(p)], mods);
         self.frame(tl, vec![button(p, true, mods)], mods);
         self.frame(tl, vec![button(p, false, mods)], mods)
@@ -474,6 +480,7 @@ impl H {
 }
 
 mod columns;
+mod empty_places;
 mod expressions;
 mod graph;
 mod input;
@@ -484,10 +491,16 @@ mod markers;
 mod marquee;
 mod mask_row;
 mod multi_edit;
+mod nested_times;
+mod no_comp;
+mod numbers;
 mod outline;
 mod preview;
+mod reveal;
+mod reveal_keys;
 mod search;
 mod sound;
 mod switches;
 mod system_menus;
+mod toggle_keys;
 mod work_area;

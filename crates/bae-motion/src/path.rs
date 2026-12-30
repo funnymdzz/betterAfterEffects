@@ -198,7 +198,8 @@ pub fn blend(a: &BezierPath, b: &BezierPath, f: f64) -> BezierPath {
 }
 
 /// Insert a vertex at parameter `t` of segment `seg`, splitting the cubic (de
-/// Casteljau), so the outline does not change. The new vertex is `seg + 1`.
+/// Casteljau), so the outline does not change; a straight one stays without handles,
+/// for the new vertex to be a corner. The new vertex is `seg + 1`.
 pub fn split(p: &BezierPath, seg: usize, t: f64) -> BezierPath {
     let mut out = p.clone();
     if seg >= segment_count(p) {
@@ -214,15 +215,29 @@ pub fn split(p: &BezierPath, seg: usize, t: f64) -> BezierPath {
     let abc = lerp(ab, bc, t);
     let bcd = lerp(bc, cd, t);
     let m = lerp(abc, bcd, t);
-    out.out_tangents[seg] = sub(ab, a);
-    out.in_tangents[j] = sub(cd, d);
     out.vertices.insert(seg + 1, m);
-    out.in_tangents.insert(seg + 1, sub(abc, m));
-    out.out_tangents.insert(seg + 1, sub(bcd, m));
-    // Feather points on later segments move up by one.
+    if len(p.out_tangents[seg]) < 1e-9 && len(p.in_tangents[j]) < 1e-9 {
+        out.in_tangents.insert(seg + 1, [0.0, 0.0]);
+        out.out_tangents.insert(seg + 1, [0.0, 0.0]);
+    } else {
+        out.out_tangents[seg] = sub(ab, a);
+        out.in_tangents[j] = sub(cd, d);
+        out.in_tangents.insert(seg + 1, sub(abc, m));
+        out.out_tangents.insert(seg + 1, sub(bcd, m));
+    }
+    // Feather points stay where they are: on later segments, now one further, and on
+    // either side of the new vertex.
     for f in &mut out.feather {
-        if f.segment as usize > seg {
+        let at = f.segment as usize;
+        if at > seg || at == seg && f.t >= t {
             f.segment += 1;
+        }
+        if at == seg {
+            f.t = if f.t >= t {
+                (f.t - t) / (1.0 - t).max(1e-9)
+            } else {
+                f.t / t
+            };
         }
     }
     out
@@ -430,7 +445,12 @@ impl Command for SetVertices {
             .and_then(|v| v.as_str().map(str::to_owned))
             .as_deref()
             == Some("none");
-        let closes = is_mask && was_open && p.shape.closed && mode_none;
+        // (Not the one a text goes along: it would be cut by it.)
+        let closes = is_mask
+            && was_open
+            && p.shape.closed
+            && mode_none
+            && !crate::text_path::is_path(tx.stage(), &p.path);
         let path = p.path.clone();
         // A RotoBezier path's tangents follow its vertices.
         let shape = if is_roto_bezier(tx.stage(), &path) {
@@ -446,6 +466,7 @@ impl Command for SetVertices {
                 attr: PATH_ATTR.into(),
                 time: p.time.unwrap_or(Time::ZERO),
                 value: Value::Bezier(shape.into()),
+                exact: false,
             },
         )?;
         if closes {
@@ -699,8 +720,17 @@ mod tests {
             let b = before[i + 5];
             assert!(len(sub(a, b)) < 1e-9, "{a:?} {b:?}");
         }
-        // The closing segment of a closed path splits too.
-        let r = split(&square(), 3, 0.5);
+        // The closing segment of a closed path splits too; a straight one stays without handles,
+        // and the feather points of both halves stay where they are.
+        let mut p = square();
+        for t in [0.25, 0.75] {
+            let json = serde_json::json!({"segment": 3, "t": t, "radius": 10.0});
+            p.feather.push(serde_json::from_value(json).unwrap());
+        }
+        let r = split(&p, 3, 0.5);
+        assert!(is_corner(&r, 3) && is_corner(&r, 4) && is_corner(&r, 0));
+        let at = |i: usize| (r.feather[i].segment, r.feather[i].t);
+        assert_eq!((at(0), at(1)), ((3, 0.5), (4, 0.5)));
         assert_eq!(r.vertices[4], [0.0, 50.0]);
     }
 

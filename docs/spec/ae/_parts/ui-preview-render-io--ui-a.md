@@ -1535,6 +1535,7 @@
 
 - **What it does:** Shows audio level meters during audio playback and provides level sliders that edit the selected layer's Audio Levels.
 - **Exact semantics:**
+  - Measured in AE 26.2.1: `docs/reference/ae/interaction/sound-layers.md` (three sliders: left, both, right; gray unless one sounding layer is selected; slider minimum -12 dB). What is said below otherwise is older.
   - Two vertical VU meters (left/right channel) with peak/clip indicators at the top (red when clipping above 0 dBFS; click to reset, UNVERIFIED), a dB scale between them, and two level sliders (L, R) with linked dragging (drag between them moves both; dragging one moves only that channel, UNVERIFIED).
   - Level sliders edit the selected audio layer's Audio Levels (音频电平) property at the CTI (keyframe if animated); numeric fields at the bottom show the slider values.
   - Panel menu > Audio Options… (音频选项): Units (单位): Decibels (分贝) | Percentage (百分比); Slider Minimum (滑块最小值): -48 dB | -96 dB | -144 dB (UNVERIFIED values, default -48 dB). Slider top is +12 dB (UNVERIFIED).

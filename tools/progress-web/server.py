@@ -1,4 +1,4 @@
-"""Local and systemd entry point for the betterAfterEffects progress board."""
+"""Local and systemd entry point for the BetterEffects progress board."""
 import argparse
 import base64
 from contextlib import closing
@@ -21,6 +21,8 @@ CONF = Path(os.getenv("BAE_BOARD_CONFIG", Path.home() / ".config/bae-board"))
 DB = Path(os.getenv("BAE_BOARD_DB", CONF / "board.sqlite3"))
 CHANGE = threading.Condition()
 VERSION = 0
+# In addresses: texts of before 0.2.7 have the name it had then, which ends the same way.
+PROJECT = r"FELIXDAD/[\w-]*Effects"
 
 
 def now():
@@ -182,12 +184,12 @@ def reconcile(db, issue, pulls, events):
     closes = [e for e in events if e["event"] == "closed" and e["created_at"] >= reopened]
     closing_sha = closes[-1].get("commit_id") if closes else None
     closing_ref = (rf"\b(?:fix(?:es|ed)?|clos(?:e|es|ed)|resolv(?:e|es|ed))\s*:?\s*"
-                   rf"(?:#|FELIXDAD/betterAfterEffects#|https://github.com/FELIXDAD/betterAfterEffects/issues/){n}(?![\w/-])")
+                   rf"(?:#|{PROJECT}#|https://github.com/{PROJECT}/issues/){n}(?![\w/-])")
     linked = set()
     for event in events:
         source = (event.get("source") or {}).get("issue") or {}
         if event["event"] in ("connected", "disconnected") and source.get("pull_request"):
-            if source.get("repository_url", "").endswith("/FELIXDAD/betterAfterEffects"):
+            if re.search(f"/{PROJECT}$", source.get("repository_url", "")):
                 if event["event"] == "connected":
                     linked.add(source["number"])
                 else:
@@ -203,7 +205,7 @@ def reconcile(db, issue, pulls, events):
         refs = set(json.loads(row["prs"]))
         link_prefix = re.escape(t["fix"]) + r"\s+" if n in ISSUE_GROUPS else ""
         pr_reference = (r"(?im)^" + link_prefix + r"(?:修复\s*PR|Fix-PR)\s*[:：]\s*"
-                        r"(?:#|https://github.com/FELIXDAD/betterAfterEffects/pull/)([1-9]\d*)\b")
+                        rf"(?:#|https://github.com/{PROJECT}/pull/)([1-9]\d*)\b")
         explicit = {int(value) for text in notes for value in re.findall(pr_reference, text)}
         matches = []
         for pr in merged_pulls:
@@ -245,7 +247,7 @@ def milestone_status(prs, states, recent=False):
 
 
 CLOSES = re.compile(r"\b(?:fix(?:es|ed)?|clos(?:e|es|ed)|resolv(?:e|es|ed))\s*:?\s*"
-                    r"(?:#|FELIXDAD/betterAfterEffects#|https://github.com/FELIXDAD/betterAfterEffects/issues/)(\d+)\b", re.I)
+                    rf"(?:#|{PROJECT}#|https://github.com/{PROJECT}/issues/)(\d+)\b", re.I)
 
 
 def issue_links(pr, issues, milestones):
@@ -373,7 +375,7 @@ def new_item_group(item, module):
 
 
 def import_github():
-    command = ["gh", "pr", "list", "--repo", "FELIXDAD/betterAfterEffects", "--state", "all",
+    command = ["gh", "pr", "list", "--repo", "FELIXDAD/BetterEffects", "--state", "all",
                "--limit", "10000", "--json", "number,title,state,headRefName,updatedAt"]
     pulls = json.loads(subprocess.check_output(command, timeout=90))
     with closing(connect()) as db, db:
@@ -540,7 +542,7 @@ class Handler(BaseHTTPRequestHandler):
         if hmac.compare_digest(self.headers.get("Authorization", "").encode(), expected.encode()):
             return True
         self.send_response(401)
-        self.send_header("WWW-Authenticate", 'Basic realm="betterAfterEffects", charset="UTF-8"'
+        self.send_header("WWW-Authenticate", 'Basic realm="BetterEffects", charset="UTF-8"'
                          if expected == BASIC else "Bearer")
         self.end_headers()
         return False

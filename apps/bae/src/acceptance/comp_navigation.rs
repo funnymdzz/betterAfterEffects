@@ -2,7 +2,7 @@
 
 use super::*;
 use bae_motion::query;
-use egui::vec2;
+use egui::{pos2, vec2};
 use egui_kittest::kittest::Queryable as _;
 
 fn fixture() -> Ui {
@@ -71,6 +71,63 @@ fn timeline_tab(h: &Ui, name: &str, selected: bool) -> Rect {
             && n.toggled() == Some(selected.into())
     });
     tab.rect()
+}
+
+/// #2513: a comp's tab is dragged along the row to another place (AE): before the tab under
+/// the pointer, last on what follows the comps. It is the active one then.
+#[test]
+fn a_comps_tab_is_dragged_along_its_row() {
+    let mut h = fixture();
+    for name in ["Child", "Other"] {
+        let at = project_row(&h, name);
+        double_click_at(&mut h, at);
+    }
+    let order = |h: &Ui| {
+        let session = h.state().session();
+        let open = session.lock().open_comps.clone();
+        let names: Vec<String> = open.iter().map(|c| h.state().name(c)).collect();
+        let active = h.state().active_comp().map(|c| h.state().name(&c));
+        (names, active.unwrap())
+    };
+    let of =
+        |names: [&str; 3], active: &str| (names.map(str::to_owned).to_vec(), active.to_owned());
+    assert_eq!(order(&h), of(["Parent", "Child", "Other"], "Other"));
+    let panels = h.state().workspace.open_panels();
+
+    let from = timeline_tab(&h, "Other", true).center();
+    let to = timeline_tab(&h, "Parent", false).center();
+    drag(&mut h, from, to, Modifiers::NONE);
+    settle(&mut h);
+    assert_eq!(order(&h), of(["Other", "Parent", "Child"], "Other"));
+
+    // One in the back, onto the tab behind the comps.
+    let from = timeline_tab(&h, "Parent", false).center();
+    let last = timeline_tab(&h, "Child", false);
+    drag(
+        &mut h,
+        from,
+        pos2(last.right() + 6.0, last.center().y),
+        Modifiers::NONE,
+    );
+    settle(&mut h);
+    assert_eq!(order(&h), of(["Other", "Child", "Parent"], "Parent"));
+
+    // Onto itself, and onto the next one, before which it is already.
+    for name in ["Other", "Child"] {
+        let from = timeline_tab(&h, "Other", order(&h).1 == "Other").center();
+        let to = timeline_tab(&h, name, order(&h).1 == name).center();
+        drag(
+            &mut h,
+            from + vec2(-4.0, 0.0),
+            to + vec2(4.0, 0.0),
+            Modifiers::NONE,
+        );
+        settle(&mut h);
+        assert_eq!(order(&h), of(["Other", "Child", "Parent"], "Other"));
+    }
+    // No panel went anywhere, and it is nothing to undo.
+    assert_eq!(h.state().workspace.open_panels(), panels);
+    assert!(timeline_header(&h).is_some());
 }
 
 /// A nested composition shares the dock strip with its parent and the render queue.
@@ -320,9 +377,12 @@ fn graph_drop_uses_the_ruler_frame_and_precomp_opens_at_its_source_frame() {
     settle(&mut h);
     let child = query::precomp_source(h.state().stage(), &layer).unwrap();
     let child_info = query::comp_info(h.state().stage(), &child).unwrap();
-    let expected = child_info
-        .frame_rate
-        .snap(Time((parent_time - start).0 / 2));
+    // (The frame nearest to it.)
+    let nearest = |t: i64| {
+        let rate = child_info.frame_rate;
+        rate.snap(Time(t + rate.frame_duration().0 / 2))
+    };
+    let expected = nearest((parent_time - start).0 / 2);
     let name = row(&h, "Child").center();
     double_click_at(&mut h, name);
     assert_eq!(h.state().active_comp().as_ref(), Some(&child));
@@ -355,15 +415,17 @@ fn graph_drop_uses_the_ruler_frame_and_precomp_opens_at_its_source_frame() {
     let mut prefs = (*h.state().prefs.current()).clone();
     prefs.set("composition.synchronize_time_all_related_items", false);
     h.state().prefs.set(prefs).unwrap();
+    // Off: each comp stays where it is, but one opened by its layer is at what the layer shows
+    // all the same (AE 26.2.1).
     let at = ruler_at(&h, 0.2);
     click_at(&mut h, at);
-    let saved_child_time = h.state().now();
-    assert_ne!(saved_child_time, Time::from_seconds(1.0));
+    assert_ne!(h.state().now(), Time::from_seconds(1.0));
     double_click_at(&mut h, parent);
+    assert_eq!(h.state().now(), parent_time);
     let name = row(&h, "Child").center();
     double_click_at(&mut h, name);
     assert_eq!(h.state().active_comp(), Some(child));
-    assert_eq!(h.state().now(), saved_child_time);
+    assert_eq!(h.state().now(), Time::from_seconds(1.0));
 }
 
 #[test]

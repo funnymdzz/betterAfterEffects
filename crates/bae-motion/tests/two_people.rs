@@ -2,6 +2,7 @@
 //! redo are of their own, and both see the same project.
 
 use bae_model::{AuthorId, CommandRegistry, PrimPath, Stage, SublayerId, Value};
+use bae_motion::query;
 use serde_json::{Value as Json, json};
 
 struct Person {
@@ -416,4 +417,270 @@ fn first_proposals_at_once_are_all_there() {
         share(&mut a, &mut b);
         assert_eq!(names(&b), ["from b"], "round {round}, undone");
     }
+}
+
+const OPACITY: &str = "transform:opacity";
+const ROTATION: &str = "transform:rotation";
+const HALF: &str = "thisComp.layer(\"Old\").transform.opacity/2";
+const THIRD: &str = "thisComp.layer(\"Old\").transform.opacity/3";
+
+/// A comp with a layer called “Old” and one, “Reader”, whose opacity reads the other's, open at
+/// two people's.
+struct Named {
+    a: Person,
+    b: Person,
+    comp: Json,
+    old: Json,
+    reader: Json,
+}
+
+impl Named {
+    fn new() -> Self {
+        let (mut a, mut b) = (Person::new("a"), Person::new("b"));
+        let film = json!({"width": 64, "height": 36, "fps": 30, "name": "Film"});
+        let comp = a.run("comp.create", film)["path"].clone();
+        let [old, reader] = ["Old", "Reader"].map(|name| {
+            let layer = json!({"comp": comp, "kind": "solid", "name": name});
+            a.run("layer.create", layer)["path"].clone()
+        });
+        a.says(&reader, OPACITY, Some(HALF));
+        exchange(&mut a, &mut b);
+        for who in [&mut a, &mut b] {
+            who.stage.set_names_apart(true);
+        }
+        Named {
+            a,
+            b,
+            comp,
+            old,
+            reader,
+        }
+    }
+
+    /// Everything that was said comes to both, and what they make of it.
+    fn exchange(&mut self) {
+        for _ in 0..3 {
+            exchange(&mut self.a, &mut self.b);
+        }
+        assert_eq!(self.a.text(), self.b.text());
+    }
+
+    /// Both see these expressions, and none has an error.
+    fn both_see(&self, when: &str, expected: &[(&Json, &str, Option<&str>)]) {
+        for (who, name) in [(&self.a, "a"), (&self.b, "b")] {
+            for (layer, attr, source) in expected {
+                assert_eq!(who.said(layer, attr).as_deref(), *source, "{when}, {name}");
+                let path = path(layer);
+                let fails = bae_anim::expression_fails(&who.stage, &path, attr);
+                assert!(!fails, "{when}, {name}: {source:?} has an error");
+            }
+            assert!(!who.stage.has_twins(), "{when}, {name}: something is left");
+        }
+    }
+}
+
+fn path(json: &Json) -> PrimPath {
+    serde_json::from_value(json.clone()).unwrap()
+}
+
+impl Person {
+    fn says(&mut self, layer: &Json, attr: &str, source: Option<&str>) {
+        self.run(
+            "attr.set_expression",
+            json!({"path": layer, "attr": attr, "source": source}),
+        );
+    }
+
+    fn said(&self, layer: &Json, attr: &str) -> Option<String> {
+        let view = self.stage.prim(&path(layer)).expect("it is there");
+        let spec = view.attr(attr)?;
+        Some(spec.expression.as_ref()?.source.clone())
+    }
+
+    fn names(&mut self, layer: &Json, name: &str) {
+        self.run("layer.set_name", json!({"layer": layer, "name": name}));
+    }
+
+    fn undo(&mut self) {
+        self.stage.undo(&self.author.clone()).expect("a step");
+    }
+
+    fn redo(&mut self) {
+        self.stage.redo(&self.author.clone()).expect("a step");
+    }
+
+    /// Edits that make this one's next ones the later ones, whatever the clock says.
+    fn is_later(&mut self, comp: &Json) {
+        for n in 0..400 {
+            // (The same again would be no edit.)
+            let value = json!({"type": "int", "value": n % 2});
+            self.run(
+                "attr.set",
+                json!({"path": comp, "attr": "label", "value": value}),
+            );
+        }
+    }
+}
+
+fn new_name(source: &str) -> String {
+    source.replace("\"Old\"", "\"New\"")
+}
+
+/// One renames a layer while the other writes in an expression that names it, and in others:
+/// whoever's edit is the later one, all that was written stays and nothing has an error. So it
+/// is when either takes theirs back.
+#[test]
+fn a_rename_and_an_edit_of_the_expression_that_names_it_at_once() {
+    for a_is_later in [true, false] {
+        let mut n = Named::new();
+        let when = |what: &str| format!("{what}, the rename is the later one: {a_is_later}");
+        match a_is_later {
+            true => n.a.is_later(&n.comp),
+            false => n.b.is_later(&n.comp),
+        }
+        n.a.names(&n.old, "New");
+        assert_eq!(n.a.said(&n.reader, OPACITY), Some(new_name(HALF)));
+        // Another of the layer's, one of a new layer's, and that very one.
+        n.b.says(&n.reader, ROTATION, Some(HALF));
+        let more = json!({"comp": n.comp, "kind": "null", "name": "More"});
+        let more = n.b.run("layer.create", more)["path"].clone();
+        n.b.says(&more, OPACITY, Some(THIRD));
+        n.b.says(&n.reader, OPACITY, Some(THIRD));
+        let (half, third) = (new_name(HALF), new_name(THIRD));
+        n.a.takes(&n.b);
+        let stays = if a_is_later { &half } else { THIRD };
+        assert_eq!(n.a.said(&n.reader, OPACITY).as_deref(), Some(stays));
+        n.exchange();
+        let reader = n.reader.clone();
+        let all = [
+            (&reader, OPACITY, Some(third.as_str())),
+            (&reader, ROTATION, Some(half.as_str())),
+            (&more, OPACITY, Some(third.as_str())),
+        ];
+        n.both_see(&when("both did it"), &all);
+
+        // b takes the last back: what it was, with the name of now.
+        n.b.undo();
+        n.exchange();
+        let before = [(&reader, OPACITY, Some(half.as_str())), all[1], all[2]];
+        n.both_see(&when("b's undone"), &before);
+        n.b.redo();
+        n.exchange();
+        n.both_see(&when("b's redone"), &all);
+
+        // a takes the rename back: b's expressions stay b's.
+        n.a.undo();
+        n.exchange();
+        let old = [
+            (&reader, OPACITY, Some(THIRD)),
+            (&reader, ROTATION, Some(HALF)),
+            (&more, OPACITY, Some(THIRD)),
+        ];
+        n.both_see(&when("a's undone"), &old);
+        n.a.redo();
+        n.exchange();
+        n.both_see(&when("a's redone"), &all);
+    }
+}
+
+/// The same when a text layer takes its name from what is typed, letter after letter, and the
+/// other one goes on writing meanwhile.
+#[test]
+fn typing_and_an_expression_that_names_the_text_at_once() {
+    for a_is_later in [true, false] {
+        let mut n = Named::new();
+        let text = json!({"comp": n.comp, "text": "H", "position": [0, 0]});
+        let text = n.a.run("text.create", text)["path"].clone();
+        let says =
+            |name: &str, by: u32| format!("thisComp.layer(\"{name}\").transform.opacity/{by}");
+        n.a.says(&n.reader, OPACITY, Some(&says("H", 2)));
+        n.exchange();
+        if a_is_later {
+            n.a.is_later(&n.comp);
+        }
+        for (i, typed) in ["He", "Hel", "Hell", "Hello"].into_iter().enumerate() {
+            n.a.run("text.set_text", json!({"layer": text, "text": typed}));
+            // (What b sees named so is what came last.)
+            let shown = query::display_name_of(&n.b.stage, &path(&text));
+            let by = 3 + u32::try_from(i).unwrap();
+            n.b.says(&n.reader, OPACITY, Some(&says(&shown, by)));
+            // Theirs cross: each has the other's from before this.
+            match i % 2 {
+                0 => n.b.takes(&n.a),
+                _ => n.a.takes(&n.b),
+            }
+        }
+        n.exchange();
+        let last = says("Hello", 6);
+        let when = format!("a is the later one: {a_is_later}");
+        n.both_see(&when, &[(&n.reader, OPACITY, Some(last.as_str()))]);
+    }
+}
+
+/// Whoever wrote the expression is gone before the rename comes to them: the one who is still
+/// there puts it right, a while later, and so does somebody else who has both.
+#[test]
+fn a_rename_that_crossed_the_edit_of_somebody_who_is_gone() {
+    for a_is_later in [true, false] {
+        let mut n = Named::new();
+        let mut c = Person::new("c");
+        c.takes(&n.a);
+        c.stage.set_names_apart(true);
+        match a_is_later {
+            true => n.a.is_later(&n.comp),
+            false => n.b.is_later(&n.comp),
+        }
+        n.a.names(&n.old, "New");
+        n.b.says(&n.reader, OPACITY, Some(THIRD));
+        n.b.says(&n.reader, ROTATION, Some(HALF));
+        c.takes(&n.b);
+        c.takes(&n.a);
+        n.a.takes(&n.b);
+        assert!(n.a.stage.has_twins());
+        assert!(n.a.stage.join_left_twins().is_some());
+        assert_eq!(n.a.said(&n.reader, OPACITY), Some(new_name(THIRD)));
+        assert_eq!(n.a.said(&n.reader, ROTATION), Some(new_name(HALF)));
+        assert!(!n.a.stage.has_twins(), "only once");
+        // Somebody who sees both only knows of the one that has an error.
+        assert!(c.stage.has_twins());
+        c.stage.join_left_twins();
+        assert_eq!(c.said(&n.reader, ROTATION), Some(new_name(HALF)));
+        for _ in 0..3 {
+            exchange(&mut n.a, &mut c);
+        }
+        assert_eq!(n.a.text(), c.text());
+        assert_eq!(c.said(&n.reader, OPACITY), Some(new_name(THIRD)));
+    }
+}
+
+/// What a rename leaves on purpose stays when it comes to the others: a script's `layer.name`
+/// changes no expressions (AE 26.2.1), and one that names another comp's layer is not meant.
+#[test]
+fn what_a_rename_leaves_is_left_by_the_others_too() {
+    let mut n = Named::new();
+    let quiet = json!({"layer": n.old, "name": "New", "expressions": false});
+    n.a.run("layer.set_name", quiet);
+    n.exchange();
+    for who in [&n.a, &n.b] {
+        assert_eq!(who.said(&n.reader, OPACITY).as_deref(), Some(HALF));
+        assert!(!who.stage.has_twins());
+    }
+
+    let mut n = Named::new();
+    let other = json!({"width": 64, "height": 36, "fps": 30, "name": "Other"});
+    let other = n.a.run("comp.create", other)["path"].clone();
+    let [_, reader] = ["Old", "Reader"].map(|name| {
+        let layer = json!({"comp": other, "kind": "solid", "name": name});
+        n.a.run("layer.create", layer)["path"].clone()
+    });
+    n.exchange();
+    n.a.names(&n.old, "New");
+    n.b.says(&reader, OPACITY, Some(THIRD));
+    n.exchange();
+    let half = new_name(HALF);
+    let both = [
+        (&reader, OPACITY, Some(THIRD)),
+        (&n.reader, OPACITY, Some(half.as_str())),
+    ];
+    n.both_see("another comp's", &both);
 }

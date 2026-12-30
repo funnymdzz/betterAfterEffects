@@ -46,6 +46,7 @@ pub(crate) const MENU_ZH: &[(&str, &str)] = &[
     ("From Libraries...", "从 Libraries 中..."),
     ("Import Adobe Premiere Project...", "导入 Adobe Premiere 项目..."),
     ("After Effects Project...", "After Effects 项目..."),
+    ("Import from After Effects...", "从 After Effects 导入..."),
     ("Vanishing Point (.vpe)...", "Vanishing Point (.vpe)..."),
     ("Placeholder...", "占位符..."),
     ("Solid...", "纯色..."),

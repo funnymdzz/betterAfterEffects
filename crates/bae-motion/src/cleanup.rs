@@ -5,6 +5,8 @@
 use bae_model::ColdSort as _;
 use std::collections::{HashMap, HashSet};
 
+use bae_model::art_layer::ArtLayer;
+use bae_model::psd::LayerImage;
 use bae_model::{Command, CommandError, PrimPath, PrimType, Stage, Transaction, Value};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -90,12 +92,24 @@ pub(crate) fn delete(
 
 // ---------------------------------------------------------------------------
 
+/// The items some layer shows: footage, solids and comps.
+pub fn used_items(stage: &Stage) -> HashSet<PrimPath> {
+    (layer_sources(stage).into_iter().map(|(_, _, s)| s)).collect()
+}
+
+/// Whether `change` can make [`used_items`] another: a layer comes, goes or shows something else.
+pub fn changes_use(change: &bae_model::Change) -> bool {
+    match change {
+        bae_model::Change::AttrChanged { attr, .. } => {
+            attr == "source" || attr.starts_with(bae_model::essential::OVERRIDE_PREFIX)
+        }
+        _ => true,
+    }
+}
+
 /// The footage and solid items no layer uses (Remove Unused Footage).
 pub fn unused_footage(stage: &Stage) -> Vec<PrimPath> {
-    let used: HashSet<PrimPath> = layer_sources(stage)
-        .into_iter()
-        .map(|(_, _, s)| s)
-        .collect();
+    let used = used_items(stage);
     items(stage)
         .into_iter()
         .filter(|p| is_asset(stage, p) && !used.contains(p))
@@ -148,6 +162,13 @@ fn identity(stage: &Stage, item: &PrimPath) -> Option<String> {
             "frame_rate",
             "pixel_aspect",
             "loop",
+            // Which of the file's layers it is.
+            LayerImage::KEY,
+            LayerImage::CANVAS,
+            ArtLayer::KEY,
+            ArtLayer::NAME,
+            ArtLayer::AREA,
+            ArtLayer::PAGE,
         ]
     };
     for a in attrs {

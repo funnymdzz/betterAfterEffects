@@ -32,17 +32,22 @@
 
 #![warn(missing_docs)]
 
+pub mod advice;
 pub mod declarative;
 pub mod diag;
 pub mod effect_def;
 pub mod expr;
 pub mod host;
 pub mod id;
+pub mod locale;
+mod loops;
 pub mod manifest;
 pub mod module;
 pub mod native;
 pub mod package;
 pub mod scripts;
+pub mod settings;
+pub mod trial;
 pub mod wgsl;
 
 pub use bae_plugin_sdk::ApiVersion;
@@ -53,6 +58,7 @@ pub use host::{
     Scope,
 };
 pub use manifest::{EffectDecl, ParamDecl, PluginManifest};
-pub use module::{PluginModule, PluginRuntime, load_installed, plugin_dirs};
+pub use module::{PluginFile, PluginModule, PluginRuntime, built_in, load_installed, plugin_dirs};
 pub use native::{NativeConfig, NativeEffect, NativePlugin, Notice, NoticeKind, Notices};
 pub use package::{DirSource, EffectPackage, MemorySource, Package, PackageSource};
+pub use settings::PluginSettings;

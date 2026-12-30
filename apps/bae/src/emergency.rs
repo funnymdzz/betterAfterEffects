@@ -3,9 +3,8 @@
 //! (release builds abort on a panic). The copy goes to the project's auto-save
 //! folder as `<name> crash recovery.bae` (untitled projects, and those whose
 //! folder cannot be written, on a share that is away: the application's
-//! "Crash Recovery" folder); the crash report names it. The new copy is
-//! written next to it first and then put in its place, so a complete copy
-//! (the new one or the previous one) is there at every moment. A process
+//! "Crash Recovery" folder); the crash report names it. That of an earlier
+//! crash stays, the next is called `<name> crash recovery 2.bae`. A process
 //! killed outright runs no hook: then the last auto-save copy is what is
 //! left ([`crate::autosave`]).
 //!
@@ -15,10 +14,13 @@
 //! [`WAIT`]: the crashed thread may hold a lock the copy needs, and then the
 //! process ends without it rather than hanging.
 
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::Duration;
 
+use anyhow::Context as _;
+use bae_host::copies::CRASH;
 use bae_platform::crash;
 use bae_prefs::Preferences;
 
@@ -37,6 +39,23 @@ const WAIT_LOCAL: Duration = Duration::from_secs(5);
 /// resource from startup to the shell.
 pub struct PreviousCrash {
     pub copy: Option<PathBuf>,
+    /// BAE ended by itself, for want of a graphics card.
+    pub card: bool,
+}
+
+/// How the message of a report begins that is no crash: BAE had no graphics card any more.
+pub const CARD_GONE: &str = "the graphics card is gone";
+
+/// The line of a report that says how the graphics card is, once it was lost.
+pub const CARD: &str = "graphics card";
+pub const CARD_STOPPED: &str = "stopped";
+
+/// Whether that is what a report is of, or a crash after the card was lost.
+pub fn card_was_gone(report: &Path) -> bool {
+    std::fs::read_to_string(report).is_ok_and(|text| {
+        text.contains(&format!("\nmessage:\n{CARD_GONE}"))
+            || text.contains(&format!("\n{CARD}: {CARD_STOPPED}\n"))
+    })
 }
 
 /// The recovery copy a crash report names, when it still exists.
@@ -52,6 +71,15 @@ pub fn recovery_copy(report: &Path) -> Option<PathBuf> {
 
 /// The emergency save's name in crash reports.
 const SAVE_NAME: &str = "project";
+
+/// What it says when there is no project.
+const NOTHING_OPEN: &str = "no project snapshot";
+
+/// The outcome of the open project's emergency save; `None`: none is open.
+pub fn of_the_project(outcomes: &[crash::EmergencyOutcome]) -> Option<&Result<String, String>> {
+    let project = outcomes.iter().find(|outcome| outcome.name == SAVE_NAME)?;
+    (project.result != Err(NOTHING_OPEN.to_owned())).then_some(&project.result)
+}
 
 /// `BAE_DEBUG_PANIC=ui|thread`: panic on the UI thread, or on another
 /// thread, once a project is tracked, to check crash handling in a release
@@ -83,13 +111,19 @@ impl Emergency {
     pub fn install(untitled_dir: PathBuf) -> Self {
         let slot: Arc<Mutex<Option<Pending>>> = Arc::default();
         let hook = slot.clone();
+        let last: Mutex<Option<String>> = Mutex::default();
         let guard = crash::register_emergency_save(SAVE_NAME, move || {
-            let pending = hook
-                .try_lock()
-                .ok()
-                .and_then(|mut slot| slot.take())
-                .ok_or("no project snapshot")?;
-            save_off_thread(pending)
+            // (Held while it is written: whoever comes meanwhile waits for that copy.)
+            let mut last = last.lock().unwrap_or_else(|p| p.into_inner());
+            let pending = hook.try_lock().ok().and_then(|mut slot| slot.take());
+            let Some(pending) = pending else {
+                // Another thread crashed a moment ago and saved it; nothing changed since.
+                let there = last.clone().filter(|copy| Path::new(copy).is_file());
+                return there.ok_or_else(|| NOTHING_OPEN.to_owned());
+            };
+            let copy = save_off_thread(pending)?;
+            *last = Some(copy.clone());
+            Ok(copy)
         });
         Self {
             slot,
@@ -149,8 +183,18 @@ fn save_off_thread(pending: Pending) -> Result<String, String> {
 }
 
 fn write(job: &CopyJob, dir: &Path, name: &str) -> anyhow::Result<PathBuf> {
-    let target = dir.join(format!("{name} crash recovery.bae"));
+    // The one of an earlier crash stays: nobody may have seen it yet, or somebody works in it
+    // (until 0.2.6 it was opened in its place).
+    let numbered = (2..).map(|n| format!("{name} {CRASH} {n}.bae"));
+    let target = std::iter::once(format!("{name} {CRASH}.bae"))
+        .chain(numbered)
+        .map(|file| dir.join(file))
+        .find(|p| std::fs::symlink_metadata(p).is_err_and(|e| e.kind() == ErrorKind::NotFound))
+        .context("no name is free")?;
     job.write(&target)?;
+    // (It is promised to the user: seen, not assumed.)
+    anyhow::ensure!(target.is_file(), "the copy is not there");
+    crate::autosave::own::wrote_while_crashing(&target);
     Ok(target)
 }
 
@@ -237,6 +281,9 @@ mod tests {
             .and_then(|o| o.result.clone().ok())
             .expect("saved");
         assert!(path.ends_with("crash recovery.bae"), "{path}");
+        // Asked again, with nothing changed since: it is that copy, not another or none.
+        let again = crash::run_emergency_saves();
+        assert_eq!(of_the_project(&again), Some(&Ok(path.clone())));
         let mut copy = Document::new(None);
         copy.open(Path::new(&path)).unwrap();
         let kept = bae_model::PrimPath::new("/comps/Kept").unwrap();

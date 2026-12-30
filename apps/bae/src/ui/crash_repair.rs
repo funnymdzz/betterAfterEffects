@@ -13,6 +13,9 @@ pub const START_IN_SAFE_MODE: &str = "crash_repair.start_in_safe_mode";
 
 /// The text: AE 26's crash alert, with what BAE's Safe Mode does.
 pub const MESSAGE: &str = "We detected a crash in your last session. Crashes can potentially be caused by faulty plugins. We recommend starting a Safe Mode session in order to diagnose the problem. During a Safe Mode session installed plugins are not loaded.";
+/// The text instead where no plug-in is to blame: the graphics card stopped.
+pub const CARD_MESSAGE: &str =
+    "The graphics driver stopped in your last session, and BAE had to end.";
 /// The recovery copy line (AE 26's words from its crash alert).
 pub const COPY_SAVED: &str = "A copy of your project was saved at: {path}.";
 
@@ -28,12 +31,14 @@ pub enum Choice {
 #[derive(Debug, Clone)]
 pub struct CrashRepair {
     copy: Option<PathBuf>,
+    card: bool,
 }
 
 impl CrashRepair {
-    /// `copy`: the recovery copy the crash wrote, when it is still on disk.
-    pub fn new(copy: Option<PathBuf>) -> Self {
-        Self { copy }
+    /// `copy`: the recovery copy the crash wrote, when it is still on disk; `card`: it
+    /// was the graphics card.
+    pub fn new(copy: Option<PathBuf>, card: bool) -> Self {
+        Self { copy, card }
     }
 
     /// Draws the dialog; the choice once a button (or Enter / Esc / the close
@@ -42,7 +47,7 @@ impl CrashRepair {
         let id = egui::Id::new("bae.crash-repair-options");
         let shown = dialog::window(ctx, id, tr("Crash Repair Options"), |ui| {
             ui.set_max_width(460.0);
-            ui.label(tr(MESSAGE));
+            ui.label(tr(if self.card { CARD_MESSAGE } else { MESSAGE }));
             if let Some(copy) = &self.copy {
                 ui.add_space(4.0);
                 ui.label(tr(COPY_SAVED).replace("{path}", &copy.display().to_string()));

@@ -1,16 +1,16 @@
 # merge-train configuration. Read by merge_train.py on every start; the daemon restarts
 # itself when this file changes in the runner worktree.
 
-repo = "FELIXDAD/betterAfterEffects"
+repo = "FELIXDAD/BetterEffects"
 # Only these accounts may queue a PR with the merge-ready label (collaborators with write
 # access can add labels too). Empty or missing: anyone.
 label_actors = ["FELIXDAD"]
 base = "dev"
 
 # Orca repo names used to match worktrees in `orca worktree ps` (local and remote hosts):
-# one name or a list. Each host names its own copy: betterAfterEffects on the coordinator
-# Mac, betterAfterEffect on 5090D2 and MacMiniM4.
-orca_repo = ["betterAfterEffects", "betterAfterEffect"]
+# one or a list, `*` for anything, capitals or not. Each host names its own copy, after what
+# the project was called when it was cloned there.
+orca_repo = "better*effect*"
 # Paired Orca servers (names as `orca host list` prints them on the coordinator Mac) whose
 # worktrees are searched for PR owners and shown on the board. MacMiniM4 was the
 # coordinator until 2026-12-19; many open PRs still have their worktrees there.

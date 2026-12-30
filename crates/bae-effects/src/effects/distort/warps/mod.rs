@@ -330,6 +330,27 @@ impl Warp {
                 w.f32s(HEADER + i * 8, &[point.x as f32, point.y as f32]);
             }
         }
+        if kind == Kind::CcPageTurn {
+            // How its back lies on the layer: from how much of a pixel to a pixel, and
+            // where it begins. Nothing is chosen where this is 0; what is chosen and
+            // not there is not drawn.
+            let page = if let Some(img) = &back {
+                let r = img.rect;
+                let at = DVec2::new(f64::from(r.x0), f64::from(r.y0)) / grid;
+                let own = DVec2::new(f64::from(r.width()), f64::from(r.height())) / grid;
+                // (The layer's own picture stays where it is, whatever was rounded.)
+                let same = (at - origin).abs().max((own - size).abs()).max_element() <= 1.;
+                if same {
+                    [1., 1., origin.x, origin.y]
+                } else {
+                    [own.x / size.x, own.y / size.y, at.x, at.y]
+                }
+            } else {
+                let chosen = params.value(5).is_none() || self.layer_input(params).is_some();
+                [f64::from(u8::from(chosen)), 0., 0., 0.]
+            };
+            w.f32s(352, &page.map(|n| n as f32));
+        }
         if matches!(kind, Kind::CcTiler | Kind::CcTilerShrunk) {
             w.f32s(352, &shrunk_size(p.f(1), size).map(|n| n as f32));
         }

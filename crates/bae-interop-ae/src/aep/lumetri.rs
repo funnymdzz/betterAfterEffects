@@ -16,6 +16,7 @@
 
 use crate::format::Interchange;
 use bae_model::ColdSort as _;
+use bae_model::effect::lumetri::{NEUTRAL, hsl, rgb, wheel, wheel_color};
 use bae_model::effect::{ParamKind, param_attr};
 use bae_model::{AttrSpec, EffectDef, PrimSpec, PrimTree, Value};
 use std::borrow::Cow;
@@ -66,8 +67,6 @@ const WHEELS: [Wheel; 6] = {
 };
 const SPLIT: u32 = 32;
 const CORRECTION: u32 = 85;
-/// BAE's colour of a wheel nobody moved.
-const NEUTRAL: [f64; 4] = [0.5, 0.5, 0.5, 1.];
 
 const KEY: u32 = 73;
 const PICKED: u32 = 70;
@@ -130,10 +129,6 @@ fn attr(spec: &PrimSpec, id: u32) -> Option<&AttrSpec> {
 
 fn is_static(a: &AttrSpec) -> bool {
     a.keyframes.is_empty() && a.expression.is_none()
-}
-
-fn number(spec: &PrimSpec, id: u32) -> Option<f64> {
-    attr(spec, id)?.value.as_ref()?.as_f64()
 }
 
 fn double(data: &[u8], at: usize) -> Option<f64> {
@@ -221,44 +216,6 @@ pub(super) fn curve_data(param: &str, points: &[f64]) -> Option<Vec<u8>> {
     Some(out)
 }
 
-/// Hue (0 to 1), saturation and lightness, as the key has them.
-fn hsl([r, g, b, _]: [f64; 4]) -> [f64; 3] {
-    let (hi, lo) = (r.max(g).max(b), r.min(g).min(b));
-    let (chroma, light) = (hi - lo, (hi + lo) / 2.);
-    if chroma <= 0. {
-        return [0., 0., light];
-    }
-    let sector = if hi == r {
-        (g - b) / chroma
-    } else if hi == g {
-        2. + (b - r) / chroma
-    } else {
-        4. + (r - g) / chroma
-    };
-    let sat = chroma / (1. - (2. * light - 1.).abs());
-    [(sector / 6.).rem_euclid(1.), sat.min(1.), light]
-}
-
-fn rgb([hue, sat, light]: [f64; 3]) -> [f64; 4] {
-    let chroma = (1. - (2. * light - 1.).abs()) * sat;
-    let [r, g, b] = [0., 2. / 3., 1. / 3.].map(|offset| {
-        let v = ((hue + offset).rem_euclid(1.) * 6. - 3.).abs() - 1.;
-        light + (v.clamp(0., 1.) - 0.5) * chroma
-    });
-    [r, g, b, 1.]
-}
-
-/// The colour of a wheel by hue (degrees) and amount: only how far apart its
-/// channels are counts.
-fn wheel_color(hue: f64, amount: f64) -> [f64; 4] {
-    if amount == 0. {
-        return NEUTRAL;
-    }
-    let pure = rgb([hue / 360., 1., 0.5]);
-    let [r, g, b, _] = pure.map(|v| 1. - amount * (1. - v));
-    [r, g, b, 1.]
-}
-
 /// A new effect's data of a wheels parameter.
 fn new_wheels(data: u32) -> Vec<u8> {
     let count = match data {
@@ -274,9 +231,14 @@ impl Wheel {
         self.at + if self.data == SPLIT { 8 } else { 16 }
     }
 
-    fn read_color(&self, data: &[u8]) -> Option<Value> {
+    /// `keyed`: the hue counts also where the wheel is not moved.
+    fn read_color(&self, data: &[u8], keyed: bool) -> Option<Value> {
         let (hue, amount) = (double(data, self.at)?, double(data, self.amount_at())?);
-        Some(Value::Color(wheel_color(hue, amount)))
+        let color = match amount == 0. && !keyed {
+            true => NEUTRAL,
+            false => wheel_color(hue, amount),
+        };
+        Some(Value::Color(color))
     }
 
     fn read_light(&self, data: &[u8]) -> Option<Value> {
@@ -284,9 +246,8 @@ impl Wheel {
     }
 
     fn write_color(&self, data: &mut [u8], color: [f64; 4]) {
-        let [r, g, b, _] = color;
-        let amount = r.max(g).max(b) - r.min(g).min(b);
-        put(data, self.at, hsl(color)[0] * 360.);
+        let [hue, amount] = wheel(color);
+        put(data, self.at, hue);
         put(data, self.amount_at(), amount);
     }
 
@@ -300,7 +261,7 @@ impl Wheel {
 /// `lost`: a parameter with something BAE does not draw.
 pub(super) fn read(spec: &mut PrimSpec, lost: &mut dyn FnMut(&str)) {
     let bytes = |v: &Value| match v {
-        Value::Bytes(b) => Some(b.clone()),
+        Value::Bytes(b) => Some(b.to_vec()),
         _ => None,
     };
     for (id, _, channels) in CURVES {
@@ -319,7 +280,8 @@ pub(super) fn read(spec: &mut PrimSpec, lost: &mut dyn FnMut(&str)) {
         let Some(a) = attr(spec, w.data).cloned() else {
             continue;
         };
-        let color = each(&a, |v| w.read_color(&bytes(v)?));
+        let keyed = !a.keyframes.is_empty();
+        let color = each(&a, |v| w.read_color(&bytes(v)?, keyed));
         let light = w
             .light
             .map(|id| (id, each(&a, |v| w.read_light(&bytes(v)?))));
@@ -344,8 +306,17 @@ pub(super) fn read(spec: &mut PrimSpec, lost: &mut dyn FnMut(&str)) {
     if attr(spec, CORRECTION).is_some_and(|a| !all(a, |v| !shows(v))) {
         lost("ADBE Lumetri-0085");
     }
-    if attr(spec, KEY).is_some_and(|a| !is_static(a)) {
-        lost("ADBE Lumetri-0073");
+    if let Some(key) = attr(spec, KEY).cloned() {
+        // (BAE has one falloff for the three.)
+        let even = |v: &Value| {
+            let falloffs = bytes(v).and_then(|b| Some(key_ranges(&b)?.map(|(r, _)| r[2] - r[1])));
+            falloffs.is_none_or(|[hue, sat, light]| {
+                (hue - sat).abs() < 1e-3 && (hue - light).abs() < 1e-3
+            })
+        };
+        if !(is_static(&key) || read_key_keys(spec)) || !all(&key, even) {
+            lost("ADBE Lumetri-0073");
+        }
     }
     read_key(spec);
     let space = attr(spec, SPACE_ID).and_then(|a| bytes(a.value.as_ref()?));
@@ -359,26 +330,54 @@ pub(super) fn read(spec: &mut PrimSpec, lost: &mut dyn FnMut(&str)) {
     }
     // What BAE's values say all of needs no data beside them.
     for id in [SPLIT, 47, CORRECTION, KEY] {
-        let kept = attr(spec, id).filter(|a| is_static(a));
-        let Some(Value::Bytes(data)) = kept.and_then(|a| a.value.clone()) else {
+        let Some(kept) = attr(spec, id).filter(|a| a.expression.is_none()) else {
             continue;
         };
         let mut rest = spec.clone();
         rest.attrs.remove(&param_attr(id));
-        let again = match id {
-            KEY => key_data(&rest),
-            _ => match wheels_data(&rest, id) {
-                Wheels::Data(a) => a.value.as_ref().and_then(bytes),
-                _ => None,
-            },
-        };
-        let again = again.unwrap_or_else(|| match id {
+        let new = || match id {
             KEY => NEW_KEY.concat(),
             _ => new_wheels(id),
-        });
-        if same_data(&data, &again, id == KEY) {
+        };
+        let again = match data_of(&rest, id) {
+            Data::These(a) => a,
+            _ => AttrSpec::with_value(Value::Bytes(new().into())),
+        };
+        let values = |a: &AttrSpec| -> Vec<Option<Vec<u8>>> {
+            let keys = a.keyframes.values().map(|k| &k.value);
+            a.value.iter().chain(keys).map(bytes).collect()
+        };
+        let (kept, again) = (values(kept), values(&again));
+        let same = |(a, b): (&Option<Vec<u8>>, &Option<Vec<u8>>)| match (a, b) {
+            (Some(a), Some(b)) => same_data(a, b, id == KEY),
+            _ => false,
+        };
+        if kept.len() == again.len() && kept.iter().zip(&again).all(same) {
             *spec = rest;
         }
+    }
+}
+
+/// AE's data of the wheels or the key `id`.
+fn data_of(spec: &PrimSpec, id: u32) -> Data {
+    match id {
+        KEY => key_data(spec),
+        _ => wheels_data(spec, id),
+    }
+}
+
+/// The data AE has the parameter `id` in, itself or together with others: their keyframes are
+/// those of one property there.
+pub(super) fn in_data(id: u32) -> Option<u32> {
+    let wheel = WHEELS.iter().find(|w| w.color == id || w.light == Some(id));
+    if let Some(wheel) = wheel {
+        return Some(wheel.data);
+    }
+    match id {
+        SPLIT | 47 | CORRECTION | KEY => Some(id),
+        PICKED | ACTIVE => Some(KEY),
+        _ if id == FALLOFF.0 || WIDTHS.iter().any(|w| w.0 == id) => Some(KEY),
+        _ => None,
     }
 }
 
@@ -419,14 +418,68 @@ const NEW_KEY: [&[u8]; 4] = [
     &[0, 0, 0, 0x3f, 0, 0, 0, 0, 0, 0, 0, 0, 1],
 ];
 
+/// Middle, half the width, and that with the falloff, of hue, saturation and lightness, and
+/// whether each is on.
+fn key_ranges(data: &[u8]) -> Option<[([f32; 3], bool); 3]> {
+    (data.len() == 40).then(|| {
+        std::array::from_fn(|i| {
+            let r = &data[1 + 13 * i..14 + 13 * i];
+            let f = |k: usize| f32::from_le_bytes(r[4 * k..4 * k + 4].try_into().expect("4 bytes"));
+            ([f(0), f(1), f(2)], r[12] != 0)
+        })
+    })
+}
+
+fn rounded(v: f64) -> Value {
+    Value::Float((v * 1e4).round() / 1e4)
+}
+
+/// The key's keyframes as BAE's: a colour, widths and falloff with one each. After Effects
+/// draws what lies between them also from one where no colour was picked yet, whose range is
+/// empty. `false` where that is not all: one of the three is on at one keyframe and off at
+/// another (it changes halfway), or there is an expression.
+fn read_key_keys(spec: &mut PrimSpec) -> bool {
+    let Some(data) = attr(spec, KEY).filter(|a| a.expression.is_none()).cloned() else {
+        return false;
+    };
+    let ranges = |v: &Value| match v {
+        Value::Bytes(b) => key_ranges(b),
+        _ => None,
+    };
+    let mut set = |id: u32, f: &dyn Fn([([f64; 3], bool); 3]) -> Value| {
+        let of = |v: &Value| Some(f(ranges(v)?.map(|(r, on)| (r.map(f64::from), on))));
+        if let Some(a) = each(&data, of) {
+            spec.attrs.insert(param_attr(id).into(), a);
+        }
+    };
+    set(PICKED, &|r| Value::Color(rgb(r.map(|(r, _)| r[0]))));
+    for (i, (id, unit, _)) in WIDTHS.into_iter().enumerate() {
+        set(id, &|r| match r[i] {
+            ([_, half, _], true) => rounded(half * unit),
+            _ => Value::Float(every(id)),
+        });
+    }
+    set(FALLOFF.0, &|[([_, half, whole], _), ..]| {
+        rounded((whole - half) * 100.)
+    });
+    let mut on = (data.keyframes.values()).map(|k| ranges(&k.value).map(|r| r.map(|(_, on)| on)));
+    let first = on.next().flatten();
+    first.is_some() && on.all(|on| on == first)
+}
+
+/// The width that takes every value: of a range that is switched off.
+fn every(id: u32) -> f64 {
+    if id == WIDTHS[0].0 { 180. } else { 100. }
+}
+
 fn read_key(spec: &mut PrimSpec) {
     let data = attr(spec, KEY).filter(|a| is_static(a));
     let Some(Value::Bytes(data)) = data.and_then(|a| a.value.clone()) else {
         return;
     };
-    if data.len() != 40 {
+    let Some(records) = key_ranges(&data) else {
         return;
-    }
+    };
     if data[0] == 0 {
         if attr(spec, PICKED).is_some() {
             let off = AttrSpec::with_value(Value::Bool(false));
@@ -434,21 +487,18 @@ fn read_key(spec: &mut PrimSpec) {
         }
         return;
     }
-    let records: [([f32; 3], bool); 3] = std::array::from_fn(|i| {
-        let r = &data[1 + 13 * i..14 + 13 * i];
-        let f = |k: usize| f32::from_le_bytes(r[4 * k..4 * k + 4].try_into().expect("4 bytes"));
-        ([f(0), f(1), f(2)], r[12] != 0)
-    });
     let mut set = |id, v: f64| {
-        let v = AttrSpec::with_value(Value::Float((v * 1e4).round() / 1e4));
+        let v = AttrSpec::with_value(rounded(v));
         spec.attrs.insert(param_attr(id).into(), v);
     };
     let middle = records.map(|r| f64::from(r.0[0]));
     let falloff = f64::from(records[0].0[2] - records[0].0[1]) * 100.;
     for ((id, unit, _), ([_, half, _], on)) in WIDTHS.into_iter().zip(records) {
-        // One switched off takes every value.
-        let all = if id == WIDTHS[0].0 { 180. } else { 100. };
-        let width = if on { f64::from(half) * unit } else { all };
+        let width = if on {
+            f64::from(half) * unit
+        } else {
+            every(id)
+        };
         set(id, width);
     }
     set(FALLOFF.0, falloff);
@@ -463,100 +513,138 @@ fn read_key(spec: &mut PrimSpec) {
     }
 }
 
-/// AE's data of the key; `None`: no colour is picked, or a value has keys.
-fn key_data(spec: &PrimSpec) -> Option<Vec<u8>> {
-    let ids = WIDTHS
-        .map(|w| w.0)
-        .into_iter()
-        .chain([FALLOFF.0, PICKED, ACTIVE]);
-    if !ids.filter_map(|id| attr(spec, id)).all(is_static) {
-        return None;
-    }
-    let Some(Value::Color(color)) = attr(spec, PICKED).and_then(|a| a.value.as_ref()) else {
-        return None;
-    };
-    let active = attr(spec, ACTIVE).and_then(|a| a.value.as_ref());
-    let active = active.and_then(|v| v.as_bool().or(v.as_f64().map(|v| v != 0.)));
-    if active == Some(false) {
-        return None;
-    }
-    let falloff = number(spec, FALLOFF.0).unwrap_or(FALLOFF.1) / 100.;
-    let mut out = vec![1];
-    for ((id, unit, default), middle) in WIDTHS.into_iter().zip(hsl(*color)) {
-        let half = number(spec, id).unwrap_or(default) / unit;
-        for v in [middle, half, half + falloff] {
-            out.extend((v as f32).to_le_bytes());
-        }
-        out.push(1);
-    }
-    Some(out)
-}
-
-/// What BAE's values of a wheels parameter are for AE.
-enum Wheels {
+/// What BAE's values of the wheels or the key are for AE.
+enum Data {
     /// There are none: AE's data stays, if there is any.
     AsRead,
-    /// An expression, or keys at other times than another wheel's.
+    /// An expression, or keys at other times than another value's of the same data.
     NotForAe,
     /// As in a new effect.
     New,
-    Data(AttrSpec),
+    These(AttrSpec),
 }
 
-/// AE's data of the wheels parameter `data`.
-fn wheels_data(spec: &PrimSpec, data: u32) -> Wheels {
-    let wheels = || WHEELS.iter().filter(|w| w.data == data);
-    let ids = || wheels().flat_map(|w| [Some(w.color), w.light].into_iter().flatten());
-    let set: Vec<&AttrSpec> = ids().filter_map(|id| attr(spec, id)).collect();
-    if set.is_empty() {
-        return Wheels::AsRead;
-    }
+/// Makes AE's data at a keyframe of the values there, by parameter.
+type Build<'a> = dyn Fn(Option<bae_model::Time>, &dyn Fn(u32) -> Option<Value>) -> Value + 'a;
+
+/// AE's data made by `build` of the values it asks for by parameter, `set` being all that are
+/// set: one, or one for each of the keyframes they share.
+fn together(spec: &PrimSpec, set: &[&AttrSpec], build: &Build<'_>) -> Option<AttrSpec> {
     let keyed: Vec<_> = set.iter().filter(|a| !a.keyframes.is_empty()).collect();
     let same_keys = |a: &&&AttrSpec| a.keyframes.keys().eq(keyed[0].keyframes.keys());
     if set.iter().any(|a| a.expression.is_some()) || !keyed.iter().all(same_keys) {
-        return Wheels::NotForAe;
+        return None;
     }
-    // What BAE has no value for stays as it was.
-    let kept = attr(spec, data).filter(|a| is_static(a));
-    let kept = match kept.and_then(|a| a.value.as_ref()) {
-        Some(Value::Bytes(b)) if b.len() == new_wheels(data).len() => b.clone(),
-        _ => new_wheels(data),
-    };
-    let build = |value: &dyn Fn(u32) -> Option<Value>| {
-        let mut out = kept.clone();
-        for w in wheels() {
-            let color = match value(w.color) {
-                Some(Value::Color(c)) => c,
-                _ => NEUTRAL,
-            };
-            w.write_color(&mut out, color);
-            if let Some(id) = w.light {
-                w.write_light(&mut out, value(id).and_then(|v| v.as_f64()).unwrap_or(0.));
-            }
-        }
-        Value::Bytes(out)
-    };
     let at_rest = |id: u32| {
         let a = attr(spec, id)?;
         let first = || a.keyframes.values().next().map(|k| &k.value);
         a.value.as_ref().or_else(first).cloned()
     };
     let Some(first) = keyed.first() else {
-        let value = build(&at_rest);
-        return match value == Value::Bytes(new_wheels(data)) {
-            true => Wheels::New,
-            false => Wheels::Data(AttrSpec::with_value(value)),
-        };
+        return Some(AttrSpec::with_value(build(None, &at_rest)));
     };
     let mut out = (**first).clone();
     out.value = None;
     for (time, key) in &mut out.keyframes {
-        key.value = build(&|id| match attr(spec, id)?.keyframes.get(time) {
-            Some(k) => Some(k.value.clone()),
-            None => at_rest(id),
-        });
+        key.value = build(
+            Some(*time),
+            &|id| match attr(spec, id)?.keyframes.get(time) {
+                Some(k) => Some(k.value.clone()),
+                None => at_rest(id),
+            },
+        );
     }
-    Wheels::Data(out)
+    Some(out)
+}
+
+/// AE's data of the key; [`Data::New`]: no colour is picked.
+fn key_data(spec: &PrimSpec) -> Data {
+    let ids = WIDTHS.map(|w| w.0).into_iter().chain([FALLOFF.0, PICKED]);
+    let set: Vec<&AttrSpec> = ids.filter_map(|id| attr(spec, id)).collect();
+    let still = set.iter().all(|a| is_static(a));
+    let picked = attr(spec, PICKED);
+    if !picked.is_some_and(|a| all(a, |v| matches!(v, Value::Color(_)))) {
+        return if still { Data::New } else { Data::NotForAe };
+    }
+    match attr(spec, ACTIVE) {
+        Some(a) if !is_static(a) => return Data::NotForAe,
+        Some(a) => {
+            let active = a.value.as_ref();
+            let active = active.and_then(|v| v.as_bool().or(v.as_f64().map(|v| v != 0.)));
+            if active == Some(false) {
+                return if still { Data::New } else { Data::NotForAe };
+            }
+        }
+        None => {}
+    }
+    let made = together(spec, &set, &|time, value| {
+        let number = |id, default| value(id).and_then(|v| v.as_f64()).unwrap_or(default);
+        let color = match value(PICKED) {
+            Some(Value::Color(c)) => c,
+            _ => NEUTRAL,
+        };
+        let falloff = number(FALLOFF.0, FALLOFF.1) / 100.;
+        let mut out = vec![1];
+        let mut empty = falloff == 0.;
+        for ((id, unit, default), middle) in WIDTHS.into_iter().zip(hsl(color)) {
+            let half = number(id, default) / unit;
+            empty &= half == 0.;
+            for v in [middle, half, half + falloff] {
+                out.extend((v as f32).to_le_bytes());
+            }
+            out.push(1);
+        }
+        // A keyframe from before a colour was picked.
+        if empty && time.is_some() {
+            out[0] = 0;
+        }
+        Value::Bytes(out.into())
+    });
+    made.map_or(Data::NotForAe, Data::These)
+}
+
+/// AE's data of the wheels parameter `data`.
+fn wheels_data(spec: &PrimSpec, data: u32) -> Data {
+    let wheels = || WHEELS.iter().filter(|w| w.data == data);
+    let ids = || wheels().flat_map(|w| [Some(w.color), w.light].into_iter().flatten());
+    let set: Vec<&AttrSpec> = ids().filter_map(|id| attr(spec, id)).collect();
+    if set.is_empty() {
+        return Data::AsRead;
+    }
+    let new = Value::Bytes(new_wheels(data).into());
+    let made = together(spec, &set, &|time, value| {
+        // What BAE has no value for stays as it was.
+        let kept = attr(spec, data).and_then(|a| {
+            let key = time.and_then(|t| a.keyframes.get(&t)).map(|k| &k.value);
+            key.or_else(|| a.value.as_ref().filter(|_| is_static(a)))
+        });
+        let mut out = match kept {
+            Some(Value::Bytes(b)) if b.len() == new_wheels(data).len() => b.to_vec(),
+            _ => new_wheels(data),
+        };
+        for w in wheels() {
+            let color = match value(w.color) {
+                Some(Value::Color(c)) => c,
+                _ => NEUTRAL,
+            };
+            // (What nobody changed stays to the last digit.)
+            if w.read_color(&out, time.is_some()) != Some(Value::Color(color)) {
+                w.write_color(&mut out, color);
+            }
+            if let Some(id) = w.light {
+                let light = value(id).and_then(|v| v.as_f64()).unwrap_or(0.);
+                if w.read_light(&out) != Some(Value::Float(light)) {
+                    w.write_light(&mut out, light);
+                }
+            }
+        }
+        Value::Bytes(out.into())
+    });
+    match made {
+        None => Data::NotForAe,
+        Some(a) if a.value.as_ref() == Some(&new) => Data::New,
+        Some(a) => Data::These(a),
+    }
 }
 
 /// Lumetri's `effect` with its values as AE's data, for the writer. A value AE
@@ -579,26 +667,48 @@ pub(super) fn as_ae_keeps<'a>(effect: &'a PrimTree, def: Option<&EffectDef>) -> 
             .flatten()
             .collect();
         match wheels_data(spec, data) {
-            Wheels::AsRead | Wheels::NotForAe => {}
-            Wheels::Data(value) => replace(&own, data, Some(value)),
-            Wheels::New => {
+            Data::AsRead | Data::NotForAe => {}
+            Data::These(value) => replace(&own, data, Some(value)),
+            Data::New => {
                 replace(&own, data, None);
                 replace(&[data], data, None);
             }
         }
     }
-    let widths = WIDTHS.map(|w| w.0);
-    if let Some(data) = key_data(spec) {
-        replace(&widths, KEY, Some(AttrSpec::with_value(Value::Bytes(data))));
-        replace(&[FALLOFF.0, ACTIVE], KEY, None);
-    } else if widths
-        .iter()
-        .chain(&[FALLOFF.0])
-        .all(|id| attr(spec, *id).is_none_or(is_static))
-    {
+    // (AE's own data where nobody changed what BAE made of it: it has more, as a falloff for
+    // each of the three.)
+    let own = [WIDTHS[0].0, WIDTHS[1].0, WIDTHS[2].0, FALLOFF.0, ACTIVE];
+    let unchanged = attr(spec, KEY).is_some_and(|kept| {
+        let mut read = PrimSpec::default();
+        let picked = attr(spec, PICKED).filter(|a| is_static(a));
+        for (id, a) in [(KEY, Some(kept)), (PICKED, picked)] {
+            if let Some(a) = a {
+                read.attrs.insert(param_attr(id).into(), a.clone());
+            }
+        }
+        if !is_static(kept) {
+            read_key_keys(&mut read);
+        }
+        read_key(&mut read);
+        (own.iter().chain(&[PICKED])).all(|id| attr(&read, *id) == attr(spec, *id))
+    });
+    let data = match unchanged {
+        true => Data::New,
+        false => key_data(spec),
+    };
+    let value = match data {
+        Data::These(value) => Some(Some(value)),
         // Nothing is picked: the widths show nothing.
-        replace(&widths, KEY, None);
-        replace(&[FALLOFF.0, ACTIVE], KEY, None);
+        Data::New => Some(None),
+        Data::AsRead | Data::NotForAe => None,
+    };
+    if let Some(value) = value {
+        replace(&own, KEY, value);
+        // (The colour itself has no keyframes in AE.)
+        let first = attr(spec, PICKED).and_then(|a| a.keyframes.values().next());
+        if let Some(first) = first {
+            replace(&[], PICKED, Some(AttrSpec::with_value(first.value.clone())));
+        }
     }
     let choice = |ids: &[u32]| {
         let chosen = |id: &u32| {
@@ -640,7 +750,7 @@ pub(super) fn as_ae_keeps<'a>(effect: &'a PrimTree, def: Option<&EffectDef>) -> 
         }
     }
     if let Some(id) = choice(&[SPACE]).and_then(|i| SPACES.get(i.checked_sub(1)?)) {
-        let id = AttrSpec::with_value(Value::Bytes(id.to_be_bytes().to_vec()));
+        let id = AttrSpec::with_value(Value::Bytes(id.to_be_bytes().to_vec().into()));
         replace(&[SPACE], SPACE_ID, Some(id));
     }
     Cow::Owned(out)
@@ -658,7 +768,7 @@ fn text(b: &[u8]) -> Option<String> {
 
 fn as_text(s: &str) -> Value {
     let text = s.encode_utf16().chain([0]).flat_map(u16::to_le_bytes);
-    Value::Bytes(text.collect())
+    Value::Bytes(text.collect::<Vec<u8>>().into())
 }
 
 fn bytes(attrs: &Attrs, id: u32) -> Option<&[u8]> {
@@ -714,7 +824,7 @@ pub(crate) fn choose_luts(attrs: &mut Attrs, def: &EffectDef, project: &Path) ->
         });
         match own {
             Some(own) => {
-                let own = AttrSpec::with_value(Value::Bytes(own));
+                let own = AttrSpec::with_value(Value::Bytes(own.into()));
                 attrs.insert(param_attr(file).into(), own);
             }
             None => luts.push(lut),

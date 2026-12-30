@@ -3,6 +3,7 @@
 //! (Cmd/Ctrl+2 …) work once the panels are registered (`late_bindings`).
 
 pub mod align;
+pub(crate) mod axes;
 pub mod character;
 pub mod info;
 pub(crate) mod kerning;
@@ -51,6 +52,8 @@ pub(crate) fn panels() -> Vec<(&'static str, PanelKind)> {
 pub(crate) const ZH: &[(&str, &str)] = &[
     ("Auto Color Display", "自动颜色显示"),
     ("Percent", "百分比"),
+    // (AE's button in Properties.)
+    ("Variable Font", "可变字体"),
     ("Web", "Web"),
     ("HSB", "HSB"),
     ("8-bpc (0-255)", "8-bpc (0-255)"),

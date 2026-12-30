@@ -7,13 +7,13 @@ import re
 import subprocess
 import urllib.request
 
-REPO = "FELIXDAD/betterAfterEffects"
+REPO = "FELIXDAD/BetterEffects"
 CONFIG = Path.home() / ".config/bae-board/env"
 # Last sync time per board URL. Delete the file to force a full resync.
 STATE = Path.home() / "Library/Caches/bae-progress-sync/watermarks.json"
 BATCH = 200
 PULLS = """query($endCursor:String) {
-  repository(owner:"FELIXDAD",name:"betterAfterEffects") {
+  repository(owner:"FELIXDAD",name:"BetterEffects") {
     pullRequests(first:50,after:$endCursor,orderBy:{field:UPDATED_AT,direction:DESC}) {
       pageInfo { hasNextPage endCursor }
       nodes { number state isDraft title body mergedAt updatedAt mergeCommit { oid }

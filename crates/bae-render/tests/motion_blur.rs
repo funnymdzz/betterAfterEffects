@@ -540,3 +540,104 @@ fn what_starts_within_the_shutter_moves_all_through_it() {
     let (cameras, lights) = places(4);
     assert!(cameras.iter().chain(&lights).all(|x| *x == LEFT[0]));
 }
+
+/// What a text layer says is that of the moment the shutter opens, however long it stays open
+/// (AE 26.2.1, issue 2832); it moves, and so do its animators.
+#[test]
+fn text_that_changes_is_what_it_says_as_the_shutter_opens() {
+    let said = |content: &LayerContent| {
+        let LayerContent::Custom(content) = content else {
+            panic!("{content:?}");
+        };
+        let layer = content.data.downcast_ref::<bae_anim::EvaluatedLayer>();
+        layer.unwrap().text.as_ref().unwrap().text.clone()
+    };
+    // (Half a frame open, from a quarter before the frame's time, at it, or a quarter after.)
+    for (phase, wanted) in [(-90.0, "123400"), (0.0, "124000"), (90.0, "124600")] {
+        let mut b = SceneBuilder::new();
+        let rate = FrameRate::new(60, 1);
+        let comp = b.comp("main", 640, 240, rate, Time::ONE_SECOND).unwrap();
+        for (attr, value) in [
+            ("motion_blur", Value::Bool(true)),
+            ("shutter_angle", Value::Float(180.0)),
+            ("shutter_phase", Value::Float(phase)),
+        ] {
+            b.set(&comp, attr, value).unwrap();
+        }
+        let text = b.layer(&comp, "text", "text", None).unwrap();
+        let document = bae_model::TextDocument::new("100000", "ArialMT", 120.0);
+        let document = Value::TextDocument(Box::new(document));
+        b.set(&text, "text:source", document).unwrap();
+        b.set(&text, "motion_blur", Value::Bool(true)).unwrap();
+        let count = "Math.round(100000 + time * 144000).toString()";
+        b.expression(&text, "text:source", count).unwrap();
+        let time = Time::from_flicks(10 * rate.frame_duration().flicks());
+        let evaluate = |b: &SceneBuilder| {
+            let frame = AnimEvaluator::new(None).evaluate(b.stage(), &comp, time);
+            frame.unwrap().layers.remove(0)
+        };
+        // One drawing, blurred by where the layer goes alone.
+        let still = evaluate(&b);
+        assert_eq!(said(&still.content), wanted);
+        assert!(still.content_samples.is_empty());
+        assert!(still.motion_samples.len() > 1);
+        // Its animators go on while the shutter is open.
+        let animators = b.prim(&format!("{text}/animators"), "Folder").unwrap();
+        let animator = b.prim(&format!("{animators}/up"), "TextAnimator").unwrap();
+        for (frame, y) in [(0, -200.0), (20, 200.0)] {
+            let at = Time::from_flicks(frame * rate.frame_duration().flicks());
+            let value = Value::Vec3([0.0, y, 0.0]);
+            b.key(&animator, "animator:position", at, value).unwrap();
+        }
+        let moving = evaluate(&b);
+        assert!(moving.content_samples.len() > 1);
+        for content in moving.content_samples.iter() {
+            assert_eq!(said(content), wanted);
+        }
+    }
+}
+
+/// How large its characters are and how far apart goes on changing while the shutter is open;
+/// their color does not (AE 26.2.1).
+#[test]
+fn text_that_grows_is_blurred_in_the_colors_the_shutter_opens_with() {
+    let mut b = SceneBuilder::new();
+    let rate = FrameRate::new(60, 1);
+    let comp = b.comp("main", 640, 240, rate, Time::ONE_SECOND).unwrap();
+    for (attr, value) in [
+        ("motion_blur", Value::Bool(true)),
+        ("shutter_angle", Value::Float(180.0)),
+        ("shutter_phase", Value::Float(-90.0)),
+    ] {
+        b.set(&comp, attr, value).unwrap();
+    }
+    let text = b.layer(&comp, "text", "text", None).unwrap();
+    let document = bae_model::TextDocument::new("100000", "ArialMT", 120.0);
+    let document = Value::TextDocument(Box::new(document));
+    b.set(&text, "text:source", document).unwrap();
+    b.set(&text, "motion_blur", Value::Bool(true)).unwrap();
+    let grows = "text.sourceText.style.setFontSize(time * 720).setFillColor([time, 0, 1])\
+        .setText(Math.round(100000 + time * 144000).toString())";
+    b.expression(&text, "text:source", grows).unwrap();
+    let time = Time::from_flicks(10 * rate.frame_duration().flicks());
+    let frame = AnimEvaluator::new(None).evaluate(b.stage(), &comp, time);
+    let layer = frame.unwrap().layers.remove(0);
+    let documents: Vec<_> = (layer.content_samples.iter())
+        .map(|content| {
+            let LayerContent::Custom(content) = content else {
+                panic!("{content:?}");
+            };
+            let layer = content.data.downcast_ref::<bae_anim::EvaluatedLayer>();
+            layer.unwrap().text.clone().unwrap()
+        })
+        .collect();
+    let (first, last) = (documents.first().unwrap(), documents.last().unwrap());
+    assert!((first.style.font_size - 117.0).abs() < 0.01, "{first:?}");
+    assert!(last.style.font_size > 122.0, "{last:?}");
+    for d in &documents {
+        assert_eq!(
+            (d.text.as_str(), d.style.fill_color),
+            ("123400", first.style.fill_color)
+        );
+    }
+}

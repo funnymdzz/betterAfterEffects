@@ -13,6 +13,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError, RwLock};
 
+use bae_model::ColdSort;
 use serde::{Deserialize, Serialize};
 
 /// What a runner asks while its plug-in waits for it.
@@ -31,7 +32,10 @@ pub enum Question {
     /// The general plug-in of the last answer runs and offers the suite.
     Offered,
     /// Every effect there is.
-    Effects,
+    Effects {
+        /// With the names AE's own have in its Chinese version, else in English.
+        chinese: bool,
+    },
 }
 
 impl Question {
@@ -40,7 +44,7 @@ impl Question {
         match self {
             Question::WhoOffers { .. } => Answer::Plugin(None),
             Question::Offered => Answer::Noted,
-            Question::Effects => Answer::Effects(Vec::new()),
+            Question::Effects { .. } => Answer::Effects(Vec::new()),
         }
     }
 }
@@ -67,8 +71,8 @@ pub struct InstalledEffect {
     pub category: String,
 }
 
-/// Lists every effect there is.
-pub type Effects = dyn Fn() -> Vec<InstalledEffect> + Send + Sync;
+/// Lists every effect there is, for [`Question::Effects`].
+pub type Effects = dyn Fn(bool) -> Vec<InstalledEffect> + Send + Sync;
 
 /// A general plug-in's file.
 struct File {
@@ -135,7 +139,7 @@ impl General {
                 Answer::Plugin(self.who_offers(from, suite, not.as_deref()))
             }
             Question::Offered => Answer::Noted,
-            Question::Effects => Answer::Effects((self.effects)()),
+            Question::Effects { chinese } => Answer::Effects((self.effects)(*chinese)),
         }
     }
 
@@ -156,7 +160,7 @@ impl General {
             std::cmp::Reverse(both.take_while(|(a, b)| a == b).count())
         };
         let mut files: Vec<&File> = self.files.iter().collect();
-        files.sort_by_key(near);
+        files.cold_sort_by_cached_key(near);
         // (No lock is held while a file is read: others ask meanwhile.)
         let offers = |file: &&File| {
             if !suite.to_ascii_lowercase().contains("suite") {
@@ -192,7 +196,7 @@ impl General {
 fn names_in(plugin: &Path) -> Vec<String> {
     let code = crate::binary::library(plugin).and_then(|library| std::fs::read(library).ok());
     let mut names = suite_texts(&code.unwrap_or_default());
-    names.sort_unstable();
+    names.cold_sort();
     names.dedup();
     names
 }
@@ -279,7 +283,7 @@ mod tests {
         };
         let told = vec![effect.clone()];
         let files = [&far, &near, &other].map(|file| (file.clone(), None));
-        let general = General::new(files.into(), Box::new(move || told.clone()));
+        let general = General::new(files.into(), Box::new(move |_| told.clone()));
         let who = |suite: &str, not: Option<&PathBuf>| {
             let question = Question::WhoOffers {
                 from: root.join("Vendor/Glow.aex"),
@@ -309,7 +313,7 @@ mod tests {
             .collect();
         assert_eq!(names.len(), 3);
         std::fs::write(&near, b"nothing").unwrap();
-        let next = General::new(names, Box::new(Vec::new));
+        let next = General::new(names, Box::new(|_| Vec::new()));
         let question = Question::WhoOffers {
             from: near.clone(),
             suite: "Other Suite".into(),
@@ -317,7 +321,7 @@ mod tests {
         };
         assert_eq!(next.answer(&question), Answer::Plugin(Some(near)));
         assert_eq!(
-            general.answer(&Question::Effects),
+            general.answer(&Question::Effects { chinese: false }),
             Answer::Effects(vec![effect])
         );
         std::fs::remove_dir_all(&root).unwrap();

@@ -1,5 +1,5 @@
 //! Illustrator and PDF files as footage (feature `render`): the first
-//! artboard's artwork drawn by bae-vector's renderer for
+//! artboard's artwork, or one layer's of it, drawn by bae-vector's renderer for
 //! [`bae_render::VECTOR_FOOTAGE_PROVIDER`] content, sharp at any scale (AE
 //! rasterizes vector footage; BAE keeps it vector).
 
@@ -7,6 +7,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use bae_model::Time;
+use bae_model::art_layer::ArtLayer;
 use bae_render::{
     CustomContent, EncodeContext, GpuImage, IRect, LayerSource, RenderError, SourceProvider,
     SourceRequest, VectorFootageRef,
@@ -16,14 +17,18 @@ use bae_vector::render::{ShapeSource, SourceCache};
 use parking_lot::Mutex;
 use rustc_hash::FxHashMap;
 
-/// A parsed file: its size and modification time when read, and its drawing.
-type Parsed = (u64, Option<u64>, Arc<VectorScene>);
+use crate::Layers;
+use crate::reading::{Found, Reading};
+
+type PagesRead = FxHashMap<(PathBuf, u32), Arc<Reading<Layers>>>;
 
 /// Draws vector footage items (`kind` `vector`).
 #[derive(Default)]
 pub struct VectorFootageProvider {
-    /// Parsed files by path and size / modification time.
-    scenes: Mutex<FxHashMap<PathBuf, Parsed>>,
+    /// Files, by path. Each is read once, however many show it.
+    scenes: Mutex<FxHashMap<PathBuf, Arc<Reading<VectorScene>>>>,
+    /// The layers of files, by path and page.
+    layers: Mutex<PagesRead>,
     cache: Mutex<SourceCache<ArtboardSource>>,
 }
 
@@ -32,6 +37,28 @@ pub struct VectorFootageProvider {
 struct ArtboardSource {
     shapes: ShapeSource,
     size: [u32; 2],
+    part: Option<Part>,
+    /// The file is to be read again: perhaps it is still being written.
+    unfinished: bool,
+    /// The file, which cannot be read, and why.
+    unread: Option<(String, String)>,
+}
+
+/// Of a layer of its own size: only what is there of the artboard.
+struct Part {
+    /// Its upper left corner on the artboard.
+    corner: [f64; 2],
+    /// The artwork from there on.
+    drawn: Arc<dyn LayerSource>,
+}
+
+impl ArtboardSource {
+    /// An export lists the file with the frames that show it.
+    fn say_unread(&self) {
+        if let Some((file, why)) = &self.unread {
+            bae_render::footage::footage_missing(file, why);
+        }
+    }
 }
 
 impl LayerSource for ArtboardSource {
@@ -39,20 +66,29 @@ impl LayerSource for ArtboardSource {
         self.size
     }
 
+    fn unfinished(&self) -> bool {
+        self.unfinished
+    }
+
     fn bounds(&self) -> IRect {
-        IRect::from_size(self.size[0], self.size[1]).intersect(&self.shapes.bounds())
+        match &self.part {
+            Some(part) => part.drawn.bounds(),
+            None => IRect::from_size(self.size[0], self.size[1]).intersect(&self.shapes.bounds()),
+        }
     }
 
     fn content_hash(&self, time: Time) -> u64 {
-        self.shapes.content_hash(time)
+        match &self.part {
+            Some(part) => part.drawn.content_hash(time),
+            None => self.shapes.content_hash(time),
+        }
     }
 
     /// With Continuously Rasterize on: the artboard's artwork drawn at the
     /// layer's composition transform (AE), cropped to the artboard.
     fn placed(&self, matrix: [f64; 6], bounds: IRect) -> Option<Arc<dyn LayerSource>> {
-        let [w, h] = self.size.map(f64::from);
-        let artboard = bae_vector::kurbo::Rect::new(0.0, 0.0, w, h);
-        Some(self.shapes.placed_within(matrix, bounds, Some(artboard)))
+        let corner = self.part.as_ref().map_or([0.0; 2], |part| part.corner);
+        Some(from_corner(&self.shapes, corner, self.size, matrix, bounds))
     }
 
     fn render(
@@ -60,8 +96,26 @@ impl LayerSource for ArtboardSource {
         ctx: &mut EncodeContext<'_>,
         request: &SourceRequest,
     ) -> Result<GpuImage, RenderError> {
-        self.shapes.render(ctx, request)
+        match &self.part {
+            Some(part) => part.drawn.render(ctx, request),
+            None => self.shapes.render(ctx, request),
+        }
     }
+}
+
+/// `shapes` from `corner` on, as large as `size`, where `matrix` puts that.
+fn from_corner(
+    shapes: &ShapeSource,
+    [x, y]: [f64; 2],
+    size: [u32; 2],
+    matrix: [f64; 6],
+    bounds: IRect,
+) -> Arc<dyn LayerSource> {
+    use bae_vector::kurbo::{Affine, Rect};
+    let [w, h] = size.map(f64::from);
+    let matrix = Affine::new(matrix) * Affine::translate((-x, -y));
+    let shown = Rect::new(x, y, x + w, y + h);
+    shapes.placed_within(matrix.as_coeffs(), bounds, Some(shown))
 }
 
 impl std::fmt::Debug for VectorFootageProvider {
@@ -76,35 +130,42 @@ impl VectorFootageProvider {
         Self::default()
     }
 
-    /// The first artboard of `file` as a display list (empty when the file
-    /// cannot be read).
+    /// The first artboard of `file` as a display list, or as it was when the file could last
+    /// be read (empty when it never could).
     pub fn scene(&self, file: &std::path::Path) -> Arc<VectorScene> {
-        let stamp = std::fs::metadata(file).ok().map(|m| {
-            let modified = m
-                .modified()
-                .ok()
-                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-                .map(|d| d.as_millis() as u64);
-            (m.len(), modified)
-        });
-        let (size, modified) = stamp.unwrap_or((0, None));
-        if let Some((s, m, scene)) = self.scenes.lock().get(file)
-            && (*s, *m) == (size, modified)
-        {
-            return scene.clone();
-        }
-        let scene = Arc::new(match crate::draw_page(file) {
-            Ok(page) => page.scene,
-            Err(e) => {
-                tracing::warn!("{}: {e}", file.display());
-                VectorScene::default()
-            }
-        });
-        self.scenes
-            .lock()
-            .insert(file.to_owned(), (size, modified, scene.clone()));
-        scene
+        self.whole(file).content.unwrap_or_default()
     }
+
+    fn whole(&self, file: &std::path::Path) -> Found<VectorScene> {
+        let key = file.to_owned();
+        let known = self.scenes.lock().entry(key).or_default().clone();
+        known.get(file, || {
+            crate::draw_page(file).map(|page| Arc::new(page.scene))
+        })
+    }
+
+    /// The layers of page `page` of `file`, each drawn alone, or as they were when the file
+    /// could last be read (none when it never could).
+    pub fn layers(&self, file: &std::path::Path, page: u32) -> Arc<Layers> {
+        self.layered(file, page).content.unwrap_or_default()
+    }
+
+    fn layered(&self, file: &std::path::Path, page: u32) -> Found<Layers> {
+        let key = (file.to_owned(), page);
+        let known = self.layers.lock().entry(key).or_default().clone();
+        known.get(file, || crate::draw_layers(file, page).map(Arc::new))
+    }
+}
+
+/// What `layer` shows of its file, which has `all`, and where on the artboard its own corner
+/// is. `None`: the file does not have it.
+fn layer_of(all: &Layers, layer: &ArtLayer) -> Option<(Arc<VectorScene>, Option<[f64; 2]>)> {
+    let found = layer.among(all.layers.iter().map(|l| l.name.as_str()))?;
+    let [x, y] = all.corner;
+    let corner = layer
+        .area
+        .map(|[left, _, _, top]| [left - x, all.size[1] - (top - y)]);
+    Some((all.layers.get(found)?.scene.clone(), corner))
 }
 
 impl SourceProvider for VectorFootageProvider {
@@ -114,6 +175,7 @@ impl SourceProvider for VectorFootageProvider {
 
     fn source(&self, content: &CustomContent) -> Result<Arc<dyn LayerSource>, RenderError> {
         if let Some(hit) = self.cache.lock().get(content.hash) {
+            hit.say_unread();
             return Ok(hit);
         }
         let footage = content
@@ -125,9 +187,35 @@ impl SourceProvider for VectorFootageProvider {
                     content.prim, content.provider
                 ))
             })?;
-        let scene = match &footage.file {
-            Some(file) => self.scene(file),
-            None => Arc::new(VectorScene::default()),
+        let (mut unfinished, mut unread) = (false, None);
+        let mut told = |file: &std::path::Path, was: bool, later: bool, why: Option<String>| {
+            let name = file.display().to_string();
+            // Nothing of it yet: the frame is drawn again.
+            if later && !was {
+                let why = why.unwrap_or_default();
+                return Err(RenderError::Unfinished(format!("{name}: {why}")));
+            }
+            unfinished = later;
+            unread = why.filter(|_| !later).map(|why| (name, why));
+            Ok(())
+        };
+        let (scene, corner) = match (&footage.file, &footage.layer) {
+            (Some(file), Some(layer)) => {
+                let all = self.layered(file, layer.page);
+                told(file, all.content.is_some(), all.unfinished, all.why)?;
+                let found = all.content.map(|all| layer_of(&all, layer));
+                if let Some(None) = &found {
+                    let why = format!("no layer “{}”", layer.name);
+                    unread = Some((file.display().to_string(), why));
+                }
+                found.flatten().unwrap_or_default()
+            }
+            (Some(file), None) => {
+                let all = self.whole(file);
+                told(file, all.content.is_some(), all.unfinished, all.why)?;
+                (all.content.unwrap_or_default(), None)
+            }
+            (None, _) => (Arc::default(), None),
         };
         // (As it is in the file it is there anyway.)
         let (scene, bytes) = match footage.color.of_drawing() {
@@ -140,10 +228,36 @@ impl SourceProvider for VectorFootageProvider {
         };
         let shapes = ShapeSource::new(scene);
         let size = content.size.unwrap_or_else(|| shapes.size());
-        let source = Arc::new(ArtboardSource { shapes, size });
-        self.cache
-            .lock()
-            .insert(content.hash, source.clone(), bytes);
+        let part = corner.map(|corner| {
+            let [x, y] = corner;
+            let there = shapes.bounds();
+            let there = IRect::new(
+                (f64::from(there.x0) - x).floor() as i32,
+                (f64::from(there.y0) - y).floor() as i32,
+                (f64::from(there.x1) - x).ceil() as i32,
+                (f64::from(there.y1) - y).ceil() as i32,
+            );
+            let bounds = IRect::from_size(size[0], size[1]).intersect(&there);
+            let as_it_is = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
+            let drawn = from_corner(&shapes, corner, size, as_it_is, bounds);
+            Part { corner, drawn }
+        });
+        let source = Arc::new(ArtboardSource {
+            shapes,
+            size,
+            part,
+            unfinished,
+            unread,
+        });
+        if let Some((file, why)) = &source.unread {
+            tracing::warn!("{file}: {why}");
+        }
+        source.say_unread();
+        // (As it was before is not kept: it is looked at again for the next frame.)
+        if !unfinished {
+            let kept = source.clone();
+            self.cache.lock().insert(content.hash, kept, bytes);
+        }
         Ok(source)
     }
 }

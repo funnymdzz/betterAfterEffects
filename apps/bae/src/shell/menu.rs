@@ -12,17 +12,18 @@
 //! its invocation ([`AppMenu::sync`]); the native key equivalent then handles
 //! the key. Undo, Redo, Cut, Copy, Paste and Select All while a text field has
 //! focus are handed back to the field (`Shell::user_event`), so the usual keys
-//! still edit the text. The macOS application menu's About, Services, Hide,
-//! Hide Others and Show All are the system's own items.
+//! still edit the text. The macOS application menu's Services, Hide, Hide
+//! Others and Show All are the system's own items.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use bae_ui::action::ids;
 use bae_ui::menu::{APP_MENU, MenuContext, MenuEntry, MenuItemSpec, MenuPos, MenuTree};
 use bae_ui::{Chord, Invocation, Keymap};
 use muda::accelerator::{Accelerator, Code, Modifiers};
-use muda::{AboutMetadata, CheckMenuItem, Menu, MenuItem, PredefinedMenuItem, Submenu};
+use muda::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem, Submenu};
 
 use crate::i18n::tr;
 
@@ -131,6 +132,26 @@ pub fn key_equivalent_modifiers() -> Option<egui::Modifiers> {
     None
 }
 
+/// Items picked that the shell has not heard of yet: the system says it at once, the event
+/// loop a little later.
+static ON_THE_WAY: AtomicUsize = AtomicUsize::new(0);
+
+/// An item was picked: its event is sent.
+pub fn picked() {
+    ON_THE_WAY.fetch_add(1, Ordering::Relaxed);
+}
+
+/// The event of an item that was picked is here.
+pub fn arrived() {
+    ON_THE_WAY.fetch_sub(1, Ordering::Relaxed);
+}
+
+/// Whether the event of one is still to come.
+#[cfg(any(target_os = "macos", windows))]
+pub fn on_the_way() -> bool {
+    ON_THE_WAY.load(Ordering::Relaxed) > 0
+}
+
 /// The key press to hand to the UI instead of running the item: its key
 /// equivalent (`chord`) fired on a press with other modifiers (`keys`).
 pub fn key_press_for_ui(
@@ -187,6 +208,16 @@ pub fn extra_items() -> Vec<(&'static str, MenuItemSpec)> {
                 .group(10)
                 .order(1),
         ),
+        (
+            "shell.help.report_a_problem",
+            MenuItemSpec::new(
+                &["Help"],
+                "Report a Problem...",
+                bae_ui_motion::actions::ids::FEEDBACK,
+            )
+            .group(10)
+            .order(2),
+        ),
         // File ▸ Collaborate: whoever opens a project folder edits it with
         // the others; what is left here is to look at who and what.
         (
@@ -202,6 +233,15 @@ pub fn extra_items() -> Vec<(&'static str, MenuItemSpec)> {
             collab_panel("version_history", "Version History", 3),
         ),
         ("shell.window.history", panel("history", "History", 1)),
+        (
+            "shell.window.plugin_market",
+            // Beside AE's Extensions (the third group, its sixth line): below all the panels
+            // it was off the end of a screen of 1080 lines at 125 %.
+            MenuItemSpec::new(&["Window"], "Plug-in Market...", ids::OPEN_PANEL)
+                .params(Invocation::plugin_market().params)
+                .group(2)
+                .order(7),
+        ),
         (
             "shell.window.version_history",
             panel("version_history", "Version History", 5),
@@ -754,9 +794,12 @@ impl AppMenu {
                 }
             }
             let label = c.spec.label(&cx);
-            if label.is_some() && label != c.label {
-                c.item
-                    .set_text(&native_text(label.as_deref().unwrap_or_default()));
+            if label != c.label {
+                // (Without one it has its own title, again too.)
+                c.item.set_text(&match &label {
+                    Some(label) => native_text(label),
+                    None => menu_text(c.spec.display_title(), c.spec.mnemonic),
+                });
                 c.label = label;
             }
             if keys_changed {
@@ -993,7 +1036,6 @@ fn predefined(spec: &MenuItemSpec) -> Option<PredefinedMenuItem> {
     let owned = native_text(spec.display_title());
     let text = Some(owned.as_str());
     Some(match spec.action.as_str() {
-        ids::ABOUT => PredefinedMenuItem::about(text, Some(about_metadata())),
         "app.services" => PredefinedMenuItem::services(text),
         "app.hide" => PredefinedMenuItem::hide(text),
         "app.hide_others" => PredefinedMenuItem::hide_others(text),
@@ -1290,23 +1332,6 @@ fn mac_extended_key(key: egui::Key) -> Option<Code> {
         bae_ui::keymap::PAD_ENTER => Code::NumpadEnter,
         _ => return None,
     })
-}
-
-#[cfg(target_os = "macos")]
-fn about_metadata() -> AboutMetadata {
-    AboutMetadata {
-        name: Some(bae_platform::APP_NAME.to_owned()),
-        version: Some(bae_platform::VERSION.to_owned()),
-        license: Some("Apache-2.0".to_owned()),
-        comments: Some(tr("GPU-first motion graphics and compositing.").to_owned()),
-        ..Default::default()
-    }
-}
-
-#[cfg(not(target_os = "macos"))]
-#[allow(dead_code)]
-fn about_metadata() -> AboutMetadata {
-    AboutMetadata::default()
 }
 
 /// "Undo New Layer" / "撤消 新建图层": the Edit menu's undo and redo items. `label` is
@@ -1641,6 +1666,11 @@ mod tests {
         assert_eq!(chord("shell.file.save").as_deref(), Some("Cmd+S"));
         assert_eq!(chord("shell.file.save_as").as_deref(), Some("Cmd+Shift+S"));
         let window = titles(menu("Window"));
+        let extensions = window.iter().position(|t| t == "Extensions ▸").unwrap();
+        assert_eq!(
+            window[extensions - 1..extensions + 3],
+            ["---", "Extensions ▸", "Plug-in Market...", "---"]
+        );
         assert_eq!(
             window[window.len() - 7..],
             [

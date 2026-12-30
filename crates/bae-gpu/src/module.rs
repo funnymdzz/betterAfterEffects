@@ -38,6 +38,7 @@ impl AppModule for GpuModule {
                 .and_then(|path| path.parent().map(|dir| dir.join("shaders").join("fxc")));
             crate::set_fxc_cache_directory(dirs.cache.join("fxc"), packaged);
         }
+        crate::software_card::watch();
         if app.resource::<GpuContextDescriptor>().is_none() {
             app.insert_resource(GpuContextDescriptor::default().with_env());
         }

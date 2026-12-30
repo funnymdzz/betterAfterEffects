@@ -1438,6 +1438,29 @@ fn every_cli_error_is_printed_once_and_names_the_file() {
     assert!(problems.is_empty(), "{problems:#?}");
 }
 
+/// The window gives an agent all the user may do: one that is to have less does not
+/// connect and find that out later.
+#[test]
+fn mcp_attach_refuses_a_permission_the_window_does_not_keep_to() {
+    let home = tempfile::tempdir().unwrap();
+    let said = |permission: &[&str]| {
+        let mut c = bae_in(&[("BAE_LANG", "en")]);
+        c.env("BAE_HOME", home.path()).args(["mcp", "--attach"]);
+        let out = c.args(permission).output_within_limit().unwrap();
+        assert!(!out.status.success(), "{permission:?}");
+        String::from_utf8_lossy(&out.stderr).into_owned()
+    };
+    for less in ["own-layer", "read-only"] {
+        let why = said(&["--permission", less]);
+        assert!(why.contains("without --attach"), "{less}: {why}");
+    }
+    // (No BAE is open in this home folder.)
+    for all in [&[][..], &["--permission", "any-layer"]] {
+        let why = said(all);
+        assert!(why.contains("BAE is not running"), "{all:?}: {why}");
+    }
+}
+
 #[test]
 fn mcp_says_a_missing_project_does_not_exist() {
     // `bae mcp <missing>` (without --create) still says "is not a BAE project

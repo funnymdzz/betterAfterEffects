@@ -20,6 +20,23 @@ pub fn ctx_with_fonts() -> egui::Context {
     ctx
 }
 
+/// Checks that `invocations`, what one click, key or menu command asked for,
+/// are one undo step ([`crate::PanelContext::one_step`]).
+#[track_caller]
+pub fn assert_one_undo_step(invocations: &[crate::Invocation]) {
+    let mut steps: Vec<_> = invocations
+        .iter()
+        .filter(|i| crate::action::may_be_a_step(i))
+        .map(crate::action::step_of)
+        .collect();
+    // (Without a group each command is a step of its own.)
+    steps.dedup_by(|a, b| a.is_some() && a == b);
+    assert!(
+        steps.len() < 2,
+        "one thing done, several undo steps: {invocations:?}"
+    );
+}
+
 /// For a harness that creates its own context and runs the first pass at once
 /// (egui_kittest's `Harness::builder().build_ui_state(..)`), where
 /// [`ctx_with_fonts`] cannot be used. Call it first in the harness's UI closure:

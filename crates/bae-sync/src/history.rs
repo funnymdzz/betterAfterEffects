@@ -17,13 +17,15 @@ use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use bae_model::commands::{renamed, shown_name};
 use bae_model::loro::{
     ContainerID, ContainerTrait, ExportMode, Frontiers, ID, LoroDoc, LoroMap, LoroMapValue,
     LoroValue, TreeID, ValueOrContainer, VersionVector,
 };
 use bae_model::{
-    AE_ID, AttrName, AttrSpec, AuthorId, Edit, ModelError, Op, PrimPath, PrimSpec, PrimTree,
-    PrimType, Reference, Specifier, Stage, StageEvent, Sublayer, SublayerId, Transaction,
+    AE_ID, AttrName, AttrSpec, AuthorId, ColdCollect, CommandError, Edit, ModelError, Op, PrimPath,
+    PrimSpec, PrimTree, PrimType, Reference, Specifier, Stage, StageEvent, Sublayer, SublayerId,
+    Transaction,
 };
 use rustc_hash::{FxHashMap, FxHashSet};
 
@@ -95,7 +97,7 @@ impl ProjectVersion {
             sublayers: stage
                 .sublayers()
                 .map(|s| (s.id().clone(), s.version()))
-                .collect(),
+                .cold_map(),
         }
     }
 
@@ -113,10 +115,10 @@ impl ProjectVersion {
                 let peers = vv
                     .iter()
                     .map(|(peer, counter)| (peer.to_string(), *counter))
-                    .collect();
+                    .cold_map();
                 (id.to_string(), peers)
             })
-            .collect()
+            .cold_map()
     }
 
     /// Whether every op of `other` is in this version too (sublayers `other`
@@ -386,7 +388,7 @@ impl History {
                 }
                 _ => None,
             })
-            .collect()
+            .cold_map()
     }
 
     /// The name `author` goes by ([`names`](Self::names)).
@@ -432,7 +434,7 @@ impl History {
                 };
                 Some((SublayerId::new(id).ok()?, Placement::parse(json)?))
             })
-            .collect()
+            .cold_map()
     }
 
     /// Record where `id`, a sublayer made here, is in our stack: right under
@@ -1592,6 +1594,10 @@ pub struct PrimDiff {
     pub sublayer: SublayerId,
     /// Path at the newer version (the older one for `Removed`).
     pub path: PrimPath,
+    /// Its `name` value there, if it has one: what people know it by.
+    pub name: Option<String>,
+    /// Which effect it is, for one.
+    pub match_name: Option<String>,
     pub change: PrimChange,
     /// Attributes whose opinion (value, keyframes or expression) differs.
     pub attrs: Vec<String>,
@@ -1668,6 +1674,8 @@ fn diff_layers(
         out.push(PrimDiff {
             sublayer: id.clone(),
             path: n.path.clone(),
+            name: title(n.spec),
+            match_name: said(n.spec, "match_name"),
             change,
             attrs,
             fields,
@@ -1683,6 +1691,8 @@ fn diff_layers(
         out.push(PrimDiff {
             sublayer: id.clone(),
             path: was.path.clone(),
+            name: title(was.spec),
+            match_name: said(was.spec, "match_name"),
             change: PrimChange::Removed,
             attrs: listed(was.spec.attrs.keys()),
             fields: Vec::new(),
@@ -1694,6 +1704,15 @@ fn diff_layers(
     let removed = |d: &PrimDiff| d.change == PrimChange::Removed;
     out.cold_sort_by(|x, y| x.path.cmp(&y.path).then(removed(x).cmp(&removed(y))));
     out
+}
+
+/// A prim's `name` value in one sublayer.
+fn title(spec: &PrimSpec) -> Option<String> {
+    said(spec, "name").filter(|name| !name.is_empty())
+}
+
+fn said(spec: &PrimSpec, attr: &str) -> Option<String> {
+    Some(spec.attrs.get(attr)?.value.as_ref()?.as_str()?.to_owned())
 }
 
 /// Attribute names a diff reports: the layer's AE id is bookkeeping the model
@@ -1747,9 +1766,11 @@ fn node_authors(doc: &LoroDoc, a: &VersionVector, b: &VersionVector) -> FxHashMa
     for span in spans {
         walker.walk(span, |op| {
             let t = out.entry(op.target.node()).or_default();
-            if let Some(a) = op.author {
-                t.authors.insert(a.clone());
-            }
+            // (An agent that works in the user's window writes as the user.)
+            let agent = op
+                .agent
+                .and_then(|a| AuthorId::new(&format!("agent:{a}")).ok());
+            t.authors.extend(agent.or_else(|| op.author.cloned()));
             t.last = t.last.max(op.timestamp);
         });
     }
@@ -1808,8 +1829,12 @@ pub fn revert(
     let plan = revert_edits(stage, to, scope)?;
     // Like undo, a rollback restores locked layers too.
     let (_, event) = stage.transact(author, label, |tx| {
-        tx.allow_locked(|tx| plan.apply(tx))?;
-        Ok::<_, SyncError>(())
+        plan.apply_and_rename(tx, scope)
+            .map_err(|e| match e {
+                CommandError::Model(e) => SyncError::Model(e),
+                e => SyncError::Renamed(e.to_string()),
+            })
+            .map(|_| ())
     })?;
     Ok(event)
 }
@@ -1850,6 +1875,35 @@ pub(crate) fn revert_edits(
 pub(crate) struct RevertPlan(Vec<(SublayerId, Step)>);
 
 impl RevertPlan {
+    /// [`RevertPlan::apply`], on locked layers too, as a rollback of `scope`. What is called as
+    /// it was then takes along what named it outside of the scope, as with any rename: the
+    /// expressions of the other layers. (With the whole project these go back themselves.)
+    pub(crate) fn apply_and_rename(
+        self,
+        tx: &mut Transaction<'_>,
+        scope: &RevertScope,
+    ) -> Result<Vec<Edit>, CommandError> {
+        let mut named = Vec::new();
+        if *scope != RevertScope::Project {
+            for (layer, step) in &self.0 {
+                if let Step::Set(node, Field::Attr(attr, _)) = step
+                    && attr == "name"
+                    && let Some(path) = node_path(tx.stage(), layer, *node)
+                {
+                    named.push((layer.clone(), *node, shown_name(tx, &path)));
+                }
+            }
+        }
+        let applied = tx.allow_locked(|tx| self.apply(tx))?;
+        for (layer, node, was) in named {
+            if let Some(path) = node_path(tx.stage(), &layer, node) {
+                let now = shown_name(tx, &path);
+                renamed(tx, &path, &was, &now)?;
+            }
+        }
+        Ok(applied)
+    }
+
     /// Apply every edit; returns the ops applied, in order.
     pub(crate) fn apply(self, tx: &mut Transaction<'_>) -> Result<Vec<Edit>, ModelError> {
         tx.restoring(|tx| {
@@ -1867,6 +1921,10 @@ impl RevertPlan {
             Ok(applied)
         })
     }
+}
+
+fn node_path(stage: &Stage, layer: &SublayerId, node: TreeID) -> Option<PrimPath> {
+    stage.sublayer(layer)?.node_path(node).cloned()
 }
 
 enum Step {

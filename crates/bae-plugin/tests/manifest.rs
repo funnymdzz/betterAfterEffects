@@ -160,9 +160,32 @@ fn parse_errors_in_lists_name_the_key() {
 }
 
 #[test]
+fn pixel_roi_names_the_conflicting_settings() {
+    let pixel = |roi: &str| effect_with(&format!("[effect.roi]\n{roi}\n"));
+    assert!(errors(&pixel("whole_input = false")).is_empty());
+    for (roi, remove) in [
+        ("whole_input = true", "whole_input"),
+        ("read_left = \"1\"", "the read margins"),
+        (
+            "whole_input = true\nread = \"4\"",
+            "whole_input and the read margins",
+        ),
+    ] {
+        assert_error(&pixel(roi), &format!("remove {remove} or use"));
+    }
+    let crt = load("plugins/market/crt-screen");
+    let effect = &crt.effects[0].decl;
+    assert_eq!(effect.shader_style(), ShaderStyle::Compute);
+    assert!(effect.roi.as_ref().unwrap().whole_input);
+}
+
+#[test]
 fn validation_errors() {
     assert_error(&HEADER.replace("com.example.t", "Example"), "plugin id");
-    assert_error(&HEADER.replace("\"0.1\"", "\"1.1\""), "update BAE");
+    // (One for a later BAE says so before anything else in it is looked at.)
+    let later = HEADER.replace("\"0.1\"", "\"1.1\"") + "[[of_a_later_bae]]\n";
+    let problem = PluginManifest::parse(&later).unwrap_err().0;
+    assert_eq!(problem.newer.as_deref(), Some(""), "{problem}");
     assert_error(&HEADER.replace("\"0.1\"", "\"0.2\""), "no longer supports");
     assert!(PluginManifest::parse(&HEADER.replace("\"0.1\"", "\"1.0\"")).is_ok());
     assert_error(

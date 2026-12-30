@@ -77,6 +77,11 @@ pub struct ScriptReport {
     /// …`). Changes made before it are kept.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+    /// Lines that say something else to After Effects, and so here, than to a
+    /// standard JavaScript engine: for whoever wrote the script for this run
+    /// (not told when the user runs one).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<String>,
     /// The script's completion value (its last expression) as JSON; layers and
     /// items as `{"layer"|"item": path, "name": …}`.
     #[serde(default)]
@@ -170,6 +175,8 @@ pub trait ScriptView: std::fmt::Debug + Send + Sync {
     /// `app.executeCommand` copies and pastes through it, as the menu does.
     fn clipboard(&self) -> ScriptClipboard;
     fn set_clipboard(&self, clipboard: ScriptClipboard);
+    /// What the Info panel says, until the selection changes (`writeLn()`; empty: nothing).
+    fn set_info(&self, _lines: &str) {}
 }
 
 /// What Edit ▸ Copy put on the app's clipboard, as scripts paste it.
@@ -340,6 +347,7 @@ fn new_state<'a, 'e, 't>(
         engine_name: None,
         window: None,
         by_user: false,
+        by_agent: false,
         application: None,
         scope: Arc::default(),
         selected: env.selected_layers.clone(),
@@ -350,6 +358,7 @@ fn new_state<'a, 'e, 't>(
         selection_changed: false,
         effect_defs: None,
         opened: None,
+        active_now: None,
         generation: 0,
         lists: Default::default(),
         playheads: Default::default(),
@@ -362,6 +371,7 @@ fn new_state<'a, 'e, 't>(
             ..ScriptReport::default()
         },
         undo: host::UndoRun::default(),
+        step: None,
         file: None,
     }
 }
@@ -527,6 +537,56 @@ pub struct RunScriptParams {
     #[serde(default)]
     #[schemars(skip)]
     pub by_user: bool,
+    /// An AI runs it, through its interface, which says so (`bae-agent`'s session; no script
+    /// can say otherwise): the panel in front and the keyboard are left to the user, who may
+    /// be busy there. Scripts from menus, script panels and extensions' panels are the user's.
+    #[serde(default)]
+    #[schemars(skip)]
+    pub by_agent: bool,
+}
+
+/// What to tell somebody who writes the standard's JavaScript about `source`:
+/// a script goes on without an error where AE reads it otherwise.
+fn read_otherwise(source: &str) -> Vec<String> {
+    use bae_extendscript::Mixed;
+    let all = bae_extendscript::read_otherwise(source);
+    [
+        (
+            Mixed::Conditions,
+            "nested conditions without parentheses are read from left to right, as in After \
+             Effects: `a ? b : c ? d : e` is `(a ? b : c) ? d : e`, not `a ? b : (c ? d : e)`",
+        ),
+        (
+            Mixed::Logic,
+            "`&&` and `||` without parentheses are read from left to right, as in After Effects: \
+             `a || b && c` is `(a || b) && c`, not `a || (b && c)`",
+        ),
+        (
+            Mixed::Bits,
+            "`|`, `^` and `&` without parentheses are read from left to right, as in After \
+             Effects: `a | b & c` is `(a | b) & c`, not `a | (b & c)`",
+        ),
+    ]
+    .into_iter()
+    .filter_map(|(mixed, says)| {
+        let lines: Vec<String> = (all.iter())
+            .filter(|(m, _)| *m == mixed)
+            .map(|(_, line)| line.to_string())
+            .collect();
+        let (first, rest) = lines.split_first()?;
+        let word = if rest.is_empty() { "Line" } else { "Lines" };
+        // (More than anybody goes through one by one.)
+        let more = rest.len().saturating_sub(30);
+        let rest: String = (rest.iter().take(30)).map(|l| format!(", {l}")).collect();
+        let more = match more {
+            0 => String::new(),
+            n => format!(" and {n} more"),
+        };
+        Some(format!(
+            "{word} {first}{rest}{more}: {says}. Write the parentheses you mean."
+        ))
+    })
+    .collect()
 }
 
 /// `script.run`: runs a script as one undo step. The report (log, alerts, the
@@ -580,7 +640,7 @@ impl bae_model::Command for RunScript {
     type Output = ScriptReport;
     const ID: &'static str = RUN_SCRIPT;
     const TITLE: &'static str = "Run Script";
-    const DESCRIPTION: &'static str = "Run a JavaScript using the After Effects scripting object model (app.project.activeItem, comp.layers, layer.property(\"Position\").setValue / setValueAtTime, layers.addSolid / addText / addNull, bae.commands.invoke(id, params) …) as one undo step. Every change goes through BAE commands. Returns the log, alert texts, the error with its line (changes made before an error are kept) and the script's last expression value.";
+    const DESCRIPTION: &'static str = "Run a JavaScript using the After Effects scripting object model (app.project.activeItem, comp.layers, layer.property(\"Position\").setValue / setValueAtTime, layers.addSolid / addText / addNull, bae.commands.invoke(id, params) …) as one undo step. Every change goes through BAE commands. Returns the log, alert texts, the error with its line (changes made before an error are kept), warnings and the script's last expression value. Conditions are read as After Effects reads them, from left to right: put parentheses around nested ones, `a ? b : (c ? d : e)`, and where && and || meet, `a || (b && c)`; `warnings` names the lines without them.";
 
     fn run(
         &self,
@@ -589,6 +649,12 @@ impl bae_model::Command for RunScript {
     ) -> Result<ScriptReport, CommandError> {
         let commands = |id: &str| self.command(id);
         let effects = |name: &str| find_effect(&self.defs, name);
+        // (A session's are a panel's own.)
+        let written_for_this = !p.by_user && p.session.is_none() && p.window.is_none();
+        let warnings = match written_for_this && native::enabled() {
+            true => read_otherwise(&p.source),
+            false => Vec::new(),
+        };
         let selection = self
             .view
             .as_ref()
@@ -634,6 +700,7 @@ impl bae_model::Command for RunScript {
         state.effect_defs = Some(self.defs.clone());
         state.file = p.file;
         state.by_user = p.by_user;
+        state.by_agent = p.by_agent;
         let result = if let Some(session) = &p.session {
             self.sessions.run(&mut state, session, p.source)
         } else if let Some(windows) = self
@@ -660,13 +727,16 @@ impl bae_model::Command for RunScript {
             Ok(v) => state.report.result = v,
             Err(e) => state.report.error = Some(e),
         }
+        host::note_moves(&mut state);
         if state.selection_changed
             && let Some(view) = &self.view
         {
             let comp = state.active_comp().cloned();
+            // (The view follows a comp that moved after this run.)
+            let known = (state.opened.is_none()).then(|| env.active_comp.clone());
             view.set_selection(ScriptSelection {
                 layers: state.selection(comp.as_ref()),
-                comp,
+                comp: known.unwrap_or(comp),
                 props: state.selected_props,
                 groups: state.selected_groups,
                 keys: state.selected_keys,
@@ -674,6 +744,7 @@ impl bae_model::Command for RunScript {
                 time: env.time,
             });
         }
+        state.report.warnings = warnings;
         let report = state.report;
         self.console.put(report.clone());
         Ok(report)

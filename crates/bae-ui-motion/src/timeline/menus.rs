@@ -47,7 +47,9 @@ pub(crate) fn property_menu_entries(
             .is_some_and(|v| bae_model::schema::is_animatable(v.prim_type(), attr));
     let slider = crate::effects::param_of(stage, path, attr)
         .is_some_and(|(_, p)| matches!(p.kind, bae_model::effect::ParamKind::Slider { .. }));
-    let edit_value = on_layer && crate::dialogs::TransformKind::of_attr(attr).is_some() || slider;
+    let edit_value = on_layer
+        && (attr == common::LEVELS || crate::dialogs::TransformKind::of_attr(attr).is_some())
+        || slider;
     let separable = on_layer
         && matches!(
             attr,
@@ -256,6 +258,8 @@ fn run_property_entry(
                 crate::dialogs::slider_value(cx, path, &param, title, now);
             }
         }
+        // (AE 26.2.1; as a double click on one of its keyframes.)
+        "Edit Value..." if attr == common::LEVELS => cx.open_panel("audio"),
         "Edit Value..." => {
             if let (Some(kind), Some(info)) = (
                 crate::dialogs::TransformKind::of_attr(attr),
@@ -275,7 +279,7 @@ fn run_property_entry(
         "Add Keyframe" => {
             if spec.is_animated() {
                 let value =
-                    common::current_value(&mut bae_anim::Evaluator::new(), stage, path, attr, now);
+                    common::value_to_key(&mut bae_anim::Evaluator::new(), stage, path, attr, now);
                 if let Some(value) = value {
                     cx.invoke_with(
                         "attr.set_at",
@@ -321,21 +325,25 @@ fn run_property_entry(
             crate::essential_graphics::add_from_timeline(cx, session, path, attr, &label);
         }
         "Reset" => {
-            let default = stage
-                .prim(path)
-                .and_then(|v| v.prim_type().cloned())
-                .and_then(|t| bae_model::schema::attr_def(&t, attr))
-                .and_then(|d| d.default.to_value());
-            if let Some(value) = default {
-                cx.invoke_with(
-                    "attr.set_at",
-                    json!({"path": path, "attr": attr, "time": key_now, "value": value}),
-                );
+            if let Some((value, reset_layer_stage)) = reset_default(cx, path, attr) {
+                if let Some(stage_attr) = reset_layer_stage {
+                    cx.invoke_with(
+                        "attr.set_many",
+                        json!({"edits": [
+                            {"path": path, "attr": attr, "time": key_now, "value": value},
+                            {"path": path, "attr": stage_attr, "time": key_now, "value": bae_model::Value::Int(1)},
+                        ]}),
+                    );
+                } else {
+                    cx.invoke_with(
+                        "attr.set_at",
+                        json!({"path": path, "attr": attr, "time": key_now, "value": value}),
+                    );
+                }
             }
         }
         "Edit Expression" => {
-            session.lock().focus_expression =
-                Some((path.clone(), attr.to_owned(), std::time::Instant::now()));
+            crate::reveal::edit_expression(stage, &mut session.lock(), path, attr);
             if spec.expression.is_none() {
                 cx.invoke_with(
                     "attr.set_expression",
@@ -373,6 +381,56 @@ fn run_property_entry(
     }
 }
 
+/// Default value for `Reset` on `attr` of `path`: built-in schema attributes
+/// first, then effect parameters (including third-party `.aex` plug-ins) via
+/// `bae_motion::effect::instance_default`. For a layer parameter that also has
+/// a companion stage attribute (`Source / Masks / Effects & Masks`), returns
+/// that attribute name so both reset together.
+fn reset_default(
+    cx: &PanelContext<'_>,
+    path: &PrimPath,
+    attr: &str,
+) -> Option<(bae_model::Value, Option<String>)> {
+    let stage = cx.stage;
+    if let Some(value) = stage
+        .prim(path)
+        .and_then(|v| v.prim_type().cloned())
+        .and_then(|t| bae_model::schema::attr_def(&t, attr))
+        .and_then(|d| d.default.to_value())
+    {
+        return Some((value, None));
+    }
+    let layer = crate::effects::layer_of(path)?;
+    let id = bae_model::effect::param_id(attr)?;
+    let match_name = query::static_value(&stage.prim(path)?, "match_name")?
+        .as_str()?
+        .to_owned();
+    let def = crate::effects::registries(cx.resources)
+        .and_then(|r| r.def(&match_name))
+        .or_else(|| crate::effects::definition(&match_name))?;
+    let param = def.param(id)?;
+    let value = match bae_motion::effect::instance_default(stage, &layer, param) {
+        Some(v) => v,
+        None if matches!(
+            param.kind,
+            bae_model::effect::ParamKind::Layer | bae_model::effect::ParamKind::Path
+        ) =>
+        {
+            bae_model::Value::String(String::new())
+        }
+        None => return None,
+    };
+    let stage_attr = matches!(param.kind, bae_model::effect::ParamKind::Layer)
+        .then(|| {
+            let sid = bae_model::effect::layer_stage_id(param.id);
+            let sattr = bae_model::effect::param_attr(sid);
+            (def.param(sid).is_none() && stage.prim(path).is_some_and(|p| p.attr(&sattr).is_some()))
+                .then_some(sattr)
+        })
+        .flatten();
+    Some((value, stage_attr))
+}
+
 // ---------------------------------------------------------------------------
 // Menus from the command catalog (`crate::catalog`): the same entries, action ids
 // and greying as the menu bar.
@@ -405,9 +463,30 @@ pub(crate) fn menu_title(title: &'static str) -> &'static str {
     }
 }
 
+/// Points before the text of a line, in a menu that has switches: those that are on have a mark
+/// there.
+const MARK_ROOM: f32 = 17.0;
+
+/// The lines of the menu `ui` have room for a mark if one of `nodes` is a switch (as in the menu
+/// bar, and in AE).
+pub(crate) fn room_for_marks(
+    ui: &mut Ui,
+    cx: &PanelContext<'_>,
+    nodes: impl IntoIterator<Item = &'static Node>,
+) {
+    let switch = |node: &'static Node| match node {
+        Node::Item(it) => crate::menus::is_checked(cx.stage, cx.resources, it).is_some(),
+        _ => false,
+    };
+    if nodes.into_iter().any(switch) {
+        ui.spacing_mut().button_padding.x = MARK_ROOM;
+    }
+}
+
 /// Catalog entries as menu entries. AE sorts the marked items of a group by their
 /// localized title.
 pub(crate) fn catalog_nodes(ui: &mut Ui, cx: &mut PanelContext<'_>, nodes: &'static [Node]) {
+    room_for_marks(ui, cx, nodes);
     let mut i = 0;
     while i < nodes.len() {
         if matches!(&nodes[i], Node::Item(it) if it.sorted) {
@@ -450,12 +529,7 @@ pub(crate) fn catalog_node(ui: &mut Ui, cx: &mut PanelContext<'_>, node: &'stati
             }
         }
         Node::Submenu(_) => {}
-        // The effect list comes from the effect registry (not wired to menus yet).
-        Node::Effects => {
-            for c in catalog::effect_categories() {
-                ui.add_enabled(false, egui::Button::new(tr(c)));
-            }
-        }
+        Node::Effects => crate::effects::layer_menu(ui, cx),
     }
 }
 
@@ -465,10 +539,19 @@ fn catalog_item(ui: &mut Ui, cx: &mut PanelContext<'_>, it: &'static catalog::It
         return;
     }
     let enabled = crate::context_menu::runs(cx, it);
-    if ui
-        .add_enabled(enabled, egui::Button::new(tr(menu_title(it.title))))
-        .clicked()
-    {
+    let title = tr(menu_title(it.title));
+    let mut line = ui.add_enabled(enabled, egui::Button::new(title));
+    // A switch that is on has a mark, as in the menu bar (AE), in [`MARK_ROOM`].
+    if let Some(on) = crate::menus::is_checked(cx.stage, cx.resources, it) {
+        line = line.labeled_toggle(egui::WidgetType::Button, title, on);
+        if on {
+            let center = line.rect.left_center() + egui::vec2(MARK_ROOM / 2.0, 0.0);
+            let mark = egui::Rect::from_center_size(center, egui::vec2(12.0, 12.0));
+            let color = ui.visuals().text_color();
+            bae_ui::widgets::paint_check(ui.painter(), mark, color);
+        }
+    }
+    if line.clicked() {
         let params = if it.params.is_empty() {
             json!({})
         } else {

@@ -61,3 +61,39 @@ fn a_damaged_font_is_not_used() {
     let layout = layout_text(&mut fonts, &doc);
     assert!(layout.chars.iter().all(|c| c.advance.is_finite()));
 }
+
+/// Skia (macOS) counts its weight from 1, 0.48 to 3.2. The Chinese it lacks is drawn with a font that
+/// counts from 100 to 900, and was the thinnest there is. As in After Effects 26.2.1 (Heiti SC Light for
+/// all of them) it is regular, whatever Skia is, by itself or beside Skia's own characters.
+#[test]
+fn what_skia_lacks_is_regular() {
+    let mut fonts = FontSystem::new();
+    if fonts.resolve("Skia-Regular") == FontMatch::Missing {
+        return;
+    }
+    let mut ink = |text: &str, font: &str| {
+        let mut doc = TextDocument::new(text, "Skia-Regular", 200.);
+        doc.edit_styles(0..text.chars().count(), |s| s.font = font.into());
+        let layout = layout_text(&mut fonts, &doc);
+        let (_, image) = preview_image(&layout, 1.).unwrap();
+        let pixels = image.data_as_u8_slice().as_chunks::<4>().0.iter();
+        pixels.map(|p| f64::from(p[3])).sum::<f64>() / 255.
+    };
+    let own = ink("\u{5b57}", "PingFangSC-Regular");
+    for font in [
+        "Skia-Regular",
+        "Skia_2.700wght_1.000wdth",
+        "Skia_0.500wght_1.000wdth",
+    ] {
+        let alone = ink("\u{5b57}", font);
+        let beside = ink("A\u{5b57}", font) - ink("A", font);
+        assert!(
+            (alone / own - 1.).abs() < 0.05,
+            "{font}: {alone}, not {own}"
+        );
+        assert!(
+            (beside / own - 1.).abs() < 0.05,
+            "{font}: {beside}, not {own}"
+        );
+    }
+}

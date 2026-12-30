@@ -26,6 +26,7 @@
 - 不要 force push 到 `dev` 或 `main`。
 - 仓库是公开的：本机路径里的用户名、电脑名、私人邮箱、编译产物都不许提交。每个 clone 装一次推送前的检查，它会拦下来：
   `cp tools/git/pre-push tools/git/prepush-check.sh "$(git rev-parse --git-common-dir)/hooks/"`。提交时写出文件名，不用 `git add -A`。
+- 项目叫 BetterEffects，简称 BAE。0.2.7 以前的旧名字不许再出现在文件、文件名和注释里，推送前的检查也会拦；旧分支接到最新的 `dev` 以后照着改。
 
 ## 构建与测试
 

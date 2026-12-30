@@ -1013,6 +1013,7 @@ Conventions used in this file:
   | Y Rotation (Y 轴旋转) | 1D angle | 0x+0° | degrees | per-character 3D only |
 
   - Additive across animators (`Σ r_j·m_ij`); positive = clockwise for Z. Per-character 3D rotation order per AE-TXT-054.
+  - X and Y Rotation without per-character 3D (AE 26.2.1, 2026-12-29): the menu does not add them, a script does (`addProperty`), and AE turns the characters by them as with it, on a 2D layer too. **BAE does not**: it keeps the values and leaves the characters as they are.
 - **Priority:** P0 (Rotation); P1 (X/Y)
 - **Owner:** bae-text
 - **Notes:** matchNames `ADBE Text Rotation` (Z), `ADBE Text Rotation X`, `ADBE Text Rotation Y`. Lottie `t.a[].a.r` (or `rz`), `rx`, `ry`.
@@ -1505,6 +1506,7 @@ offset(line 0) = 0;  offset(line k) = offset(line k-1) + lineSpacing(line k)    
   - Animators: transforms and opacity apply to colour glyphs; Fill/Stroke Color animators do not recolour embedded colours (UNVERIFIED).
 - **Priority:** P2
 - **Owner:** bae-text (+ bae-render)
+- **Black and white bitmaps** (measured, AE 26.2.1, Mac, 2026-12-29): the bitmaps that many fonts carry for small text on a screen (`EBDT`, in SimSun for one) are not used at any size; the text is its outlines. A font of ours with them and the same font without draw the same to the pixel at 9, 12, 16, 40 and 200 px (`crates/bae-text/tests/fonts/generate_bitmaps.py`).
 - **Notes:** BAE decision: support COLRv0/v1 and OpenType-SVG via skrifa/vello (COLR) with an SVG glyph path through the SVG importer; bitmap emoji (sbix/CBDT) drawn as images, scaled with the glyph matrix. Apple Color Emoji (sbix) is the default emoji font on macOS, so Chinese/English users typing emoji expect it to render.
 
 ### AE-TXT-086 · Fonts in packaging and Collect Files (字体打包)

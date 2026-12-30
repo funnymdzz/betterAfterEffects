@@ -235,7 +235,8 @@ pub(super) fn assumed_rate(sspc: &Fields<'_>, native: f64) -> Option<f64> {
 /// The same into the record of footage item `t`, which has pictures; `movie`:
 /// with a rate of its own.
 pub(super) fn interpret(t: &PrimTree, movie: bool, sspc: &mut [u8]) {
-    if let Some(first) = string(t, FIELDS) {
+    // (AE's scripts say "off" where an `.aep` says nothing.)
+    if let Some(first) = string(t, FIELDS).filter(|first| *first != "off") {
         sspc[83] = 1;
         sspc[87] = u8::from(first == "lower_field_first");
     }
@@ -308,6 +309,25 @@ pub(super) fn guide_records(guides: Option<&Value>) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn footage_whose_fields_are_off_is_not_separated() {
+        let written = |fields: &str| {
+            let mut spec = bae_model::PrimSpec::def(bae_model::PrimType::ASSET);
+            super::super::set(&mut spec, FIELDS, Enum(fields.to_owned()));
+            let footage = PrimTree {
+                name: "film".into(),
+                spec,
+                children: Vec::new(),
+            };
+            let mut sspc = [0; 160];
+            interpret(&footage, true, &mut sspc);
+            [sspc[83], sspc[87]]
+        };
+        assert_eq!(written("off"), [0, 0]);
+        assert_eq!(written("upper_field_first"), [1, 0]);
+        assert_eq!(written("lower_field_first"), [1, 1]);
+    }
 
     #[test]
     fn a_project_without_the_id_of_a_gpu_does_without() {

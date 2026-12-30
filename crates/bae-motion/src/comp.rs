@@ -1,6 +1,7 @@
 //! Comp and project-panel commands: `comp.create`, `comp.set_settings`, `comp.set_switch`,
 //! `comp.set_work_area`, `comp.trim_to_work_area`, `folder.create`.
 
+use bae_model::schema::default_camera_attr;
 use bae_model::{
     AttrSpec, Command, CommandError, FrameRate, PrimPath, PrimType, Stage, Time, Transaction, Value,
 };
@@ -369,12 +370,46 @@ fn move_top_layers(
     })
 }
 
+/// The default camera of `comp`, which was as `was` says before its size
+/// changed: its zoom stays, as in AE (26.2.1), or everything in front of and
+/// behind the comp's plane would move. It stays where the comp's middle is.
+fn keep_default_camera(
+    tx: &mut Transaction<'_>,
+    comp: &PrimPath,
+    was: &query::CompInfo,
+) -> Result<(), CommandError> {
+    let Some(now) = query::comp_info(tx.stage(), comp) else {
+        return Ok(());
+    };
+    let kept = |tx: &Transaction<'_>, attr: &str| {
+        let view = tx.stage().prim(comp)?;
+        view.value(&default_camera_attr(attr)?).cloned()
+    };
+    let name = |attr: &str| default_camera_attr(attr).unwrap_or_default();
+    // (It is focused as far as its zoom.)
+    for attr in ["camera:zoom", "camera:focus_distance"] {
+        if kept(tx, attr).is_none() {
+            let zoom = bae_anim::default_camera_zoom(was.width, was.pixel_aspect);
+            set(tx, comp, &name(attr), Value::Float(zoom))?;
+        }
+    }
+    let moved = |now: u32, was: u32| (f64::from(now) - f64::from(was)) / 2.0;
+    let [x, y] = [moved(now.width, was.width), moved(now.height, was.height)];
+    for attr in ["transform:position", "transform:point_of_interest"] {
+        if let Some(Value::Vec3(v)) = kept(tx, attr) {
+            let v = Value::Vec3([v[0] + x, v[1] + y, v[2]]);
+            set(tx, comp, &name(attr), v)?;
+        }
+    }
+    Ok(())
+}
+
 impl Command for SetCompSettings {
     type Params = CompSettingsParams;
     type Output = ();
     const ID: &'static str = "comp.set_settings";
     const TITLE: &'static str = "Composition Settings";
-    const DESCRIPTION: &'static str = "Change a comp's settings (AE Composition Settings, Cmd/Ctrl+K): name, size, pixel aspect ratio, frame rate, resolution, start timecode, duration, background color, motion blur shutter and samples, preserve options, 3D renderer. Resizing moves unparented layers with the anchor (default center) so they keep their place in the frame.";
+    const DESCRIPTION: &'static str = "Change a comp's settings (AE Composition Settings, Cmd/Ctrl+K): name, size, pixel aspect ratio, frame rate, resolution, start timecode, duration (the layers end where they did, as in AE), background color, motion blur shutter and samples, preserve options, 3D renderer. Resizing moves unparented layers with the anchor (default center) so they keep their place in the frame.";
 
     fn run(&self, tx: &mut Transaction<'_>, p: Self::Params) -> Result<(), CommandError> {
         let info = query::comp_info(tx.stage(), &p.comp)
@@ -383,7 +418,7 @@ impl Command for SetCompSettings {
             if name.is_empty() {
                 return Err(fail("the comp name cannot be empty"));
             }
-            set(tx, &p.comp, "name", Value::String(name.to_owned()))?;
+            crate::rename::rename(tx, &p.comp, name)?;
         }
         let width = p.width.unwrap_or(info.width);
         let height = p.height.unwrap_or(info.height);
@@ -407,6 +442,10 @@ impl Command for SetCompSettings {
                 return Err(fail("pixel aspect ratio must be between 0.01 and 100"));
             }
             set(tx, &p.comp, "pixel_aspect", Value::Float(a))?;
+        }
+        let aspect = p.pixel_aspect.unwrap_or(info.pixel_aspect);
+        if (width, height, aspect) != (info.width, info.height, info.pixel_aspect) {
+            keep_default_camera(tx, &p.comp, &info)?;
         }
         if let Some(fps) = p.fps {
             if !FRAME_RATE_RANGE.contains(&fps) {
@@ -437,29 +476,8 @@ impl Command for SetCompSettings {
         if let Some(d) = p.duration
             && d != info.duration
         {
-            if d.0 <= 0 {
-                return Err(fail("duration must be positive"));
-            }
-            set(tx, &p.comp, "duration", Value::Time(d))?;
-            // Keep the work area inside the comp; a full-length one (no
-            // stored duration) follows the new end, like AE.
-            let ws = info.work_area.start;
-            let stored = tx
-                .stage()
-                .prim(&p.comp)
-                .and_then(|v| v.value("work_area_duration"))
-                .and_then(|v| v.as_time());
-            if ws >= d {
-                set(tx, &p.comp, "work_area_start", Value::Time(Time::ZERO))?;
-                set(tx, &p.comp, "work_area_duration", Value::Time(d))?;
-            } else if let Some(wd) = stored
-                && ws + wd > d
-            {
-                set(tx, &p.comp, "work_area_duration", Value::Time(d - ws))?;
-            } else if stored.is_some() && info.work_area.end == info.duration && ws == Time::ZERO {
-                // A work area covering the whole comp keeps covering it.
-                set(tx, &p.comp, "work_area_duration", Value::Time(d))?;
-            }
+            // (With the frame rate it has by now.)
+            crate::comp_length::set_length(tx, &info, d)?;
         }
         if let Some(c) = p.bg_color {
             set(tx, &p.comp, "bg_color", Value::Color(c))?;
@@ -716,6 +734,7 @@ impl Command for TrimCompToWorkArea {
         let layers: Vec<_> = layers
             .map(|l| (l.clone(), query::layer_timing(tx.stage(), &l)))
             .collect();
+        crate::comp_length::keep_ends(tx, &p.comp)?;
         set(tx, &p.comp, "duration", Value::Time(duration))?;
         // AE shifts every layer, locked ones too: the comp's range moves, not what the
         // layers show. What is over an end of the comp then goes (AE 26.2.1). (Of a layer

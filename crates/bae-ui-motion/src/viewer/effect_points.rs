@@ -16,6 +16,7 @@ use crate::render::{View, is_3d};
 use crate::session::SharedSession;
 use crate::tools::Tool;
 
+use super::mesh_points::{self, MeshPoints};
 use super::prefs::ViewerPrefs;
 
 /// Pointer distance (points) that grabs a crosshair.
@@ -32,14 +33,14 @@ pub(crate) struct PointDrag {
 
 /// The input of a layer's effects, in the composition.
 #[derive(Clone, Copy)]
-struct Plane {
+pub(super) struct Plane {
     to_comp: DMat4,
     /// It is seen through the camera.
     three_d: bool,
 }
 
 impl Plane {
-    fn of(layer: &EvaluatedLayer) -> Self {
+    pub(super) fn of(layer: &EvaluatedLayer) -> Self {
         Plane {
             to_comp: layer.effect_to_comp(),
             three_d: is_3d(layer) && !layer.effects_in_comp_space(),
@@ -47,7 +48,7 @@ impl Plane {
     }
 
     /// The point `z` deep in it that shows at `at`.
-    fn under(&self, view: &View, at: Pos2, z: f64) -> Option<DVec3> {
+    pub(super) fn under(&self, view: &View, at: Pos2, z: f64) -> Option<DVec3> {
         let p = view.to_comp(at);
         let inverse = self.to_comp.inverse();
         let Some((camera, size)) = view.camera.filter(|_| self.three_d) else {
@@ -95,6 +96,7 @@ impl Shown {
 #[derive(Default)]
 pub(crate) struct EffectPoints {
     drag: Option<PointDrag>,
+    mesh: MeshPoints,
 }
 
 struct Handle {
@@ -206,7 +208,7 @@ pub(crate) fn frame(
 ) -> PointsFrame {
     // View Options ▸ Effect Controls off: no crosshairs, nothing to drag.
     if !super::view_options::shown_controls(&session.lock()).effect_controls {
-        state.drag = None;
+        *state = EffectPoints::default();
         return PointsFrame {
             owns: false,
             cursor: None,
@@ -221,13 +223,18 @@ pub(crate) fn frame(
         return hit;
     }
     let handles = handles(cx, shown, comp, view, prefs);
+    // (What is dragged is a crosshair or the mesh, not both.)
+    let mesh = &mut state.mesh;
+    let mut out = mesh_points::frame(
+        mesh, ui, resp, cx, session, shown, comp, view, tool, painter, now,
+    );
     for h in &handles {
         paint(painter, h.pos, h.color);
     }
-    let mut out = PointsFrame {
-        owns: state.drag.is_some(),
-        cursor: None,
-    };
+    if out.owns && state.drag.is_none() {
+        return out;
+    }
+    out.owns = state.drag.is_some();
     if tool != Tool::Selection {
         state.drag = None;
         return out;
@@ -335,6 +342,8 @@ fn place_point(
 
 /// Pick the first-ranked ID from the displayed frame, then store that ID in
 /// the effect. A moving object keeps its matte when the playhead advances.
+/// Where the pass the effect is set to is not in the footage, a click chooses anew, in
+/// the first there is.
 #[allow(clippy::too_many_arguments)]
 fn crypto_pick(
     ui: &Ui,
@@ -362,11 +371,10 @@ fn crypto_pick(
             continue;
         };
         let mut sel: CryptoSelection = exr_controls::read(effect.param(1));
-        let group = if sel.layer.is_empty() {
-            info.crypto.first()
-        } else {
-            info.crypto.iter().find(|l| l.name == sel.layer)
-        }?;
+        let kept = info.crypto_pass(&sel.layer);
+        let Some(group) = kept.or(info.crypto.first()) else {
+            continue;
+        };
         if ui.input(|i| i.pointer.primary_pressed()) {
             let Some(q) = Plane::of(layer).under(view, pos, 0.0) else {
                 continue;
@@ -374,6 +382,9 @@ fn crypto_pick(
             if q.is_finite()
                 && let Some(id) = info.pick(group, [q.x.floor() as i32, q.y.floor() as i32])
             {
+                if kept.is_none() {
+                    sel.objects.clear();
+                }
                 sel.layer = group.name.clone();
                 let modifiers = ui.input(|i| i.modifiers);
                 if modifiers.alt {

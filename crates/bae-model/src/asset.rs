@@ -899,6 +899,13 @@ pub fn sequence_name(pattern: &str, (first, last): (i64, i64), part: bool) -> St
     )
 }
 
+/// What AE calls a sequence in alphabetical order, whose first frame is `file`: the folder
+/// they are in.
+pub fn folder_name(file: &str) -> Option<&str> {
+    let folder = file.rsplit(['/', '\\']).nth(1);
+    folder.filter(|name| !name.is_empty())
+}
+
 /// Whether the sequence `item` has the name it came with: read again, it is
 /// named after the frames it then has (AE).
 pub fn has_sequence_name(item: &PrimView<'_>, name: &str) -> bool {

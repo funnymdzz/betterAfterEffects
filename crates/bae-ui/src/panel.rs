@@ -82,6 +82,11 @@ pub trait Panel: 'static {
         false
     }
 
+    /// `window.panel` with a `search` opened this panel: show what is found by it.
+    fn search(&mut self, text: &str) {
+        let _ = text;
+    }
+
     /// Handle a command routed to this panel while it is focused (view actions such
     /// as zoom). Return `true` if handled; otherwise the shell tries its own
     /// actions and then the model command registry.
@@ -174,6 +179,18 @@ pub(crate) fn set_modal_open(ctx: &egui::Context, open: bool) {
 /// A modal dialog owns the keyboard this frame.
 pub fn modal_open(ctx: &egui::Context) -> bool {
     ctx.data(|d| d.get_temp::<bool>(modal_id()))
+        .unwrap_or(false)
+}
+
+/// The area `id` lies over the window and nothing is to be seen of it: it only keeps
+/// clicks from what is under an open dialog.
+pub(crate) fn set_see_through(ctx: &egui::Context, id: egui::Id) {
+    ctx.data_mut(|d| d.insert_temp(id.with("see-through"), true));
+}
+
+/// Whether nothing is to be seen of the area `id`, whatever it lies over.
+pub fn see_through(ctx: &egui::Context, id: egui::Id) -> bool {
+    ctx.data(|d| d.get_temp::<bool>(id.with("see-through")))
         .unwrap_or(false)
 }
 
@@ -277,6 +294,8 @@ pub struct PanelRequests {
     pub split: Vec<(PanelId, PanelId)>,
     /// Floating panels whose window should grow by (dx, dy) points.
     pub grow: Vec<(PanelId, [f32; 2])>,
+    /// Inside [`PanelContext::one_step`].
+    in_step: bool,
 }
 
 impl PanelRequests {
@@ -353,6 +372,51 @@ impl<'a> PanelContext<'a> {
             .push(Invocation::with_params(id, params));
     }
 
+    /// Runs `f`: the commands it asks for are one undo step, however many
+    /// layers, keyframes or items they are for (AE: one click, one key, one
+    /// Undo). A command that cannot run (a layer somebody just locked) leaves
+    /// the others as they are, and Undo takes back those.
+    ///
+    /// What an action runs ([`crate::Panel::on_action`], a module's handler) is
+    /// one step already; a panel that answers a click with several commands
+    /// uses this.
+    pub fn one_step<R>(&mut self, f: impl FnOnce(&mut Self) -> R) -> R {
+        self.step(None, None, f)
+    }
+
+    /// [`PanelContext::one_step`], called `title` (English) in Edit ▸ Undo and
+    /// History instead of what the first command is called.
+    pub fn one_step_named<R>(&mut self, title: &str, f: impl FnOnce(&mut Self) -> R) -> R {
+        self.step(None, Some(title), f)
+    }
+
+    /// Runs `f`, the answer to `action`, as one undo step: the one `action`
+    /// belongs to, if any ([`crate::action::step_of`]).
+    pub fn one_step_of<R>(&mut self, action: &Invocation, f: impl FnOnce(&mut Self) -> R) -> R {
+        self.step(crate::action::step_of(action), None, f)
+    }
+
+    fn step<R>(
+        &mut self,
+        group: Option<bae_model::UndoGroup>,
+        title: Option<&str>,
+        f: impl FnOnce(&mut Self) -> R,
+    ) -> R {
+        let from = self.requests.invocations.len();
+        let outer = std::mem::replace(&mut self.requests.in_step, true);
+        let done = f(self);
+        self.requests.in_step = outer;
+        let asked = &mut self.requests.invocations[from..];
+        if let Some(title) = title {
+            crate::action::name(asked, title);
+        }
+        // A step inside another is part of it.
+        if !outer {
+            crate::action::join(asked, group);
+        }
+        done
+    }
+
     /// Say `text` (translated) in the status bar after this frame: why what
     /// the user just did changed nothing. A click never goes unanswered.
     pub fn notice(&mut self, text: impl Into<String>) {
@@ -425,6 +489,74 @@ mod tests {
         fn save_state(&self) -> Option<serde_json::Value> {
             Some(self.0.into())
         }
+    }
+
+    /// What `f` asks for of a panel.
+    fn asked(f: impl FnOnce(&mut PanelContext<'_>)) -> Vec<Invocation> {
+        let (stage, author) = (Stage::new(), AuthorId::system());
+        let (id, resources) = (PanelId::new("a"), Resources::new());
+        let mut requests = PanelRequests::default();
+        let mut cx = PanelContext::new(&id, "a", &stage, &author, &resources, &mut requests);
+        f(&mut cx);
+        requests.invocations
+    }
+
+    fn step(inv: &Invocation) -> Option<bae_model::UndoGroup> {
+        crate::action::step_of(inv)
+    }
+
+    #[test]
+    fn one_step_joins_what_changes_the_project_and_nothing_else() {
+        let one = |cx: &mut PanelContext<'_>| cx.invoke_with("attr.set", serde_json::json!({}));
+        // One command is a step anyway.
+        assert_eq!(step(&asked(|cx| cx.one_step(one))[0]), None);
+        let got = asked(|cx| {
+            one(cx);
+            cx.one_step_named("Trim", |cx| {
+                one(cx);
+                cx.notice("said");
+                // A step in a step is part of it, by its own name.
+                cx.one_step_named("Split", |cx| {
+                    one(cx);
+                    one(cx);
+                });
+                let preview = serde_json::json!({ bae_model::PREVIEW: true });
+                cx.invoke_with("attr.set", preview);
+            });
+            cx.one_step(|cx| {
+                one(cx);
+                one(cx);
+            });
+        });
+        let steps: Vec<_> = got.iter().map(step).collect();
+        assert!(steps[1].is_some() && steps[1] == steps[3] && steps[3] == steps[4]);
+        assert!(steps[6].is_some() && steps[6] == steps[7] && steps[6] != steps[1]);
+        for not in [0, 2, 5] {
+            assert_eq!(steps[not], None, "{:?}", got[not]);
+        }
+        let name = |i: usize| got[i].params.get(bae_model::UNDO_LABEL).cloned();
+        assert_eq!(name(1), Some("Trim".into()));
+        assert_eq!(name(3), Some("Split".into()));
+        assert_eq!([name(2), name(5), name(6)], [None, None, None]);
+    }
+
+    /// The menu command a script runs is part of the script's step; text typed
+    /// before it was formatted is a step of its own.
+    #[test]
+    fn a_step_that_is_named_stays() {
+        let (script, typed) = (bae_model::UndoGroup::new(), bae_model::UndoGroup::new());
+        let menu = crate::action::part_of(Invocation::new("motion.trim_in"), script);
+        assert_eq!(step(&menu), Some(script));
+        let got = asked(|cx| {
+            cx.one_step_of(&menu, |cx| {
+                let own = serde_json::json!({ bae_model::UNDO_GROUP: typed });
+                cx.invoke_with("text.set_text", own);
+                cx.invoke("layer.trim");
+            });
+        });
+        assert_eq!([step(&got[0]), step(&got[1])], [Some(typed), Some(script)]);
+        let quit = crate::action::part_of(Invocation::new("app.quit"), script);
+        assert_eq!(quit, Invocation::new("app.quit"));
     }
 
     /// A number typed in a panel and confirmed with Enter does not rename the layer that is

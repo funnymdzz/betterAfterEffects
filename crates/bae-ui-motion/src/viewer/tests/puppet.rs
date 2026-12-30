@@ -52,7 +52,8 @@ fn puppet_pins_are_added_on_a_click_and_dragged_in_one_step() {
     };
     let fx = crate::props::effect_nodes(&h.stage, &solid);
     let (_, fx_children) = labels(&fx[0]);
-    let (mesh, mesh_children) = labels(fx_children.last().unwrap());
+    // (Its Compositing Options are after it.)
+    let (mesh, mesh_children) = labels(&fx_children[fx_children.len() - 2]);
     assert_eq!(mesh, "Mesh 1");
     let names: Vec<String> = mesh_children.iter().map(|n| labels(n).0).collect();
     assert_eq!(names, ["Density", "Expansion", "Deform"]);
@@ -525,4 +526,66 @@ fn a_selected_pin_shows_its_motion_path() {
         (moved[0] - 150.0).abs() < 0.5 && (moved[1] - 70.0).abs() < 0.5,
         "{moved:?}"
     );
+}
+
+/// With the Selection tool (V), visible puppet pins can be dragged directly
+/// while dragging away from pins still moves the layer without adding pins.
+#[test]
+fn selection_tool_drags_visible_puppet_pins_without_moving_layer() {
+    let mut h = H::new();
+    let solid = h.solid([200.0, 100.0], [320.0, 180.0]);
+    h.select(&[&solid]);
+    h.frame(Vec::new(), Modifiers::NONE);
+    h.tools().lock().set(Tool::PuppetPosition);
+    let r = h.click(320.0, 180.0, Modifiers::NONE);
+    h.apply(&r);
+    let effect = bae_motion::effect::effects_of(&h.stage, &solid)[0].clone();
+    let pin = bae_motion::puppet::pins_of(&h.stage, &effect)[0].clone();
+
+    // Switch to Selection tool with the Puppet effect selected so the pin shows.
+    h.session().lock().selected_groups = vec![format!("{solid}#{effect}")];
+    h.tools().lock().set(Tool::Selection);
+    h.frame(Vec::new(), Modifiers::NONE);
+
+    // Drag the pin: moves the pin, leaves the layer position untouched.
+    h.drag_to((320.0, 180.0), (350.0, 200.0), Modifiers::NONE);
+    let r = h.release((350.0, 200.0), Modifiers::NONE);
+    assert_eq!(r.invocations.len(), 1, "{:?}", r.invocations);
+    assert_eq!(r.invocations[0].id, "attr.set_many");
+    h.apply(&r);
+
+    let ev = bae_anim::evaluate_comp(&h.stage, &h.comp, bae_model::Time::ZERO).unwrap();
+    let layer = ev.layer(&solid).unwrap();
+    assert!(
+        close(
+            [layer.transform.position.x, layer.transform.position.y],
+            [320.0, 180.0],
+        ),
+        "dragging a pin must not move the layer: {:?}",
+        layer.transform.position
+    );
+    let moved = layer.effects[0]
+        .children
+        .iter()
+        .find(|c| c.path == pin)
+        .and_then(|c| c.get("position").cloned());
+    assert!(
+        close(vec2v(moved), [130.0, 70.0]),
+        "pin should move by drag delta"
+    );
+
+    // Drag away from the pin: normal layer move, no new pins added.
+    h.drag_to((250.0, 150.0), (270.0, 150.0), Modifiers::NONE);
+    let r = h.release((270.0, 150.0), Modifiers::NONE);
+    assert!(!r.invocations.is_empty());
+    assert!(
+        r.invocations.iter().all(|inv| inv.id != "puppet.add_pin"),
+        "Selection tool must not add puppet pins: {:?}",
+        r.invocations
+    );
+    h.apply(&r);
+    assert_eq!(bae_motion::puppet::pins_of(&h.stage, &effect).len(), 1);
+    let ev = bae_anim::evaluate_comp(&h.stage, &h.comp, bae_model::Time::ZERO).unwrap();
+    let pos = ev.layer(&solid).unwrap().transform.position;
+    assert!(close([pos.x, pos.y], [340.0, 180.0]), "{pos:?}");
 }

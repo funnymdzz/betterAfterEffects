@@ -1,5 +1,16 @@
 use super::*;
 
+/// EE, both within one frame however slow the machine is: the properties with an expression,
+/// its text open. (P and the others leave that closed, under its arrow, as in After Effects.)
+fn show_expressions(h: &mut Ui) {
+    for _ in 0..2 {
+        let what = serde_json::json!({"what": "effects"});
+        h.state_mut()
+            .dispatch(Invocation::with_params("motion.reveal", what));
+    }
+    settle(h);
+}
+
 #[test]
 fn escape_discards_the_expression_draft_after_ime_input() {
     let mut h = gui();
@@ -7,12 +18,11 @@ fn escape_discards_the_expression_draft_after_ime_input() {
     new_solid(&mut h);
     let path = h.state().layers()[0].clone();
     h.state_mut().workspace.focus_panel("timeline");
-    key(&mut h, Modifiers::NONE, Key::P);
     h.state_mut().dispatch(Invocation::with_params(
         "attr.set_expressions",
         serde_json::json!({"items":[{"path":path,"attr":"transform:position","source":"transform.position"}]}),
     ));
-    settle(&mut h);
+    show_expressions(&mut h);
     let field = find_text(&h, "transform.position").unwrap();
     click_at(&mut h, field.center());
     key(&mut h, Modifiers::COMMAND, Key::A);
@@ -41,12 +51,11 @@ fn expression_typing_honours_pairing_and_indentation_in_the_workbench() {
     h.state().prefs.set(prefs.clone()).unwrap();
     let path = h.state().layers()[0].clone();
     h.state_mut().workspace.focus_panel("timeline");
-    key(&mut h, Modifiers::NONE, Key::P);
     h.state_mut().dispatch(Invocation::with_params(
         "attr.set_expressions",
         serde_json::json!({"items":[{"path":path,"attr":"transform:position","source":"value"}]}),
     ));
-    settle(&mut h);
+    show_expressions(&mut h);
     let field = find_text(&h, "value").unwrap();
     click_at(&mut h, field.center());
     let (mods, a) = cmd(Key::A);
@@ -84,11 +93,16 @@ fn timeline_shows_the_evaluated_expression_error_inline() {
     new_solid(&mut h);
     let path = h.state().layers()[0].clone();
     h.state_mut().workspace.focus_panel("timeline");
-    key(&mut h, Modifiers::NONE, Key::P);
     h.state_mut().dispatch(Invocation::with_params(
         "attr.set_expressions",
         serde_json::json!({"items":[{"path":path,"attr":"transform:position","source":"missingInlineValue + 1"}]}),
     ));
+    // With its text closed, as P has it, the banner of the viewer tells.
+    key(&mut h, Modifiers::NONE, Key::P);
+    assert!(find_text(&h, "missingInlineValue + 1").is_none());
+    let banner = find_texts(&h, |t| t.contains("contains expression errors"));
+    assert!(!banner.is_empty(), "nothing tells of the error");
+    show_expressions(&mut h);
     for enabled in [true, false, true] {
         let mut p = (*h.state().prefs.current()).clone();
         p.set(
@@ -123,13 +137,13 @@ fn expression_gutter_and_guides_follow_preferences_in_the_timeline() {
     new_solid(&mut h);
     let path = h.state().layers()[0].clone();
     h.state_mut().workspace.focus_panel("timeline");
-    key(&mut h, Modifiers::NONE, Key::P);
     h.state_mut().dispatch(Invocation::with_params(
         "attr.set_expressions",
         serde_json::json!({
             "items":[{"path":path,"attr":"transform:position","source":"var x = 1;\n    [x, x]"}]
         }),
     ));
+    show_expressions(&mut h);
     let numbers = egui::Color32::from_rgb(0xc7, 0x14, 0xad);
     let guides = egui::Color32::from_rgb(0x11, 0xa6, 0xb2);
     for on in [true, false] {
@@ -162,12 +176,12 @@ fn expression_syntax_and_brace_colors_reach_the_timeline_text() {
     new_solid(&mut h);
     let layer = h.state().layers()[0].clone();
     h.state_mut().workspace.focus_panel("timeline");
-    key(&mut h, Modifiers::NONE, Key::P);
     let source = "var 字 = 'x'; // ]\nvalue + [2,2]";
     h.state_mut().dispatch(Invocation::with_params(
         "attr.set_expressions",
         serde_json::json!({"items":[{"path":layer,"attr":"transform:position","source":source}]}),
     ));
+    show_expressions(&mut h);
     let mut prefs = (*h.state().prefs.current()).clone();
     prefs.set("scripting_expressions.expr_color_correct_braces", "#010203");
     h.state().prefs.set(prefs.clone()).unwrap();

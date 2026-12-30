@@ -347,7 +347,7 @@ impl Command for Rename {
 
     fn run(&self, tx: &mut Transaction<'_>, p: Self::Params) -> Result<(), CommandError> {
         entry(tx.stage(), &p.path)?;
-        set(tx, &p.path, "name", Value::String(p.name))
+        crate::rename::rename(tx, &p.path, &p.name)
     }
 }
 

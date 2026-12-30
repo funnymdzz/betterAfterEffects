@@ -252,6 +252,95 @@ fn a_layer_without_its_source_shows_a_placeholder() {
     }
 }
 
+/// A comp's markers count from where their own layer begins: before the comp, where AE trimmed it
+/// (AE 26.2.1: with the layer 1.5 s before the comp, a key at 2 s is a marker at 0.5 s). They
+/// stay where they are when something else changes, and go where they are put.
+#[test]
+fn markers_of_a_trimmed_comp_stay_where_they_are() {
+    let marker = |name: &str, seconds: f64| {
+        let time = Value::Time(Time::from_seconds(seconds));
+        node(name, PrimType::MARKER, vec![("time", time)])
+    };
+    let mut doc = example();
+    let mut markers = group("markers", marker("marker_1", 0.5));
+    markers.children.push(marker("marker_2", 1.5));
+    doc.prims[1].children[0].children.push(markers);
+    let bytes = aep::encode(&doc, &CONTROLS).unwrap();
+    let trimmed = rewrite(&bytes, &|ty, body| {
+        let mut body = body.to_vec();
+        if ty == b"SecL" {
+            assert_eq!(&body[4..8], b"ldta");
+            // A quarter of a second before the comp.
+            body[24..28].copy_from_slice(&(-6144_i32).to_be_bytes());
+            body[28..32].copy_from_slice(&24576_u32.to_be_bytes());
+        }
+        Some(body)
+    });
+    let read = |bytes: &[u8]| aep::read_aep(bytes, "trimmed.aep").unwrap();
+    let list = |doc: &Interchange| {
+        let lists = &doc.root("comps").unwrap().children[0].children;
+        lists.iter().position(|c| c.name == "markers").unwrap()
+    };
+    let times = |bytes: &[u8]| -> Vec<f64> {
+        let doc = read(bytes);
+        let at = list(&doc);
+        let markers = &doc.root("comps").unwrap().children[0].children[at].children;
+        let time = |m: &PrimTree| m.spec.attrs["time"].value.as_ref()?.as_time();
+        markers
+            .iter()
+            .map(|m| time(m).unwrap().as_seconds())
+            .collect()
+    };
+    assert_eq!(times(&trimmed), [0.25, 1.25]);
+    let before = aep::with_ids(read(&trimmed), None);
+    let saved = |change: &dyn Fn(&mut PrimTree, usize)| {
+        let mut after = before.clone();
+        let at = list(&after);
+        let comps = after.prims.iter_mut().find(|g| g.name == "comps").unwrap();
+        change(&mut comps.children[0], at);
+        let after = aep::with_ids(after, Some((&before, &trimmed)));
+        let bytes = aep::encode_edits(&trimmed, &before, &after, &CONTROLS).unwrap();
+        // (For a look at it in AE.)
+        if let Some(out) = std::env::var_os("BAE_NEW_AEP_OUT") {
+            let to = std::path::Path::new(&out).join("trimmed_comp.aep");
+            std::fs::write(to, &bytes).unwrap();
+        }
+        times(&bytes)
+    };
+    let layers = |comp: &PrimTree| comp.children.iter().position(|c| c.name == "layers");
+    let shorter = saved(&|comp, _| {
+        let duration = Value::Time(Time::from_seconds(1.5));
+        let attrs = &mut comp.spec.attrs;
+        attrs.insert("duration".into(), AttrSpec::with_value(duration));
+    });
+    assert_eq!(shorter, [0.25, 1.25]);
+    // What a marker says.
+    let said = saved(&|comp, at| {
+        let text = AttrSpec::with_value(Value::String("Here".into()));
+        let attrs = &mut comp.children[at].children[1].spec.attrs;
+        attrs.insert("comment".into(), text);
+    });
+    assert_eq!(said, [0.25, 1.25]);
+    let moved = saved(&|comp, at| {
+        let time = Value::Time(Time::from_seconds(1.));
+        let attrs = &mut comp.children[at].children[1].spec.attrs;
+        attrs.insert("time".into(), AttrSpec::with_value(time));
+    });
+    assert_eq!(moved, [0.25, 1.]);
+    let one = saved(&|comp, at| drop(comp.children[at].children.remove(0)));
+    assert_eq!(one, [1.25]);
+    // A new layer: the ones AE has for itself get other ids.
+    let more = saved(&|comp, _| {
+        let at = layers(comp).unwrap();
+        let list = &mut comp.children[at].children;
+        let mut new = list[0].clone();
+        new.name = "Another".into();
+        new.spec.attrs.remove("ae:id");
+        list.push(new);
+    });
+    assert_eq!(more, [0.25, 1.25]);
+}
+
 #[test]
 fn expression_marker_mask_effect_and_text_survive_binary_encoding() {
     use bae_model::{BezierPath, Expression, TextDocument};
@@ -510,7 +599,7 @@ fn orientation_and_jpeg_survive_a_rename_with_an_opaque_effect() {
     let layer = &mut doc.prims[1].children[0].children[0].children[0];
     layer.children[0].children[0].spec.attrs.insert(
         "param:0002".into(),
-        AttrSpec::with_value(Value::Bytes(vec![1, 2, 3])),
+        AttrSpec::with_value(Value::Bytes(vec![1, 2, 3].into())),
     );
     let mut edited = doc.clone();
     edited.prims[1].children[0].children[0].children[0]
@@ -824,5 +913,151 @@ fn what_a_layer_parameter_reads_is_kept() {
         assert!(matches!(attrs["param:0001"].value, Some(Value::PrimRef(_))));
         let read = attrs.get(stage.as_str()).and_then(|a| a.value.clone());
         assert_eq!(read, (menu != 1).then_some(Value::Int(menu)));
+
+        // The way the app saves: a new file, and what was changed into the file it opened.
+        let mut project = bae_model::Stage::new();
+        let path = std::path::Path::new("/nonexistent/matte.aep");
+        bae_interop_ae::open_document_into(&back, path, &mut project, &MATTE).unwrap();
+        let export =
+            |of: &bae_model::Stage| bae_interop_ae::export::export(of, &Default::default());
+        let stages = |bytes: &[u8]| -> Vec<i32> {
+            let tags = bytes
+                .windows(12)
+                .filter(|w| w.starts_with(b"tdps\0\0\0\x04"));
+            let all = tags.map(|w| i32::from_be_bytes(w[8..].try_into().unwrap()));
+            all.filter(|n| *n != 0).collect()
+        };
+        let before = export(&project);
+        assert_eq!(stages(&aep::encode(&before, &MATTE).unwrap()), kept);
+        let mut look = vec![PrimPath::root()];
+        let effect = std::iter::from_fn(|| {
+            let path = look.pop()?;
+            look.extend(project.children(&path));
+            Some(path)
+        })
+        .find(|path| {
+            project
+                .prim(path)
+                .is_some_and(|p| p.is_a(&PrimType::EFFECT))
+        });
+        let effect = effect.expect("the effect was opened");
+        let (next, ae) = [(2, -2), (3, -1), (2, -2)][menu as usize - 1];
+        let set = serde_json::json!({"path": effect, "attr": stage, "value": Value::Int(next)});
+        bae_model::CommandRegistry::with_builtins()
+            .execute(
+                &mut project,
+                &bae_model::AuthorId::new("user:test").unwrap(),
+                "attr.set",
+                set,
+            )
+            .unwrap();
+        let after = aep::with_ids(export(&project), Some((&before, &bytes)));
+        let edited = aep::encode_edits(&bytes, &before, &after, &MATTE).unwrap();
+        assert_eq!(stages(&edited), [ae], "{menu} to {next}");
     }
+}
+
+/// The in and out point set in the Footage panel are AE's too: they are in the file, a new one
+/// and the one that was opened, and the layers begin and end where they did.
+#[test]
+fn points_set_in_the_footage_panel_are_in_the_file() {
+    let set = |project: &mut bae_model::Stage, path: &PrimPath, attr: &str, seconds: f64| {
+        let value = Value::Time(Time::from_seconds(seconds));
+        let params = serde_json::json!({"path": path, "attr": attr, "value": value});
+        let author = bae_model::AuthorId::new("user:test").unwrap();
+        let commands = bae_model::CommandRegistry::with_builtins();
+        commands
+            .execute(project, &author, "attr.set", params)
+            .unwrap();
+    };
+    let mut doc = example();
+    let asset = &mut doc.prims[0].children[0].spec.attrs;
+    asset.remove("solid_color");
+    for (key, value) in [
+        ("kind", Value::Enum("footage".into())),
+        ("file:original", Value::String("/tmp/movie.mp4".into())),
+        ("duration", Value::Time(Time::from_seconds(5.))),
+        ("frame_rate", Value::FrameRate(FrameRate::FPS_25)),
+    ] {
+        asset.insert(key.into(), AttrSpec::with_value(value));
+    }
+    let mut project = bae_model::Stage::new();
+    let path = std::path::Path::new("/nonexistent/points.aep");
+    bae_interop_ae::open_document_into(&doc, path, &mut project, &CONTROLS).unwrap();
+    let find = |project: &bae_model::Stage, ty: PrimType| {
+        let mut look = vec![PrimPath::root()];
+        loop {
+            let path = look.pop().expect("it was opened");
+            look.extend(project.children(&path));
+            if project.prim(&path).is_some_and(|p| p.is_a(&ty)) {
+                return path;
+            }
+        }
+    };
+    let export = |of: &bae_model::Stage| bae_interop_ae::export::export(of, &Default::default());
+    let (asset, layer) = (
+        find(&project, PrimType::ASSET),
+        find(&project, PrimType::LAYER),
+    );
+    // A layer of the file from 1 s to 3 s, at the start of the comp.
+    let times = [("start_time", -1.), ("in_point", 0.), ("out_point", 2.)];
+    for (attr, seconds) in times {
+        set(&mut project, &layer, attr, seconds);
+    }
+    let before = export(&project);
+    let bytes = aep::encode(&before, &CONTROLS).unwrap();
+    set(&mut project, &asset, "footage:in", 1.);
+    set(&mut project, &asset, "footage:out", 3.);
+    let after = export(&project);
+    let unsupported = |doc: &Interchange| -> Vec<Option<String>> {
+        let items = doc.report.unsupported.iter();
+        items.map(|item| item.attr.clone()).collect()
+    };
+    assert_eq!(unsupported(&after), unsupported(&before));
+    assert!(unsupported(&after).is_empty(), "{:?}", unsupported(&after));
+    // A new file, and the one that was opened with what changed.
+    let edited = aep::with_ids(after.clone(), Some((&before, &bytes)));
+    for bytes in [
+        aep::encode(&after, &CONTROLS).unwrap(),
+        aep::encode_edits(&bytes, &before, &edited, &CONTROLS).unwrap(),
+    ] {
+        let back = aep::read_aep(&bytes, "points.aep").unwrap();
+        let points = &back.root("assets").unwrap().children[0].spec.attrs;
+        for (attr, seconds) in [("footage:in", 1.), ("footage:out", 3.)] {
+            let point = points.get(attr).and_then(|a| a.value.clone());
+            assert_eq!(
+                point,
+                Some(Value::Time(Time::from_seconds(seconds))),
+                "{attr}"
+            );
+        }
+        let layer = &back.root("comps").unwrap().children[0].children[0].children[0];
+        for (attr, seconds) in times {
+            let value = layer.spec.attrs.get(attr).and_then(|a| a.value.clone());
+            let default = (seconds == 0.).then_some(Value::Time(Time::ZERO));
+            let expected = Some(Value::Time(Time::from_seconds(seconds)));
+            assert!(value.clone().or(default) == expected, "{attr}: {value:?}");
+        }
+    }
+}
+
+/// Points set with the `{` and `}` of AE 26.2.1's Footage panel, at frames 35 and 45 of 25 a
+/// second (the frame at the out point is in it). The two items beside it have none.
+#[test]
+fn points_set_in_aes_footage_panel_are_read() {
+    let packed = include_bytes!("aep/footage_points.aep.gz");
+    let mut bytes = Vec::new();
+    std::io::Read::read_to_end(&mut flate2::read::GzDecoder::new(&packed[..]), &mut bytes).unwrap();
+    let doc = aep::read_aep(&bytes, "footage_points.aep").unwrap();
+    let mut found = Vec::new();
+    for item in &doc.root("assets").unwrap().children {
+        let point = |attr: &str| match item.spec.attrs.get(attr)?.value {
+            Some(Value::Time(t)) => Some((t.as_seconds() * 25.).round() as i64),
+            _ => None,
+        };
+        if let Some(points) = point("footage:in").zip(point("footage:out")) {
+            found.push((item.name.clone(), points));
+        }
+    }
+    assert_eq!(found, [("Vid_mov".to_owned(), (35, 46))]);
 }

@@ -105,7 +105,7 @@ pub fn web_safe(rgb: [f64; 3]) -> [f64; 3] {
     rgb.map(|c| (c.clamp(0.0, 1.0) * 5.0).round() / 5.0)
 }
 
-fn color32(rgb: [f64; 3]) -> Color32 {
+pub fn color32(rgb: [f64; 3]) -> Color32 {
     let [r, g, b] = to_8bit(rgb);
     Color32::from_rgb(r, g, b)
 }

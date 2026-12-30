@@ -1,6 +1,8 @@
 //! RegExp and the String methods that take one (`match`, `search`,
 //! `replace`, `split`), as ES3 15.10 and 15.5.4 describe them, with the
-//! Mozilla statics AE has (`RegExp.$1` … `RegExp.lastMatch`).
+//! Mozilla statics AE has (`RegExp.$1` … `RegExp.lastMatch`). Where AE is not
+//! as the standard, scripts have it AE's way and BAE's host code the
+//! standard's ([`Vm::in_script`]).
 
 use std::rc::Rc;
 
@@ -15,7 +17,9 @@ pub fn install(vm: &mut Vm) {
     vm.realm.regexp_ctor = ctor;
     method(vm, proto, "exec", 1, regexp_exec);
     method(vm, proto, "test", 1, |vm, c| {
-        Ok(Value::Bool(!matches!(regexp_exec(vm, c)?, Value::Null)))
+        // (AE's leaves lastIndex: a /g expression can be asked again and again.)
+        let keep = vm.in_script();
+        Ok(Value::Bool(!matches!(run(vm, c, keep)?, Value::Null)))
     });
     method(vm, proto, "toString", 0, |vm, c| {
         let (_, re) = this_regexp(vm, &c.this, "toString")?;
@@ -82,12 +86,13 @@ fn new_regexp(vm: &mut Vm, pattern: &Value, flags: &Value) -> Result<Rc<Regex>, 
     vm.compile_regexp(source, &flags.units)
 }
 
-/// A RegExp argument, or `new RegExp(arg)` (`match`, `search`).
-fn regexp_arg(vm: &mut Vm, v: &Value) -> Result<(Obj, Rc<Regex>), Value> {
+/// A RegExp argument, or `new RegExp(arg, flags)` (`match`, `search`: AE takes
+/// flags after a string).
+fn regexp_arg(vm: &mut Vm, v: &Value, flags: &Value) -> Result<(Obj, Rc<Regex>), Value> {
     if let Some(r) = as_regexp(vm, v) {
         return Ok(r);
     }
-    let re = new_regexp(vm, v, &Value::Undefined)?;
+    let re = new_regexp(vm, v, flags)?;
     Ok((vm.regexp_object(re.clone()), re))
 }
 
@@ -105,6 +110,11 @@ fn slice(text: &Str, range: Option<(usize, usize)>) -> Value {
 
 /// `re.exec(s)`; also what calling a regular expression does.
 pub fn regexp_exec(vm: &mut Vm, c: &NativeCall) -> R {
+    run(vm, c, false)
+}
+
+/// `keep`: lastIndex says where to begin and stays.
+fn run(vm: &mut Vm, c: &NativeCall, keep: bool) -> R {
     let (o, re) = this_regexp(vm, &c.this, "exec")?;
     let text = vm.to_str(&c.arg(0))?;
     let start = if re.flags.global {
@@ -114,18 +124,23 @@ pub fn regexp_exec(vm: &mut Vm, c: &NativeCall) -> R {
     } else {
         0.0
     };
-    // `!(..)` also takes NaN (from a lastIndex that is not a number) out.
-    if !(0.0..=text.units.len() as f64).contains(&start) {
-        set_last_index(vm, o, 0)?;
+    let size = text.units.len() as f64;
+    let script = vm.in_script();
+    // `!(..)` also takes NaN (from a lastIndex that is not a number) out. AE looks for nothing at
+    // the end, and after a failure elsewhere it goes on where it was.
+    if !(0.0..=size).contains(&start) || (script && start > 0.0 && start == size) {
+        if !keep {
+            set_last_index(vm, o, 0)?;
+        }
         return Ok(Value::Null);
     }
     let Some(m) = vm.regexp_match(&re, &text, start as usize)? else {
-        if re.flags.global {
+        if re.flags.global && !keep && !script {
             set_last_index(vm, o, 0)?;
         }
         return Ok(Value::Null);
     };
-    if re.flags.global {
+    if (re.flags.global || script) && !keep {
         set_last_index(vm, o, m[0].unwrap().1)?;
     }
     Ok(Value::Object(match_array(vm, &text, &m)?))
@@ -145,8 +160,10 @@ fn match_array(vm: &mut Vm, text: &Str, m: &Captures) -> Result<Obj, Value> {
 /// walk them (an empty match moves on one place).
 fn all_matches(vm: &mut Vm, o: Obj, re: &Regex, text: &Str) -> Result<Vec<Captures>, Value> {
     let mut found = Vec::new();
+    // (AE finds nothing after the last character.)
+    let end = text.units.len() + usize::from(!vm.in_script());
     let mut at = 0;
-    while at <= text.units.len() {
+    while at < end || at == 0 {
         let Some(m) = vm.regexp_match(re, text, at)? else {
             break;
         };
@@ -154,13 +171,15 @@ fn all_matches(vm: &mut Vm, o: Obj, re: &Regex, text: &Str) -> Result<Vec<Captur
         at = if a == b { b + 1 } else { b };
         found.push(m);
     }
-    set_last_index(vm, o, 0)?;
+    if !vm.in_script() {
+        set_last_index(vm, o, 0)?;
+    }
     Ok(found)
 }
 
 fn string_match(vm: &mut Vm, c: &NativeCall) -> R {
     let text = vm.to_str(&c.this)?;
-    let (o, re) = regexp_arg(vm, &c.arg(0))?;
+    let (o, re) = regexp_arg(vm, &c.arg(0), &c.arg(1))?;
     if !re.flags.global {
         let call = NativeCall {
             this: Value::Object(o),
@@ -168,7 +187,7 @@ fn string_match(vm: &mut Vm, c: &NativeCall) -> R {
             construct: false,
             callee: c.callee,
         };
-        return regexp_exec(vm, &call);
+        return run(vm, &call, true);
     }
     let found = all_matches(vm, o, &re, &text)?;
     if found.is_empty() {
@@ -180,7 +199,7 @@ fn string_match(vm: &mut Vm, c: &NativeCall) -> R {
 
 fn string_search(vm: &mut Vm, c: &NativeCall) -> R {
     let text = vm.to_str(&c.this)?;
-    let (_, re) = regexp_arg(vm, &c.arg(0))?;
+    let (_, re) = regexp_arg(vm, &c.arg(0), &c.arg(1))?;
     Ok(Value::Number(match vm.regexp_match(&re, &text, 0)? {
         Some(m) => m[0].unwrap().0 as f64,
         None => -1.0,
@@ -189,7 +208,14 @@ fn string_search(vm: &mut Vm, c: &NativeCall) -> R {
 
 fn string_replace(vm: &mut Vm, c: &NativeCall) -> R {
     let text = vm.to_str(&c.this)?;
-    let pattern = c.arg(0);
+    let mut pattern = c.arg(0);
+    // `replace("a", "b", "gi")`: AE takes flags after a string, which is a pattern then.
+    if !c.arg(2).is_undefined() && as_regexp(vm, &pattern).is_none() {
+        pattern = Value::Object(regexp_arg(vm, &pattern, &c.arg(2))?.0);
+    }
+    let script = vm.in_script();
+    // (A text for a text is put in as it is in AE.)
+    let literal = script && as_regexp(vm, &pattern).is_none();
     let matches = match as_regexp(vm, &pattern) {
         Some((o, re)) if re.flags.global => all_matches(vm, o, &re, &text)?,
         Some((_, re)) => vm.regexp_match(&re, &text, 0)?.into_iter().collect(),
@@ -214,7 +240,8 @@ fn string_replace(vm: &mut Vm, c: &NativeCall) -> R {
         vm.room(size_of_val(&out[..]))?;
         out.extend_from_slice(&text.units[done..a]);
         match &template {
-            Some(t) => expand(&mut out, &t.units, &text.units, m),
+            Some(t) if literal => out.extend_from_slice(&t.units),
+            Some(t) => expand(&mut out, &t.units, &text.units, m, script),
             None => {
                 let mut args: Vec<Value> = m.iter().map(|r| slice(&text, *r)).collect();
                 args.push(Value::Number(a as f64));
@@ -232,8 +259,10 @@ fn string_replace(vm: &mut Vm, c: &NativeCall) -> R {
     Ok(Value::String(JsString::new(out)))
 }
 
-/// A replacement template: `$$`, `$&`, `` $` ``, `$'`, `$n` and `$nn`.
-fn expand(out: &mut Vec<u16>, template: &[u16], text: &[u16], m: &Captures) {
+/// A replacement template: `$$`, `$&`, `` $` ``, `$'`, `$n` and `$nn`. AE's
+/// scripts read `undefined` for a group that took no part, and nothing for one
+/// the expression does not have.
+fn expand(out: &mut Vec<u16>, template: &[u16], text: &[u16], m: &Captures, script: bool) {
     let (a, b) = m[0].unwrap();
     let digit = |u: u16| {
         (u16::from(b'0')..=u16::from(b'9'))
@@ -260,19 +289,26 @@ fn expand(out: &mut Vec<u16>, template: &[u16], text: &[u16], m: &Captures) {
                 let one = digit(x).filter(|n| (1..m.len()).contains(n));
                 let two = digit(x)
                     .zip(template.get(i + 2).copied().and_then(digit))
+                    .filter(|(tens, _)| *tens > 0 || !script)
                     .map(|(t, u)| t * 10 + u)
                     .filter(|n| (1..m.len()).contains(n));
                 let (n, len) = match (two, one) {
                     (Some(n), _) => (n, 3),
                     (None, Some(n)) => (n, 2),
+                    (None, None) if script && digit(x).is_some_and(|n| n > 0) => {
+                        i += 2;
+                        continue;
+                    }
                     (None, None) => {
                         out.push(u);
                         i += 1;
                         continue;
                     }
                 };
-                if let Some((s, e)) = m[n] {
-                    out.extend_from_slice(&text[s..e]);
+                match m[n] {
+                    Some((s, e)) => out.extend_from_slice(&text[s..e]),
+                    None if script => out.extend("undefined".encode_utf16()),
+                    None => {}
                 }
                 i += len;
                 continue;
@@ -299,7 +335,8 @@ fn string_split(vm: &mut Vm, c: &NativeCall) -> R {
         (Some((_, re)), _) => {
             let size = text.units.len();
             if size == 0 {
-                if vm.regexp_match(&re, &text, 0)?.is_none() {
+                // (The other way round in AE.)
+                if vm.regexp_match(&re, &text, 0)?.is_none() != vm.in_script() {
                     parts.push(Value::String(text.clone()));
                 }
                 return Ok(Value::Object(vm.new_array(parts)));
@@ -331,7 +368,10 @@ fn string_split(vm: &mut Vm, c: &NativeCall) -> R {
                 p = end;
                 q = p;
             }
-            parts.push(piece(p, size));
+            // (AE leaves out nothing after the last one.)
+            if p < size || !vm.in_script() {
+                parts.push(piece(p, size));
+            }
         }
         (None, _) => {
             let sep = vm.to_str(&separator)?;

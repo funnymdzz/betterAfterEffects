@@ -396,12 +396,21 @@ impl Columns {
     }
 }
 
-pub(super) struct Cols {
+#[cfg_attr(test, derive(Clone))]
+pub(crate) struct Cols {
     edges: [(f32, f32); 14],
     pub(super) end: f32,
     pub(super) viewport: f32,
     content: f32,
 }
+/// What a click on one of a layer's times asks for.
+pub(super) enum TimeClick {
+    /// The edge goes to the current time (Alt: moved, Cmd/Ctrl: stretched).
+    ToNow(&'static str),
+    /// The dialog of this column.
+    Asks(Column),
+}
+
 impl Cols {
     pub(super) fn x(&self, c: Column) -> f32 {
         self.edges[c as usize].0
@@ -424,8 +433,8 @@ impl Cols {
             row.y_range(),
         )
     }
-    /// The In / Out / Duration / Stretch cells. Returns the action an Alt-
-    /// (move) or Cmd/Ctrl-click (stretch) on the In or Out number asks for.
+    /// The In / Out / Duration / Stretch cells, numbers to click on (AE). Returns
+    /// what a click asks for.
     pub(super) fn extra_cells(
         &self,
         ui: &Ui,
@@ -433,7 +442,7 @@ impl Cols {
         info: &CompInfo,
         layer: &PrimPath,
         row: Rect,
-    ) -> Option<&'static str> {
+    ) -> Option<TimeClick> {
         let times = [Column::In, Column::Out, Column::Duration, Column::Stretch];
         if !times.iter().any(|&c| self.visible(c)) {
             return None;
@@ -450,35 +459,42 @@ impl Cols {
                 Column::Stretch => format!("{:.1}%", timing.stretch),
                 _ => unreachable!(),
             };
+            let cell = self.cell(c, row);
+            let name = query::display_name_of(stage, layer);
+            let column = tr(match c {
+                Column::In => "In",
+                Column::Out => "Out",
+                Column::Duration => "Duration",
+                _ => "Stretch",
+            });
+            let resp = ui
+                .interact(cell, ui.id().with((layer, c as u8)), Sense::click())
+                .labeled_value(
+                    egui::WidgetType::Button,
+                    &bae_ui::a11y::context(&[&name, column]),
+                    &text,
+                );
             widgets::clipped_text(
                 ui.painter(),
                 pos2(row.left() + self.x(c) + 3.0, row.center().y),
                 &text,
                 theme::small(),
-                color::TEXT,
+                match resp.hovered() {
+                    true => color::ACCENT_HOVER,
+                    false => color::ACCENT,
+                },
                 self.width(c) - 6.0,
             );
-            if matches!(c, Column::In | Column::Out) {
-                let cell = self.cell(c, row);
-                let name = query::display_name_of(stage, layer);
-                let column = tr(if c == Column::In { "In" } else { "Out" });
-                let resp = ui
-                    .interact(cell, ui.id().with((layer, c as u8)), Sense::click())
-                    .labeled_value(
-                        egui::WidgetType::Button,
-                        &bae_ui::a11y::context(&[&name, column]),
-                        &text,
-                    );
+            if resp.clicked() {
+                use crate::actions::ids;
                 let mods = ui.input(|i| i.modifiers);
-                if resp.clicked() && (mods.alt || mods.command) {
-                    use crate::actions::ids;
-                    clicked = Some(match (c, mods.command) {
-                        (Column::In, false) => ids::MOVE_IN,
-                        (Column::In, true) => ids::STRETCH_IN,
-                        (_, false) => ids::MOVE_OUT,
-                        (_, true) => ids::STRETCH_OUT,
-                    });
-                }
+                clicked = Some(match (c, mods.command, mods.alt) {
+                    (Column::In, true, _) => TimeClick::ToNow(ids::STRETCH_IN),
+                    (Column::Out, true, _) => TimeClick::ToNow(ids::STRETCH_OUT),
+                    (Column::In, _, true) => TimeClick::ToNow(ids::MOVE_IN),
+                    (Column::Out, _, true) => TimeClick::ToNow(ids::MOVE_OUT),
+                    _ => TimeClick::Asks(c),
+                });
             }
         }
         clicked

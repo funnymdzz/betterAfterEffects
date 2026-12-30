@@ -89,3 +89,67 @@ fn view_options_background_custom_resolution_and_camera_from_view() {
         target.to_array()
     ));
 }
+
+/// Off, the paths of masks and shapes show again once one is begun, not with the tool and not
+/// for a selected mask (AE 26.2.1).
+#[test]
+fn mask_and_shape_paths_show_once_one_is_drawn() {
+    let mut h = H::new();
+    let a = h.solid([200.0, 100.0], [320.0, 180.0]);
+    h.run(
+        "mask.create",
+        json!({"layer": a, "kind": "rect", "position": [100.0, 50.0], "size": [100.0, 50.0]}),
+    );
+    let mask = h.children(&a.child("masks").unwrap())[0].clone();
+    h.select(&[&a]);
+    let shown = |h: &H| h.session().lock().view_options.paths;
+    let hide = |h: &mut H| {
+        h.session().lock().view_options.paths = false;
+        h.frame(Vec::new(), Modifiers::NONE);
+        assert!(!shown(h));
+    };
+    h.tools().lock().set(Tool::Selection);
+    hide(&mut h);
+    for tool in [Tool::Pen, Tool::Rectangle, Tool::Selection] {
+        h.tools().lock().set(tool);
+        h.frame(Vec::new(), Modifiers::NONE);
+        assert!(!shown(&h), "{tool:?} is only taken");
+    }
+    h.session().lock().selected_groups = vec![format!("{a}#{mask}")];
+    h.frame(Vec::new(), Modifiers::NONE);
+    assert!(!shown(&h), "the mask is only selected");
+    let path = (mask.clone(), "path".to_owned());
+    h.session().lock().selected_props = vec![path];
+    h.frame(Vec::new(), Modifiers::NONE);
+    assert!(!shown(&h), "its Mask Path is only selected");
+
+    // The first point of the Pen.
+    h.tools().lock().set(Tool::Pen);
+    let r = h.click(260.0, 160.0, Modifiers::NONE);
+    h.apply(&r);
+    h.frame(Vec::new(), Modifiers::NONE);
+    assert!(shown(&h));
+    // Turned off by hand it stays off, and comes with the next point.
+    hide(&mut h);
+    h.frame(Vec::new(), Modifiers::NONE);
+    assert!(!shown(&h));
+    let r = h.click(300.0, 160.0, Modifiers::NONE);
+    h.apply(&r);
+    h.frame(Vec::new(), Modifiers::NONE);
+    assert!(shown(&h));
+
+    // A shape tool: with the press, drawn or not.
+    h.tools().lock().set(Tool::Rectangle);
+    hide(&mut h);
+    let r = h.click(260.0, 160.0, Modifiers::NONE);
+    h.apply(&r);
+    h.frame(Vec::new(), Modifiers::NONE);
+    assert!(shown(&h));
+    hide(&mut h);
+    h.drag_to((260.0, 160.0), (300.0, 200.0), Modifiers::NONE);
+    assert!(shown(&h));
+    let r = h.release((300.0, 200.0), Modifiers::NONE);
+    h.apply(&r);
+    h.frame(Vec::new(), Modifiers::NONE);
+    assert!(shown(&h));
+}

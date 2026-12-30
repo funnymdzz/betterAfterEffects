@@ -1,5 +1,5 @@
 //! Still-image formats: PNG (`png`), JPEG (`zune-jpeg`), WebP (`image`'s
-//! `image-webp`), TIFF (`tiff`), Radiance HDR, DPX and OpenEXR (`exr`), all pure Rust.
+//! `image-webp`), TIFF (`tiff`), Radiance HDR, DPX, BMP, Targa and OpenEXR (`exr`), all pure Rust.
 //!
 //! Opening reads only the header (size, bit depth, color tags, alpha,
 //! timecode); pixels are decoded on each [`MediaSource::decode_cpu`] call into
@@ -17,13 +17,17 @@ use std::time::{Duration, Instant};
 use half::f16;
 use parking_lot::Mutex;
 
+mod bmp;
 mod dpx;
 pub(crate) mod finite;
 mod hdr;
 mod openexr;
+pub mod tga;
 
+pub use bmp::BmpFormat;
 pub use dpx::DpxFormat;
 pub use hdr::HdrFormat;
+pub use tga::TgaFormat;
 
 use crate::compact::Compact;
 use crate::frame::{CpuFrame, FrameRequest, PixelFormat};
@@ -44,6 +48,8 @@ enum StillCodec {
     Dpx(dpx::Image),
     Exr,
     Hdr,
+    Tga(tga::Image),
+    Bmp,
 }
 
 /// A single image file.
@@ -93,6 +99,8 @@ impl MediaSource for StillSource {
             StillCodec::Tiff => decode_tiff(path, || Input::open(path), full)?,
             StillCodec::Dpx(image) => image.decode(path, video)?,
             StillCodec::Hdr => hdr::decode(path, full)?,
+            StillCodec::Tga(image) => image.decode(path)?,
+            StillCodec::Bmp => bmp::decode(path, Input::open(path)?)?,
             StillCodec::Exr => {
                 return decode_exr(path, full);
             }
@@ -191,7 +199,7 @@ impl Seek for Input {
 /// Width, height and pixels, 8 bits a channel.
 pub type Rgba8 = (u32, u32, Vec<u8>);
 
-/// A JPEG, WebP or TIFF in memory. `None`: it is none of them.
+/// A JPEG, WebP, TIFF or BMP in memory. `None`: it is none of them.
 pub fn rgba8(bytes: &[u8]) -> Option<Result<Rgba8, MediaError>> {
     let path = Path::new("");
     let input = || Ok(Input::Memory(Cursor::new(bytes.to_vec())));
@@ -205,6 +213,8 @@ pub fn rgba8(bytes: &[u8]) -> Option<Result<Rgba8, MediaError>> {
         input().and_then(|input| decode_webp(path, input))
     } else if TiffFormat.sniff(bytes) {
         decode_tiff(path, input, false)
+    } else if BmpFormat.sniff(bytes) {
+        input().and_then(|input| bmp::decode(path, input))
     } else {
         return None;
     };
@@ -1193,6 +1203,8 @@ pub(crate) fn formats() -> Vec<Arc<dyn MediaFormat>> {
         Arc::new(DpxFormat),
         Arc::new(ExrFormat),
         Arc::new(HdrFormat),
+        Arc::new(TgaFormat),
+        Arc::new(BmpFormat),
     ]
 }
 

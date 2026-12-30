@@ -143,3 +143,21 @@ fn memory_is_limited() {
     }
     set_compiled_expressions(true);
 }
+
+/// Maps and sets that are emptied and filled again, generators, long texts as keys: what a script
+/// of some length does, on every frame.
+#[test]
+fn collections_and_generators_work() {
+    let stage = stage(&[
+        "const m = new Map(); for (let i = 0; i < 50; i++) m.set('k' + i, i); m.clear(); m.set('a', 4); m.size * 10 + m.get('a')",
+        "const s = new Set([1, 2, 2, 3]); const n = s.size; s.clear(); s.add(5); n * 10 + s.size",
+        "function* upTo(n) { for (let i = 1; i <= n; i++) yield i; } let sum = 0; for (const i of upTo(10)) sum += i; sum",
+        "const long = 'x'.repeat(5000); const o = {}; o[long] = 1; o[long.substring(0, 4000)] = 2; o[long] + o['x'.repeat(4000)]",
+        "[3, 1, 2].sort((a, b) => a - b).map(n => n * 2).reduce((a, b) => a * 10 + b, 0)",
+    ]);
+    for _ in 0..3 {
+        let found = evaluate(&stage);
+        let numbers: Vec<_> = found.iter().map(|(n, _)| *n).collect();
+        assert_eq!(numbers, [14.0, 31.0, 55.0, 3.0, 246.0], "{found:?}");
+    }
+}

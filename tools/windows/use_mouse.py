@@ -146,6 +146,9 @@ EMPTY = """for (var i = app.project.numItems; i > 0; i--) {
 SEEN = """var s = []; for (var i = 1; i <= app.project.numItems; i++) { var it = app.project.item(i);
 s.push("item " + it.name + " in " + it.parentFolder.name);
 if (it.name == "MOUSE") { for (var k = 1; k <= it.numLayers; k++) s.push("order " + k + " " + it.layer(k).name + " parent " + (it.layer(k).parent ? it.layer(k).parent.name : "-"));
+for (var k = 1; k <= it.numLayers; k++) { var m = it.layer(k).property("Masks"); for (var n = 1; m && n <= m.numProperties; n++) {
+  var v = m.property(n).property("ADBE Mask Shape").value.vertices, q = []; for (var j = 0; j < v.length; j++) q.push(v[j][0].toFixed(1) + "," + v[j][1].toFixed(1));
+  s.push("mask of " + it.layer(k).name + " " + q.join(" ")); } }
 s.push("work area " + it.workAreaStart.toFixed(2) + " to " + (it.workAreaStart + it.workAreaDuration).toFixed(2)); s.push("comp markers " + it.markerProperty.numKeys); } }
 "\\n" + s.join("\\n");"""
 
@@ -182,7 +185,8 @@ class Mouse(Desk):
         print("scene:", self.script(EMPTY + SCENE % {"picture": json.dumps(self.picture.replace("\\", "/"))})[:300], flush=True)
 
     def project(self):
-        """All of it as text, and what a person sees of it: folders, the order of the layers, the work area."""
+        """All of it as text, and what a person sees of it: folders, the order of the layers, the work area, where the
+        points of the masks are (the text has only how many)."""
         return self.bae.tool("stage_describe", root="/", detail="full", max_chars=200000) + self.script(SEEN)
 
     def ready(self, select="", at=0.6):
@@ -361,7 +365,8 @@ CASES = []
 
 
 def case(group, does, ae, want="project", select="", at=0.6, undos=1):
-    """`want`: what must change: `project`, `selection`, `panels`, `picture`; a word that must come after the colon."""
+    """`want`: what must change: `project`, `selection`, `panels`, `picture`; a word that must come after the colon.
+    `itself`: what is done looks for itself, and says what it saw."""
 
     def add(do):
         CASES.append((group, does, ae, want, select, at, undos, do))
@@ -388,6 +393,32 @@ def _(d):
     d.hand.drag(d.row("Picture"), (x, y - 8))
 
 
+@case("project", "an item dragged onto a comp in the list", "a new layer of it, on top", "project:order 1 Picture")
+def _(d):
+    d.hand.drag(d.row("Picture"), d.row("MOUSE"))
+
+
+@case("project", "a column's title dragged, Esc before it is let go", "the columns are as they were", "itself")
+def _(d):
+    def titles():
+        named = [n for n in d.panels.read() if n[0].startswith("Project Columns · ") and n[3] > n[1]]
+        return [n[0].split(" · ")[1] for n in sorted(named, key=lambda n: n[1])]
+
+    was, h = titles(), d.hand
+    y = d.middle("^Project Columns · Size$")[1]
+    h.go(d.middle("^Project Columns · Type$"))
+    h.press()
+    time.sleep(3 * h.frame)
+    h.go((d.rect("^Project Columns · Size$")[2] - 6, y), 12)
+    time.sleep(4 * h.frame)
+    press("Esc")
+    time.sleep(3 * h.frame)
+    h.release()
+    d.settle(4)
+    assert titles() == was, f"{was} became {titles()}"
+    return [f"still {was}"]
+
+
 @case("project", "an item dragged onto New Composition", "a comp of its size with it in", "project:(Comp")
 def _(d):
     d.hand.drag(d.row("Picture"), d.middle("New Composition", (0, 680, 330, 730)))
@@ -398,14 +429,14 @@ def _(d):
     d.hand.drag(d.row("Picture"), d.row("Folder"))
 
 
-def from_explorer(d, to):
-    """Drags the one file of a folder's window in the Explorer to `to`."""
-    subprocess.Popen(["explorer.exe", os.path.join(d.folder, "drop")])
+def from_explorer(d, to, folder="drop", name="dropped"):
+    """Drags a file of a folder's window in the Explorer to `to`."""
+    subprocess.Popen(["explorer.exe", os.path.join(d.folder, folder)])
     explorer = until(lambda: U.FindWindowW("CabinetWClass", None), 30, "window of the Explorer")
     U.MoveWindow(explorer, 1100, 100, 780, 420, True)
     U.SetWindowPos(explorer, -1, 0, 0, 0, 0, 3)
     time.sleep(2)
-    seen = until(lambda: [r for r in Panels(explorer).read() if r[0].startswith("dropped")], 20, "file in the Explorer")
+    seen = until(lambda: [r for r in Panels(explorer).read() if r[0].startswith(name)], 20, "file in the Explorer")
     _, left, top, right, bottom = seen[-1]
     try:
         d.hand.drag(((left + right) / 2, (top + bottom) / 2), to, hold=1.0)
@@ -429,6 +460,22 @@ def _(d):
 @case("project", "a file dragged from the Explorer into the timeline", "an item and a layer", "project:(Layer")
 def _(d):
     from_explorer(d, d.layer("Red"))
+
+
+@case("project", "one of three numbered pictures dragged from the Explorer into the composition", "a still as long as the comp", "project:(Layer")
+def _(d):
+    from_explorer(d, d.comp(200, 150), "numbered", "shot_0002")
+    d.settle(3)
+    said = d.script(FIND + 'var l = c.layer(1); l.name + (l.source.mainSource.isStill ? " is a still" : " is a film") + ", " + l.inPoint + " to " + l.outPoint;')
+    assert "shot_0002.png is a still, 0 to 4" in said, said[:200]
+
+
+@case("project", "New Folder clicked and a name typed", "the new folder has that name", "project:item Clips in", undos=2)
+def _(d):
+    d.hand.click(d.middle("^New Folder$", (0, 680, 330, 740)))
+    d.settle()
+    write("Clips")
+    press("Enter")
 
 
 @case("project", "a comp double-clicked", "opens in the viewer and the timeline", "selection:Second",
@@ -459,6 +506,23 @@ def _(d):
     left, top, right, bottom = d.bar("Blue")
     y = (top + bottom) / 2
     d.hand.drag((right - 2, y), (right - 70, y))
+
+
+@case("timeline", "the end of one of the layers in a frame dragged", "all of them end sooner")
+def _(d):
+    def ends():
+        found = re.search(r"ends(( [\d.]+)+)", d.script(FIND.split("\n")[0] + 'var s = "ends"; for (var i = 1; i <= c.numLayers; i++) s += " " + c.layer(i).outPoint.toFixed(2); s;'))
+        return [float(x) for x in found[1].split()]
+
+    left, top, right, bottom = d.bar("Blue")
+    y, low = (top + bottom) / 2, d.rect("^Timeline Layer List$")[3] - 8 * d.bae.scale()
+    d.hand.drag((right + 60, low), (right - 40, min(d.bar(n)[1] for n in ("Blue", "Words", "Red", "Green")) + 4))
+    d.settle()
+    was = ends()
+    d.hand.drag((right - 2, y), (right - 70, y))
+    d.settle(3)
+    sooner = [round(a - b, 2) for a, b in zip(was, ends())]
+    assert sooner[0] > 0 and len(set(sooner)) == 1, f"sooner by {sooner} s"
 
 
 @case("timeline", "a layer dragged above another", "their order changes")
@@ -514,12 +578,26 @@ def _(d):
     end_of_work_area(d, 120)
 
 
-@case("timeline", "the time dragged in the ruler", "the picture of that time", "selection")
+# (All of the comp is the work area: what is left of it from another case would move with the drag.)
+@case("timeline", "the time dragged in the ruler", "the picture of that time", "selection", select="c.workAreaStart = 0; c.workAreaDuration = c.duration")
 def _(d):
     left, top, right, bottom = d.rect("^Time Ruler$")
     x0, _, x1, _ = d.bar("Red")
     y = (top + bottom) / 2
     d.hand.drag((x0 + (x1 - x0) * 0.15, y), (x0 + (x1 - x0) * 0.6, y))
+
+
+@case("timeline", "the mountains under the time graph clicked", "half the time is shown around the current one, then all of it", "itself")
+def _(d):
+    whole, starts = d.bar("Red"), [d.bar("Blue")[0]]
+    for name in ("In", "Out"):
+        d.hand.click(d.middle(rf"^Zoom {name} \(Time\)$"))
+        d.settle(3)
+        starts.append(d.bar("Blue")[0])
+    # (At 0.6 s of 4, a layer that starts at 0.4 s: 0.05 of the width from the current time, then twice that.)
+    moved = [(starts[0] - x) / (whole[2] - whole[0]) for x in starts[1:]]
+    assert abs(moved[0] - 0.05) < 0.01 and abs(moved[1]) < 0.005, f"the layer's start moved by {moved} of the width"
+    return [f"the layer's start moved by {moved[0]:.3f} of the width and back"]
 
 
 @case("timeline", "a stopwatch clicked", "a keyframe at this time", "project", select=picked("Blue"))
@@ -592,6 +670,22 @@ def _(d):
     print("the layer's menu:", [n[1:] for n in names(before, d.panels.read()) if n[0] == "+"], flush=True)
 
 
+@case("timeline", "a line of the right button's menu that lies over the Project panel", "the layers have it", "project:guide",
+      select=picked("Blue") + "; " + picked("Green"))
+def _(d):
+    d.hand.click(d.layer("Blue"), "right")
+    at = d.middle("^Guide Layer$")
+    left, top, right, bottom = d.part(PROJECT)
+    assert left <= at[0] < right and top <= at[1] < bottom, f"the line is at {at}, not over the Project panel"
+    d.hand.click(at)
+
+
+@case("menu", "Layer ▸ Guide Layer after a click on the composition's tab", "the layer has it", "project:guide", select=picked("Blue"))
+def _(d):
+    d.hand.click(d.middle("^Composition MOUSE$", (321, 80, 1600, 125)))
+    d.menu("Layer", "Guide Layer")
+
+
 def closes(d, close):
     """Opens the layer's menu, lets `close` close it."""
     d.hand.click(d.layer("Blue"), "right")
@@ -613,6 +707,94 @@ def _(d):
 @case("timeline", "a click beside a menu of the right button", "closes it", "selection:Blue")
 def _(d):
     closes(d, lambda: d.hand.click(d.middle("^Preview$", (1600, 80, 1920, 120))))
+
+
+# ---- Empty places (docs/reference/ae/interaction/empty-places.md)
+
+
+def clicked_empty(d, select, places):
+    """A click on each of these places, from the same selection: nothing in the comp may be selected after it."""
+    for what, at in places:
+        d.script(FIND + select + "; 'set';")
+        d.settle(2)
+        before = json.loads(d.selection())
+        assert before["layers"], f"nothing was selected before {what}"
+        d.hand.click(at)
+        left = until(lambda: not any(json.loads(d.selection())[k] for k in ("layers", "properties", "keyframes")), 4, None)
+        assert left, f"still selected after a click on {what} {at}: {json.loads(d.selection())}"
+
+
+def middle(box):
+    left, top, right, bottom = box
+    return (left + right) / 2, (top + bottom) / 2
+
+
+POSITION = 'var l = c.layer("Red"), p = l.property("Transform").property("Position"); l.selected = true; p.setSelectedAtKey(1, true)'
+
+
+@case("empty", "the empty parts of a property's row clicked", "nothing is selected", "selection", select=picked("Red"))
+def _(d):
+    left, top, right, bottom = d.show("Red", "P", "Position$")[0]
+    y, unit = (top + bottom) / 2, d.bae.scale()
+    parent, graph = d.rect("“Red” · Parent & Link$"), d.bar("Red")
+    clicked_empty(d, POSITION, [
+        # (The arrows of its keyframes are in the columns of the eye, the speaker and the solo switch.)
+        ("the lock's column", (middle(d.rect("“Red” · Lock$"))[0], y)), ("the number's column", (left - 45 * unit, y)),
+        ("the parent's column", (middle(parent)[0], y)), ("the top of the row there", (middle(parent)[0], top + 2 * unit)),
+        ("the end of the outline", (parent[2] + 8 * unit, y)), ("the time graph", (graph[2] - 30 * unit, y))])
+
+
+@case("empty", "a frame drawn from the empty part of a property's row", "the property and its keyframes are selected", "selection:keyframes", select=picked("Blue"))
+def _(d):
+    left, top, right, bottom = d.show("Red", "P", "Position$")[0]
+    d.script(FIND + picked("Blue") + "; 'set';")
+    d.settle(2)
+    x, y = middle(d.rect("“Red” · Parent & Link$"))[0], (top + bottom) / 2
+    d.hand.drag((x, y), (x - 60 * d.bae.scale(), y + 3))
+    now = json.loads(d.selection())
+    assert len(now["layers"]) == 1 and len(now["properties"]) == 1 and len(now["keyframes"]) == 2, now
+    print("selected by the frame:", now, flush=True)
+
+
+@case("empty", "the empty parts of a layer's row clicked", "nothing is selected", "selection", select=picked("Red"))
+def _(d):
+    unit, box = d.bae.scale(), d.bar("Blue")
+    y, eye, solo, parent = middle(box)[1], d.rect("“Blue” · Video$"), d.rect("“Blue” · Solo$"), d.rect("“Blue” · Parent & Link$")
+    clicked_empty(d, picked("Red"), [
+        ("no speaker there", ((eye[2] + solo[0]) / 2, y)), ("the end of the outline", (parent[2] + 8 * unit, y)),
+        ("the time graph behind the bar", (box[2] + 40 * unit, y))])
+
+
+@case("empty", "below the layers clicked", "nothing is selected", "selection", select=picked("Red"))
+def _(d):
+    # (What is open under the last layer is not empty: the bottom of the list.)
+    y, parent = d.rect("^Timeline Layer List$")[3] - 8 * d.bae.scale(), d.rect("“Red” · Parent & Link$")
+    clicked_empty(d, picked("Red"), [
+        ("the names", (d.layer("Red")[0], y)), ("the parent's column", (middle(parent)[0], y)),
+        ("the time graph", (middle(d.bar("Red"))[0], y))])
+
+
+@case("empty", "the number of a layer clicked with the right button", "the comp's menu, and the selection stays", "panels:Composition Settings", select=picked("Blue"))
+def _(d):
+    _, top, label, bottom = d.rect("“Red” · Label$")
+    name, before = d.rect("^Layer \\d+ “Red”$")[0], d.selection()
+    d.hand.click(((label + name) / 2, (top + bottom) / 2), "right")
+    assert until(lambda: d.rects("^Composition Settings"), 6, None), "no menu"
+    assert not d.rects("^Pre-compose"), "the layer's menu"
+    assert d.selection() == before, d.selection()
+
+
+@case("empty", "the label of a layer clicked with the right button", "the label menu, and the layer is selected", "panels:Select Label Group", select=picked("Blue"))
+def _(d):
+    d.hand.click(middle(d.rect("“Red” · Label$")), "right")
+    until(lambda: d.rects("^Select Label Group"), 6, None)
+    assert "/Red" in json.loads(d.selection())["layers"][0], d.selection()
+
+
+@case("empty", "beside the composition clicked", "nothing is selected", "selection", select=picked("Red"))
+def _(d):
+    left, top, right, bottom = d.rect("^Composition$", VIEWER)
+    clicked_empty(d, POSITION, [("the grey on the left", ((left + d.comp(0, 0)[0]) / 2, (top + bottom) / 2)), ("in the comp", d.comp(200, 160))])
 
 
 # ---- Effects
@@ -668,6 +850,19 @@ def _(d):
     d.hand.click(d.middle("Fill · Effect$"))
 
 
+@case("effects", "the fx switch of one of two selected effects clicked in the timeline", "both are off, and selected as before", "project", select=picked("Red"))
+def _(d):
+    row = d.show("Red", "E", "Fill · Effect$")[0]
+    d.hand.click(d.middle("“Red” · Brightness & Contrast · Select$", TIMELINE))
+    d.hand.click(d.middle("“Red” · Fill · Select$", TIMELINE), keys=("Ctrl",))
+    d.settle(3)
+    d.hand.click(((row[0] + row[2]) / 2, (row[1] + row[3]) / 2))
+    d.settle(3)
+    layer = 'app.project.activeItem.layer("Red").property("Effects")'
+    said = d.script(f'var e = {layer}, s = []; for (var i = 1; i <= e.numProperties; i++) s.push(e.property(i).enabled + "/" + e.property(i).selected); s.join(" ")')
+    assert "false/true false/true" in said, said
+
+
 # ---- The Composition panel
 
 
@@ -690,7 +885,7 @@ def _(d):
         d.tool("Selection Tool")
 
 
-@case("viewer", "a point of a mask dragged", "the mask has another shape", "project", select='c.layer("Green").property("Masks").property(1).selected = true')
+@case("viewer", "a point of a mask dragged", "the mask has another shape", "project:mask of Green", select='c.layer("Green").property("Masks").property(1).selected = true')
 def _(d):
     # The mask begins 15 pixels inside of the layer.
     d.hand.drag(d.comp(275, 215), d.comp(268, 208))
@@ -713,19 +908,63 @@ def _(d):
     d.hand.wheel(d.comp(200, 150), 2)
 
 
+def plays(d):
+    """Whether the comp's time goes on. (The Timeline's own number stands still in a preview.)"""
+    now = lambda: json.loads(d.selection())["time_seconds"]
+    before = now()
+    return bool(until(lambda: now() != before, 6, None))
+
+
+def pans_with_space(d, playing):
+    """Space held as a keyboard holds it, which sends it again and again, and the picture dragged: it goes
+    along, and the preview is as it was. Then Space alone plays and stops as ever."""
+    if playing:
+        press("Space")
+        assert plays(d), "Space did not play"
+    d.look()
+    (x, y, scale), hand, space = d.view, d.hand, VK["Space"]
+    start = d.comp(200, 150)
+    hand.go(start)
+    time.sleep(2 * hand.frame)
+    send(space, False)
+    for _ in range(9):
+        send(space, False)
+    time.sleep(3 * hand.frame)
+    hand.press()
+    time.sleep(3 * hand.frame)
+    for step in range(1, 8):
+        hand.put(start[0] - 10 * step, start[1] - 5 * step)
+        send(space, False)
+    time.sleep(3 * hand.frame)
+    hand.release()
+    time.sleep(hand.frame)
+    send(space, True)
+    time.sleep(3)
+    now = plays(d)
+    try:
+        assert now == playing, f"it {'plays' if now else 'stands'} afterwards"
+        for wanted in (not playing, playing):
+            press("Space")
+            time.sleep(3)
+            assert plays(d) == wanted, f"Space alone: it does not {'play' if wanted else 'stop'}"
+    finally:
+        if plays(d):
+            press("Space")
+            time.sleep(3)
+    d.settle(3)
+    d.look()
+    moved = round(d.view[0] - x), round(d.view[1] - y)
+    assert abs(moved[0] + 70) < 4 and abs(moved[1] + 35) < 4, f"the picture moved by {moved}, the hand by (-70, -35)"
+
+
 @case("viewer", "Space held and dragged", "moves the view", "picture")
 def _(d):
-    d.hand.drag(d.comp(200, 150), d.comp(230, 190), keys=("Space",))
-    # (While it plays it is not asked: without a graphics card it has no time to answer.)
-    from PIL import ImageChops, ImageGrab
+    pans_with_space(d, False)
 
-    clock = tuple(map(int, d.part((0, 760, 95, 792))))
-    before = ImageGrab.grab(clock)
-    time.sleep(1.5)
-    if ImageChops.difference(before, ImageGrab.grab(clock)).getbbox():
-        press("Space")
-        time.sleep(3)
-        raise AssertionError("it plays")
+
+@case("viewer", "Space held and dragged while it plays", "moves the view, and it plays on", "picture")
+def _(d):
+    pans_with_space(d, True)
 
 
 @case("viewer", "the middle button dragged", "moves the view", "picture")
@@ -820,14 +1059,98 @@ Mouse.find_effect, Mouse.effect_controls = find_effect, effect_controls
 
 # What everybody does all day: what a release is tried with (`--often`).
 OFTEN = {
-    "an item dragged into the timeline", "an item dragged into a folder", "a file dragged from the Explorer",
+    "an item dragged into the timeline", "an item dragged into a folder", "an item dragged onto a comp in the list",
+    "a file dragged from the Explorer", "the mountains under the time graph clicked",
     "a comp double-clicked", "a layer's bar dragged", "a layer's end dragged", "a layer dragged above another",
     "a keyframe dragged", "the end of the work area dragged from the end of the comp", "the time dragged in the ruler",
     "a stopwatch clicked", "an eye clicked", "Inverted clicked in a mask's row", "a value dragged", "a value clicked and typed over",
-    "a click beside a menu of the right button", "an effect dragged onto a layer in the timeline",
+    "a click beside a menu of the right button", "a line of the right button's menu that lies over the Project panel",
+    "an effect dragged onto a layer in the timeline",
     "a color swatch clicked, a color typed", "a layer dragged", "a text layer double-clicked and typed",
     "the wheel", "Space held and dragged", "the middle button dragged", "Layer ▸ New ▸ Null Object",
 }
+
+
+# ---- The panels: their borders and tabs
+
+
+def project_in_front(d):
+    """The Project panel, whatever was in front of it before."""
+    d.hand.click(d.middle("^Project$", (0, 62, 320, 110)))
+    d.settle(3)
+    assert d.rects("^Project Columns · Name$"), "the Project panel does not come to the front"
+
+
+def borders(d):
+    """Where each border between two panels is, by the names of the two."""
+    named = [n for n in d.panels.read() if n[0].startswith("Resize Panels · ")]
+    return {n[0].split(" · ", 1)[1]: ((n[1] + n[3]) / 2, (n[2] + n[4]) / 2) for n in named}
+
+
+@case("panels", "the border beside the Project panel dragged", "only the panels beside it change", "itself")
+def _(d):
+    project_in_front(d)
+    was = borders(d)
+    # (Those below and to the right are named by the Project panel, too.)
+    mine = next(n for n in was if n.startswith("Project / Composition"))
+    (x, y), wide = was[mine], 35 * d.bae.scale()
+    said = []
+    # A little, to its least width and on, a little back from there, and to where it was.
+    for to, stays in ((x + 90, x + 90), (4, wide + 4), (x - 60, x - 60), (x, x)):
+        d.hand.drag(borders(d)[mine], (to, y))
+        d.settle(3)
+        now = borders(d)
+        said.append(f"to {to:.0f}: {now[mine][0]:.0f}")
+        assert abs(now[mine][0] - stays) <= 4 * d.bae.scale(), f"{said}, not {stays:.0f}"
+        moved = [n for n in was if n != mine and max(abs(a - b) for a, b in zip(was[n], now[n])) > 2]
+        assert not moved, f"{said}: so did {moved}"
+    return said
+
+
+@case("panels", "the wheel turned over a group's tabs", "the next panel, and no farther than the last", "itself")
+def _(d):
+    project_in_front(d)
+    tab = d.rects("^Effect Controls", (0, 62, 320, 110))[0]
+    # (Beside the tabs, in the free part of their row.)
+    at = d.part((300, 62, 310, 110))[0], (tab[1] + tab[3]) / 2
+    front = lambda: "Project" if d.rects("^Project Columns · Name$") else "Effect Controls"  # noqa: E731
+    said = [front()]
+    for notches in (-1, -1, 1, 1, -1, 1):
+        d.hand.wheel(at, notches)
+        d.settle(3)
+        said.append(front())
+    other = "Effect Controls"
+    assert said == ["Project", other, other, "Project", "Project", other, "Project"], said
+    return said
+
+
+@case("panels", "the wheel turned over the comps' tabs", "the comp beside it", "itself")
+def _(d):
+    front = lambda: re.sub("\\W", "", d.script("app.project.activeItem.name"))  # noqa: E731
+    d.script('app.project.items.addComp("Beside", 200, 100, 1, 2, 25).openInViewer(); "made"')
+    d.settle(3)
+    left, top, right, bottom = d.rect("^Timeline Beside$")
+    said = [front()]
+    for notches in (1, -1, -1, 1):
+        d.hand.wheel(((left + right) / 2, (top + bottom) / 2), notches)
+        d.settle(3)
+        said.append(front())
+    gone = 'for (var i = app.project.numItems; i > 0; i--) if (app.project.item(i).name == "Beside") app.project.item(i).remove(); "gone"'
+    d.script(gone)
+    assert [("Beside" in s, "MOUSE" in s) for s in said] == [(True, False), (False, True), (True, False), (True, False), (False, True)], said
+    return said
+
+
+# (The last: its comps stay in the project.)
+@case("timeline", "Ctrl+W with three comps open", "closes the one in front", "panels",
+      select='var n = ["Behind", "Front"]; for (var i = 0; i < 2; i++) app.project.items.addComp(n[i], 200, 100, 1, 2, 25).openInViewer()')
+def _(d):
+    d.hand.click(d.middle("^Timeline Layer List$"))
+    d.settle(3)
+    assert all(d.rects(f"^Timeline {n}$") for n in ("Behind", "MOUSE", "Front")), "not all of them are open"
+    press("Ctrl+W")
+    d.settle(3)
+    assert d.rects("^Timeline Behind$") and d.rects("^Timeline MOUSE$") and not d.rects("^Timeline Front$"), "not just the one in front"
 
 
 def main():
@@ -847,6 +1170,9 @@ def main():
     picture = os.path.join(out, "picture.png")
     Image.new("RGB", (120, 90), (255, 140, 0)).save(picture)
     Image.new("RGB", (64, 64), (0, 200, 200)).save(os.path.join(out, "drop", "dropped.png"))
+    os.makedirs(os.path.join(out, "numbered"), exist_ok=True)
+    for i in (1, 2, 3):
+        Image.new("RGB", (64, 64), (60 * i, 200, 0)).save(os.path.join(out, "numbered", f"shot_000{i}.png"))
     # (Without a graphics card it would draw frames for the memory for minutes, whenever nothing happens.)
     bae = Bae(os.path.abspath(a.exe), out, {"previews.cache_frames_when_idle": False}, "info,bae::clicks=debug,bae::viewer::input=debug")
     until(bae.endpoint, 60, "endpoint")
@@ -880,7 +1206,7 @@ def main():
             d.view = None
             d.ready(select, at)
             was, before, rows, shown = d.project(), d.selection(), d.panels.read(), ImageGrab.grab()
-            do(d)
+            said = do(d)
             end = time.time() + (25 if want == "rendered" else 5)
             while time.time() < end and want in ("project", "selection"):
                 if (d.project(), d.selection())[want == "selection"] != (was, before)[want == "selection"]:
@@ -890,6 +1216,8 @@ def main():
             now, picks = d.project(), d.selection()
             bae.shot(re.sub(r"\W+", "_", does))
             of = {"project": lines(was, now), "selection": lines(before, picks)}
+            if want == "itself":
+                of["itself"] = said
             if want == "panels":
                 of["panels"] = names(rows, d.panels.read())
             if want == "picture":

@@ -37,8 +37,15 @@ fn magnify(p:vec2f)->vec4f {
     if v(12)==2. {return lens*weight+c*(1.-lens.a*weight);}
     return generated_blend(c,fx_unpremult(lens).rgb,lens.a*weight,u32(v(12)));
 }
-// As AE's plug-in: the back of the page is shaded where it curls, darker away from
-// the light and with a white sheen toward it. Back Opacity lets what it covers through.
+// The back of the page at `p` of the layer: the Back Page, stretched over the layer, or
+// where there is none paper of Paper Color, as transparent as the layer itself.
+fn paper(p:vec2f)->vec4f {
+    if u.grid_size.x==0. {let a=sample_at(p).a;return vec4f(u.values[6].rgb*a,a);}
+    return fx_bilinear(aux,u.images[1],u.grid_size.zw+(p-u.layer.xy)*u.grid_size.xy,false);
+}
+// As AE's plug-in (26.2.1): the back of the page is shaded where it curls, darker away
+// from the light and with a white sheen toward it. Back Opacity lets what it covers
+// through. The fold is as soft as CC Lens's edge.
 fn page(p:vec2f)->vec4f {
     let radius=max(1.,v(3)*u.scale);let control=i32(v(8));
     var direction=rotate(vec2f(0,-1),radians(v(2)));var fold=pt(1);
@@ -50,18 +57,19 @@ fn page(p:vec2f)->vec4f {
         direction=unit(pull);fold=corner+direction*0.5*(length(pull)+min(3.14159265*radius,length(pull)));
     }
     let along=dot(fold-(p-0.5),direction);
-    if along>radius {return vec4f(0);}
+    if along>=radius {return vec4f(0);}
+    let edge=min(1.,(radius-along)*0.70710678);
     let curl=asin(clamp(along/radius,0.,1.));
     let front=sample_at(p+direction*(max(along,0.)-radius*curl));
-    if v(7)==3. {return front;}
-    var back=fx_bilinear(aux,u.images[1],p+direction*(along+min(along,0.)-radius*(3.14159265-curl)),false);
+    if v(7)==3. {return front*edge;}
+    var back=paper(p+direction*(along+min(along,0.)-radius*(3.14159265-curl)));
     let toward=dot(rotate(vec2f(0,-1),radians(v(4))),direction);
     let sheen=max(0.,0.7-16.*(curl/1.57079633-0.4)*(curl/1.57079633-0.4));
     let lit=vec4f(mix(back.rgb,vec3f(back.a),sheen*toward*toward),back.a);
     let dark=vec4f(back.rgb*(1.-0.5*toward*toward*sin(curl)*sin(curl)),back.a);
     back=select(dark,lit,toward>0.)*v(9)*0.01;
-    if v(7)==2. {return back;}
-    return back+front*(1.-back.a);
+    if v(7)==2. {return back*edge;}
+    return (back+front*(1.-back.a))*edge;
 }
 fn warp(p:vec2f)->vec4f {
     switch u.kind {

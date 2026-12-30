@@ -5,29 +5,57 @@ use std::path::Path;
 
 /// The cache directory may be created later. Its closest existing parent is on the same volume.
 pub fn available_bytes(dir: &Path) -> Option<u64> {
-    query(dir.ancestors().find(|parent| parent.is_dir())?)
+    Some(query(dir.ancestors().find(|parent| parent.is_dir())?)?.0)
 }
 
+/// Whether of a file in a cloud folder (OneDrive, iCloud Drive) only the name
+/// is here: reading any of it fetches all of it.
+pub fn is_away(meta: &std::fs::Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt as _;
+        // FILE_ATTRIBUTE_OFFLINE, _RECALL_ON_OPEN and _RECALL_ON_DATA_ACCESS.
+        meta.file_attributes() & (0x1000 | 0x4_0000 | 0x40_0000) != 0
+    }
+    #[cfg(target_os = "macos")]
+    {
+        use std::os::macos::fs::MetadataExt as _;
+        // SF_DATALESS.
+        meta.st_flags() & 0x4000_0000 != 0
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
+    {
+        let _ = meta;
+        false
+    }
+}
+
+/// The size of the disk `dir` is (or will be) on.
+pub fn total_bytes(dir: &Path) -> Option<u64> {
+    Some(query(dir.ancestors().find(|parent| parent.is_dir())?)?.1)
+}
+
+/// The bytes free for the user, and all there are.
 #[cfg(windows)]
-fn query(path: &Path) -> Option<u64> {
+fn query(path: &Path) -> Option<(u64, u64)> {
     use std::os::windows::ffi::OsStrExt;
     use windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
     let path: Vec<_> = path.as_os_str().encode_wide().chain(Some(0)).collect();
-    let mut available = 0;
-    // SAFETY: path is NUL-terminated and available is writable for one u64.
+    let (mut available, mut total) = (0, 0);
+    // SAFETY: path is NUL-terminated; available and total are writable for one u64 each.
     let ok = unsafe {
         GetDiskFreeSpaceExW(
             path.as_ptr(),
             &mut available,
-            std::ptr::null_mut(),
+            &mut total,
             std::ptr::null_mut(),
         )
     };
-    (ok != 0).then_some(available)
+    (ok != 0).then_some((available, total))
 }
 
 #[cfg(unix)]
-fn query(path: &Path) -> Option<u64> {
+fn query(path: &Path) -> Option<(u64, u64)> {
     use std::os::unix::ffi::OsStrExt;
     let path = std::ffi::CString::new(path.as_os_str().as_bytes()).ok()?;
     let mut buf = std::mem::MaybeUninit::<libc::statvfs>::uninit();
@@ -37,12 +65,39 @@ fn query(path: &Path) -> Option<u64> {
     }
     // SAFETY: statvfs initialized buf on success.
     let stat = unsafe { buf.assume_init() };
-    u64::try_from(u128::from(stat.f_bavail) * u128::from(stat.f_frsize)).ok()
+    let bytes = |blocks: u128| u64::try_from(blocks * u128::from(stat.f_frsize)).ok();
+    Some((bytes(stat.f_bavail.into())?, bytes(stat.f_blocks.into())?))
 }
 
 #[cfg(not(any(windows, unix)))]
-fn query(_: &Path) -> Option<u64> {
+fn query(_: &Path) -> Option<(u64, u64)> {
     None
+}
+
+/// The disks built into this computer, by their letters (`C:\\`); none but on Windows.
+pub fn fixed() -> Vec<std::path::PathBuf> {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::Storage::FileSystem::{GetDriveTypeW, GetLogicalDrives};
+        /// `DRIVE_FIXED` of `winbase.h`.
+        const FIXED: u32 = 3;
+        // SAFETY: no arguments; one bit for each letter.
+        let letters = unsafe { GetLogicalDrives() };
+        let there = (b'A'..=b'Z').filter(|letter| letters >> (letter - b'A') & 1 == 1);
+        there
+            .map(|letter| format!("{}:\\", char::from(letter)))
+            .filter(|root| {
+                let root: Vec<u16> = root.encode_utf16().chain([0]).collect();
+                // SAFETY: `root` is a NUL-terminated root path that outlives the call.
+                unsafe { GetDriveTypeW(root.as_ptr()) == FIXED }
+            })
+            .map(Into::into)
+            .collect()
+    }
+    #[cfg(not(windows))]
+    {
+        Vec::new()
+    }
 }
 
 /// Whether `path` is on a network volume (SMB, AFP, NFS, WebDAV; on Windows a
@@ -190,6 +245,29 @@ pub fn win32_error(hresult: i32) -> Option<u32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A file that is here, and one that is not (`attrib +O` marks it as OneDrive does).
+    #[test]
+    fn a_file_in_the_cloud_only_is_away() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("clip.mp4");
+        std::fs::write(&path, b"a movie").unwrap();
+        let away = || is_away(&std::fs::metadata(&path).unwrap());
+        assert!(!away());
+        #[cfg(windows)]
+        for (mark, now) in [("+O", true), ("-O", false)] {
+            let mut attrib = std::process::Command::new("attrib");
+            assert!(attrib.arg(mark).arg(&path).status().unwrap().success());
+            assert_eq!(away(), now);
+        }
+    }
+
+    #[test]
+    fn a_disk_has_a_size() {
+        let folder = std::env::temp_dir().join("not/there/yet");
+        let (free, all) = (available_bytes(&folder), total_bytes(&folder));
+        assert!(free.unwrap() < all.unwrap());
+    }
 
     #[test]
     fn write_errors_are_classified_by_kind() {

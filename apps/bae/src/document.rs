@@ -50,6 +50,7 @@ use std::time::{Instant, SystemTime};
 pub use stored::StorageNotice;
 
 use anyhow::Context as _;
+use bae_host::copies::Recovered;
 pub use bae_host::files::project_path;
 pub(crate) use bae_host::files::{is_baez, same_path};
 use bae_model::asset::Place;
@@ -64,7 +65,7 @@ use bae_sync::{BranchId, CheckpointId, Line, Lines, ProjectDocs, RevertScope, Ve
 use bae_ui::Invocation;
 use bae_ui::action::ids;
 use bae_ui::history::HistoryLog;
-use bae_ui_collab::SharedVersions;
+use bae_ui_collab::{MERGE_LABEL, RESTORE_LAYER_LABEL, SharedVersions, shown_label};
 
 use crate::i18n::tr;
 use bae_model::UNDO_GROUP;
@@ -157,6 +158,8 @@ pub struct Document {
     viewing: Option<Viewing>,
     /// The source and baseline used for the next AE project save.
     aep: Option<AepSource>,
+    /// See [`Document::recovered`].
+    recovered: Option<Recovered>,
     /// AE projects are saved without what they cannot have
     /// ([`Document::leaving_out`]).
     ae_without: bool,
@@ -707,6 +710,7 @@ impl Document {
             unread: stored::Unread::default(),
             viewing: None,
             aep: None,
+            recovered: None,
             ae_without: false,
             save_notes: Vec::new(),
             sharing: None,
@@ -777,11 +781,27 @@ impl Document {
     }
 
     /// Active file or project folder. Untitled projects have no location, nor
-    /// has one of an older After Effects until it is saved ([`Document::converted`]).
+    /// has one of an older After Effects ([`Document::converted`]) or one opened
+    /// from a copy ([`Document::recovered`]) until it is saved.
     pub fn location(&self) -> Option<&Path> {
-        match self.converted() {
-            Some(_) => None,
-            None => self.origin().or_else(|| self.project.location()),
+        if self.converted().is_some() || self.recovered.is_some() {
+            return None;
+        }
+        self.origin().or_else(|| self.project.location())
+    }
+
+    /// The project was opened from an auto-saved copy or from what a crash left, and
+    /// was not saved since. As in After Effects 27 it has no file of its own yet:
+    /// Save asks for one. Saved into the copy, it would go when newer copies come.
+    pub fn recovered(&self) -> Option<&Recovered> {
+        self.recovered.as_ref()
+    }
+
+    /// The copy the project was opened from ([`Document::recovered`]) is one of `project`:
+    /// Save starts in its folder.
+    pub fn recovered_of(&mut self, project: &Path) {
+        if let Some(recovered) = &mut self.recovered {
+            recovered.dir = project.parent().map(Path::to_owned);
         }
     }
 
@@ -794,7 +814,8 @@ impl Document {
     /// Tells the panels and scripts where the project is and what it is called.
     pub fn tell(&self, file: &bae_ui::files::ProjectFile) {
         file.set(self.location().map(Path::to_owned));
-        let name = self.converted().map(|_| self.save_name().0);
+        let unsaved = self.converted().is_some() || self.recovered.is_some();
+        let name = unsaved.then(|| self.save_name().0);
         file.set_name(name.map(PathBuf::from));
     }
 
@@ -839,6 +860,7 @@ impl Document {
         let unsaved = || {
             self.lost_on_close
                 || self.converted().is_some()
+                || self.recovered.is_some()
                 || self.project_changed()
                 || self.versions_changed()
         };
@@ -1036,6 +1058,9 @@ impl Document {
         if let Some(source) = self.aep.as_ref().filter(|s| s.converted().is_some()) {
             return source.converted_name();
         }
+        if let Some(from) = &self.recovered {
+            return tr("{name} (recovered)").replace("{name}", &from.name);
+        }
         self.location()
             .and_then(|p| p.file_name())
             .map(|n| n.to_string_lossy().into_owned())
@@ -1049,7 +1074,11 @@ impl Document {
             let own = self.converted().map_or("bae", |_| "aep");
             name = format!("{name}.{own}");
         }
-        (name, self.kept_at().and_then(Path::parent))
+        let recovered = self.recovered.as_ref().and_then(|r| r.dir.as_deref());
+        (
+            name,
+            recovered.or_else(|| self.kept_at().and_then(Path::parent)),
+        )
     }
 
     /// The active AE project, if any.
@@ -1120,7 +1149,7 @@ impl Document {
         let stage = &mut self.project.stage;
         let label = |text: Option<&str>| {
             if let (Some(log), Some(text)) = (&self.history, text) {
-                log.label_next(text);
+                log.label_next(shown_label(text));
             }
         };
         let mut output = serde_json::Value::Null;
@@ -1188,16 +1217,17 @@ impl Document {
                 // The commands of a dialog's OK: one step (and one History entry).
                 let group_id = params[UNDO_GROUP].as_u64();
                 let group = bae_model::take_undo_group(&mut params);
-                // The variant's name ("New Solid") when one matches, else the title.
-                // It becomes the undo label (Edit > Undo) and the History entry.
+                // What the user did when the command says it; else the variant's name
+                // ("New Solid") when one matches, else the title. It becomes the undo
+                // label (Edit > Undo) and the History entry.
+                let named = bae_model::take_undo_label(&mut params);
                 let variants = self.variants.as_ref().map(|r| r.snapshot());
-                let text = variants
-                    .as_ref()
-                    .and_then(|v| {
+                let text = named.unwrap_or_else(|| {
+                    let variant = variants.as_ref().and_then(|v| {
                         bae_ui::action::variant_title(v.iter().map(|e| &**e.item()), id, &params)
-                    })
-                    .unwrap_or(&cmd.info().title)
-                    .to_owned();
+                    });
+                    variant.unwrap_or(&cmd.info().title).to_owned()
+                });
                 label(Some(&text));
                 if let (Some(log), Some(id), Some(_)) = (&self.history, group_id, group) {
                     log.group_next(id);
@@ -1857,10 +1887,7 @@ impl Document {
             if let Some(log) = &log {
                 // "claude-code: Create Layer": History shows the command's name
                 // in the UI language.
-                log.label_next(match label.split_once(": ") {
-                    Some((agent, title)) => format!("{agent}: {}", tr(title)),
-                    None => tr(label).to_owned(),
-                });
+                log.label_next(shown_label(label));
             }
             written.borrow_mut().push(label.to_owned());
         };
@@ -1981,6 +2008,10 @@ impl Document {
         self.generation += 1;
         self.renamed_to = None;
         self.project = opened.project;
+        self.recovered = self
+            .project
+            .location()
+            .and_then(bae_host::copies::recovered);
         let skipped = self.project.skipped_sublayers();
         if !skipped.is_empty() {
             tracing::warn!(
@@ -2256,6 +2287,7 @@ impl Document {
         let unsent_offline = self.unsent_offline();
         let (saved, notes) = self.write_aep(target)?;
         self.aep = Some(saved);
+        self.recovered = None;
         self.save_notes.extend(notes);
         self.mark_saved();
         self.mark_versions_saved();
@@ -3517,38 +3549,6 @@ impl bae_agent::Branches for Document {
         }))
     }
 }
-
-/// An undo label as the Edit menu shows it: a restored version's ("revert
-/// to <name>", `bae-sync`'s) as "Restore “<name>”".
-fn shown_label(label: &str) -> String {
-    if let Some(name) = label.strip_prefix(MERGE_LABEL) {
-        return tr("Merge “{name}”").replace("{name}", name.trim_matches(['“', '”']));
-    }
-    if let Some(name) = label.strip_prefix(RESTORE_LAYER_LABEL) {
-        return tr("Restore Layer “{name}”").replace("{name}", name.trim_matches(['“', '”']));
-    }
-    if let Some(what) = label.strip_prefix(bae_sync::activity::GO_BACK_LABEL) {
-        return tr("Go Back to Before {what}").replace("{what}", what);
-    }
-    if let Some(what) = label.strip_prefix(bae_sync::activity::UNDO_ONE_LABEL) {
-        return tr("Revert {what}").replace("{what}", what);
-    }
-    match label.strip_prefix("revert to ") {
-        Some(rest) if rest.starts_with("automatic snapshot ") => {
-            tr("Restore Automatic Snapshot").to_owned()
-        }
-        Some(name) => tr("Restore “{name}”").replace("{name}", name),
-        None => label.to_owned(),
-    }
-}
-
-/// Start of a merge's undo label (`merge “<source>”`; the Edit menu shows
-/// it localized).
-pub const MERGE_LABEL: &str = "merge ";
-
-/// Start of a restored layer's undo label (`restore layer “<name>”`;
-/// localized like [`MERGE_LABEL`]).
-pub const RESTORE_LAYER_LABEL: &str = "restore layer ";
 
 /// What a rollback goes back to ([`Document::begin_restore`]).
 pub enum RestoreRequest {

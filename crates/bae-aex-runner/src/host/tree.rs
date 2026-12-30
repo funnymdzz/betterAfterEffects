@@ -132,7 +132,7 @@ impl Tree {
             root.group = StreamGroup::Named;
             if root.match_name.is_empty() {
                 root.match_name = match kind {
-                    LayerKind::Av | LayerKind::Model => "ADBE AV Layer",
+                    LayerKind::Av | LayerKind::Model | LayerKind::Sound => "ADBE AV Layer",
                     LayerKind::Text => "ADBE Text Layer",
                     LayerKind::Shape => "ADBE Vector Layer",
                     LayerKind::Camera => "ADBE Camera Layer",
@@ -371,10 +371,20 @@ pub(crate) fn effects_on(id: u32) -> Option<Vec<String>> {
     layer.map(|(_, effects)| effects.clone())
 }
 
+/// The message is about `layers`.
+pub(super) fn now(layers: &[CompLayer]) {
+    let mut last = LAYERS.lock().unwrap_or_else(PoisonError::into_inner);
+    let same = |(l, (id, effects)): (&CompLayer, &(u32, Vec<String>))| {
+        (l.id, &l.effects) == (*id, effects)
+    };
+    if last.len() != layers.len() || !layers.iter().zip(&*last).all(same) {
+        *last = layers.iter().map(|l| (l.id, l.effects.clone())).collect();
+    }
+}
+
 /// Keeps the effects a message about `layers` tells of, and the layers' places.
 pub fn receive_effects(layers: &mut [CompLayer]) {
-    let now = layers.iter().map(|l| (l.id, l.effects.clone())).collect();
-    *LAYERS.lock().unwrap_or_else(PoisonError::into_inner) = now;
+    now(layers);
     each(layers, &mut |d| {
         if let Some(params) = d.params.take() {
             let mut effects = EFFECTS.lock().unwrap_or_else(PoisonError::into_inner);
@@ -479,7 +489,7 @@ struct Trees {
 fn of_kind(kind: LayerKind) -> &'static [Known] {
     let t = trees();
     match kind {
-        LayerKind::Av | LayerKind::Model => &t.av,
+        LayerKind::Av | LayerKind::Model | LayerKind::Sound => &t.av,
         LayerKind::Text => &t.text,
         LayerKind::Shape => &t.shape,
         LayerKind::Camera => &t.camera,

@@ -408,6 +408,40 @@ fn edit<T: Clone + PartialEq>(
 }
 
 impl TextDocument {
+    /// This text with the characters of `first`, drawn as they are there: a text that changes
+    /// while a shutter is open says what it says, in the colors it has, as the shutter opens,
+    /// and where its characters stand and how large they are goes on changing (AE 26.2.1).
+    /// `first` itself when the two are not styled in the same parts.
+    pub fn saying(&self, first: &TextDocument) -> TextDocument {
+        fn alike<T>(a: &[StyleRun<T>], b: &[StyleRun<T>]) -> bool {
+            a.len() == b.len() && a.iter().zip(b).all(|(a, b)| a.start == b.start)
+        }
+        if !alike(&self.runs, &first.runs) || !alike(&self.paragraphs, &first.paragraphs) {
+            return first.clone();
+        }
+        let style = |own: &TextStyle, first: &TextStyle| TextStyle {
+            font_size: own.font_size,
+            tracking: own.tracking,
+            leading: own.leading,
+            baseline_shift: own.baseline_shift,
+            vertical_scale: own.vertical_scale,
+            horizontal_scale: own.horizontal_scale,
+            tsume: own.tsume,
+            ..first.clone()
+        };
+        let run = |(own, first): (&StyleRun<TextStyle>, &StyleRun<TextStyle>)| StyleRun {
+            start: own.start,
+            style: style(&own.style, &first.style),
+        };
+        TextDocument {
+            text: first.text.clone(),
+            line_orientation: first.line_orientation,
+            style: style(&self.style, &first.style),
+            runs: self.runs.iter().zip(&first.runs).map(run).collect(),
+            ..self.clone()
+        }
+    }
+
     pub fn new(text: impl Into<String>, font: impl Into<String>, font_size: f64) -> Self {
         Self {
             text: text.into(),

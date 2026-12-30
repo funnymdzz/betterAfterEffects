@@ -166,13 +166,15 @@ def use_chinese(window):
 
 
 class Bae:
-    def __init__(self, exe, out, settings=None, log="info"):
-        """`settings`: preferences that are not as they come (bae-prefs' keys); `log`: what BAE_LOG takes."""
+    def __init__(self, exe, out, settings=None, log="info", home=None):
+        """`settings`: preferences that are not as they come (bae-prefs' keys); `log`: what BAE_LOG takes;
+        `home`: the settings and data of an earlier one (`Bae.home`), as if it was started again."""
         self.out, self.shots, self.session, self.n = out, 0, None, 0
         # Settings of its own: BAE is ended at once after a test, and would ask about the crash.
-        self.home = os.path.join(out, "home")
-        shutil.rmtree(self.home, ignore_errors=True)
-        os.makedirs(os.path.join(self.home, "config"))
+        self.home = home or os.path.join(out, "home")
+        if not home:
+            shutil.rmtree(self.home, ignore_errors=True)
+            os.makedirs(os.path.join(self.home, "config"))
         if settings:
             with open(os.path.join(self.home, "config", "preferences.json"), "w") as file:
                 json.dump({"kind": "bae-preferences", "version": 1, "data": settings}, file)
@@ -350,10 +352,10 @@ def write(text):
         time.sleep(0.01)
 
 
-def start(exe, out):
+def start(exe, out, settings=None):
     """A new BAE, in front, on its welcome page."""
     os.makedirs(out, exist_ok=True)
-    bae = Bae(os.path.abspath(exe), out)
+    bae = Bae(os.path.abspath(exe), out, settings)
     until(bae.endpoint, 60, "endpoint")
     time.sleep(6)
     bae.front()

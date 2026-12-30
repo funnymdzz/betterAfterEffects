@@ -52,6 +52,7 @@ use crate::prim::{PrimSpec, PrimTree, PrimType, Reference, Specifier};
 use crate::time::{Time, TimeRange};
 use crate::value::Value;
 
+mod says;
 mod stored;
 
 const TREE: &str = "prims";
@@ -100,6 +101,36 @@ struct Node {
     spec: PrimSpec,
 }
 
+impl Node {
+    fn own_name(&self) -> Option<&str> {
+        let name = self.spec.attrs.get("name")?.value.as_ref()?.as_str();
+        name.filter(|n| !n.is_empty())
+    }
+
+    /// What people and expressions call it, unless that is a name made up for it
+    /// ([`child_path`]).
+    fn shown_name(&self, id: TreeID) -> Option<&str> {
+        let path = || Some(self.path.name()).filter(|n| !named_apart(n, id));
+        self.own_name().or_else(path)
+    }
+}
+
+/// What is called otherwise now, and what it was called.
+fn renamed(
+    old: &FxHashMap<TreeID, Arc<Node>>,
+    new: &FxHashMap<TreeID, Arc<Node>>,
+) -> Vec<(TreeID, String)> {
+    let both = old
+        .iter()
+        .filter_map(|(id, was)| Some((*id, was, new.get(id)?)));
+    both.filter(|(_, was, is)| !Arc::ptr_eq(was, is))
+        .filter_map(|(id, was, is)| {
+            let (was, is) = (was.shown_name(id)?, is.shown_name(id)?);
+            (was != is).then(|| (id, was.to_owned()))
+        })
+        .collect()
+}
+
 /// Result of applying one op.
 pub(crate) struct Applied {
     pub inverse: Op,
@@ -136,6 +167,9 @@ pub struct Sublayer {
     /// Parents this step took children from or reordered: a sibling left may
     /// have waited for the name ([`Sublayer::settle_names`]).
     loosened: FxHashSet<TreeParentId>,
+    /// What went by another name before the last import, and that name
+    /// ([`Stage::mend_crossed`](crate::Stage)).
+    renamed: Vec<(TreeID, String)>,
     reborn: Reborn,
     /// Set while the mirror shows a preview ([`Sublayer::begin_preview`]).
     preview: Option<Box<Preview>>,
@@ -285,6 +319,7 @@ impl Sublayer {
             own_deletes: OwnDeletes::default(),
             twins: FxHashSet::default(),
             loosened: FxHashSet::default(),
+            renamed: Vec::new(),
             reborn: Reborn::default(),
             preview: None,
         }
@@ -324,6 +359,7 @@ impl Sublayer {
                 own_deletes: OwnDeletes::default(),
                 twins: FxHashSet::default(),
                 loosened: FxHashSet::default(),
+                renamed: Vec::new(),
                 reborn: Reborn::default(),
                 preview: None,
             };
@@ -366,6 +402,7 @@ impl Sublayer {
             own_deletes: OwnDeletes::default(),
             twins: FxHashSet::default(),
             loosened: FxHashSet::default(),
+            renamed: Vec::new(),
             reborn: Reborn::default(),
             preview: None,
         }
@@ -750,6 +787,7 @@ impl Sublayer {
         imported?;
         let revived = std::mem::take(&mut *revived.lock().unwrap());
         self.keep_own_deletes(&revived);
+        self.renamed.clear();
         let orders = meta_changed
             .load(std::sync::atomic::Ordering::Relaxed)
             .then(|| self.orders.clone());
@@ -764,6 +802,7 @@ impl Sublayer {
             _ => {
                 let old = std::mem::take(&mut self.nodes);
                 self.rebuild();
+                self.renamed = renamed(&old, &self.nodes);
                 diff(&old, &self.nodes)
             }
         };
@@ -1140,6 +1179,11 @@ impl Sublayer {
                 Some(ValueOrContainer::Container(loro::Container::Map(all))) => Some(all),
                 _ => None,
             };
+            let was_called = attrs
+                .iter()
+                .any(|a| a == "name")
+                .then(|| node.shown_name(id));
+            let was_called = was_called.flatten().map(str::to_owned);
             let node = Arc::make_mut(node);
             for name in attrs {
                 let now = all.as_ref().and_then(|all| all.get(&name));
@@ -1161,6 +1205,12 @@ impl Sublayer {
                     }
                 }
             }
+            if let Some(was) = was_called
+                && !old.contains_key(&id)
+                && node.shown_name(id) != Some(&was)
+            {
+                self.renamed.push((id, was));
+            }
         }
         for (id, node) in &old {
             if self.by_path.get(&node.path) == Some(id) {
@@ -1175,6 +1225,7 @@ impl Sublayer {
             self.by_path.insert(node.path.clone(), *id);
         }
         changes.extend(diff(&old, &now));
+        self.renamed.extend(renamed(&old, &now));
         for (id, parent) in touched.reordered {
             if let Some(node) = self.nodes.get(&id)
                 && shuffled.contains(&parent)

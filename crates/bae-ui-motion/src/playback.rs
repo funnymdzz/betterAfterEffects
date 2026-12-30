@@ -19,10 +19,11 @@ use bae_model::{FrameRate, PrimPath, Stage, Time, TimeRange};
 use bae_render::cache::{FrameCache, FrameKey};
 use bae_render::{AnimEvaluator, IRect, OutputTarget, RenderPurpose};
 use std::collections::VecDeque;
-use std::sync::{Arc, Condvar, Mutex, Weak};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, Weak};
 use std::time::{Duration, Instant};
 
 pub(crate) mod idle;
+mod kept;
 mod lanes;
 mod ram;
 mod reads;
@@ -119,6 +120,11 @@ impl SceneKey {
             && self.scope_source == other.scope_source
             && self.sources == other.sources
             && self.effects == other.effects
+    }
+
+    /// Whether frames of the one are still right where the other is shown, but for edits.
+    fn same_sources(&self, other: &Self) -> bool {
+        self.files == other.files && self.sources == other.sources && self.effects == other.effects
     }
 }
 
@@ -348,6 +354,12 @@ struct Demand {
     repaint: egui::Context,
 }
 
+/// `frame` in the loop from `first` to before `end`. A comp shorter than a frame (a command or a
+/// script can make one) has one all the same.
+fn looped(frame: i64, first: i64, end: i64) -> i64 {
+    first + (frame - first).rem_euclid((end - first).max(1))
+}
+
 impl Demand {
     /// One picture is asked for: nothing plays.
     fn stands_still(&self) -> bool {
@@ -367,7 +379,7 @@ impl Demand {
             if !self.looping {
                 return None;
             }
-            frame = first + (frame - first).rem_euclid(end - first);
+            frame = looped(frame, first, end);
         }
         Some(self.rate.frame_to_time(frame))
     }
@@ -437,7 +449,9 @@ fn landmarks(
 
 struct DisplayCache {
     frames: FrameCache<Arc<Slot>>,
-    ram: FrameCache<Arc<RamFrame>>,
+    ram: kept::RamFrames,
+    /// What `ram` was of other views.
+    kept: kept::Kept,
     /// The budget `ram` counts against with the other viewers' RAM frames:
     /// the app's ([`bae_media::memory::preview_ram`]), set by every viewer
     /// from the same preferences. Tests run side by side, each with
@@ -445,16 +459,19 @@ struct DisplayCache {
     /// or one reserving all the memory for other programs (a disk cache
     /// test) left every other test's RAM cache no room while it ran.
     ram_budget: &'static bae_media::memory::SharedBudget,
+    /// What the preferences said when a frame was asked for last ([`memory_prefs`], the
+    /// first in bytes).
+    prefs: Option<(u64, i64, bool)>,
     /// Requested frames that could be displayed but could not be cached in RAM.
     uncached: Vec<Time>,
     scene: Option<SceneKey>,
     revision: u64,
     /// `bae_media::memory::epoch` the cache last followed.
     memory_epoch: u64,
-    /// Tests: `ram` has a budget of its own, outside the one every viewer
+    /// Tests: `frames` has a budget of its own, outside the one every viewer
     /// in the process shares ([`PlaybackPreview::set_ram_budget`]).
     #[cfg(test)]
-    private_ram: bool,
+    private_frames: bool,
 }
 
 impl Default for DisplayCache {
@@ -468,13 +485,15 @@ impl Default for DisplayCache {
             // Counts against the budget every viewer's frames share.
             frames: FrameCache::shared(64 << 20),
             ram: FrameCache::shared_in(0, ram_budget),
+            kept: kept::Kept::default(),
             ram_budget,
+            prefs: None,
             uncached: Vec::new(),
             scene: None,
             revision: 1,
             memory_epoch: 0,
             #[cfg(test)]
-            private_ram: false,
+            private_frames: false,
         }
     }
 }
@@ -487,6 +506,7 @@ impl DisplayCache {
         gpu_budget: u64,
         ram_budget: u64,
         order: Option<PlayOrder>,
+        listens: bool,
     ) {
         self.fit(gpu_budget, ram_budget, order);
         if self.scene.as_ref() == Some(key) {
@@ -494,17 +514,31 @@ impl DisplayCache {
         }
         self.uncached.clear();
         let previous = self.scene.replace(key.clone());
+        // Another view: what there is of this one waits until it is shown again.
+        let left = previous.as_ref().filter(|old| !old.same_view(key));
+        if let Some(old) = left {
+            self.frames.clear();
+            let none = FrameCache::shared_in(0, self.ram_budget);
+            let ram = std::mem::replace(&mut self.ram, none);
+            self.kept.put(old.clone(), ram);
+        }
+        let heard = |c: &bae_model::Change| !listens && only_heard(stage, c);
+        self.kept.follow(stage, key, heard);
         // Frames an edit may have changed stay, checked by their content key
         // before they are shown again: an edit that changes nothing drawn
         // (an empty layer, a hidden one) keeps them all.
-        if let Some(old) = previous
-            && old.same_view(key)
+        if left.is_some() {
+            if let Some(ram) = self.kept.take(key) {
+                self.ram = ram;
+            }
+            self.ram.set_budget(ram_budget);
+        } else if let Some(old) = previous
             && let Some(changes) = stage.changes_since(old.revision)
         {
             for event in changes {
-                self.frames
-                    .suspect_with(event, |p| new_layer_span(stage, p));
-                self.ram.suspect_with(event, |p| new_layer_span(stage, p));
+                let span = |p: &PrimPath| new_layer_span(stage, p);
+                self.frames.suspect_with(event, span, heard);
+                self.ram.suspect_with(event, span, heard);
             }
         } else {
             self.frames.clear();
@@ -514,17 +548,28 @@ impl DisplayCache {
         self.revision += 1;
     }
 
+    /// Its frames on the GPU count against no budget of other tests' viewers.
+    #[cfg(test)]
+    fn keep_to_itself(&mut self) {
+        if !self.private_frames {
+            self.private_frames = true;
+            self.frames = FrameCache::new(64 << 20);
+        }
+    }
+
+    /// How many bytes `ram` can hold: what is kept of other views makes room for it.
+    fn room(&self) -> u64 {
+        let limit = self.ram_budget.limit(self.ram_budget.budget());
+        let room = self.ram.capacity().saturating_add(self.kept.bytes());
+        room.min(limit)
+    }
+
     /// Keeps the cached frames within these bytes.
     fn fit(&mut self, gpu_budget: u64, ram_budget: u64, order: Option<PlayOrder>) {
         // GPU Preview Cache is what all viewers' frames share together.
-        bae_media::memory::rendered().set_budget(gpu_budget);
-        #[cfg(test)]
-        let shared_ram = !self.private_ram;
-        #[cfg(not(test))]
-        let shared_ram = true;
-        if shared_ram {
-            self.ram_budget.set_budget(ram_budget);
-        }
+        bae_media::memory::fit_rendered();
+        self.ram_budget.set_budget(ram_budget);
+        self.kept.make_room(0);
         let old_budget = self.ram.stats().budget;
         if old_budget != ram_budget {
             let frames = self.ram.stats().entries;
@@ -586,6 +631,26 @@ fn new_layer_span(stage: &Stage, path: &PrimPath) -> Option<TimeRange> {
     }
     let timing = bae_motion::query::layer_timing(stage, path);
     Some(TimeRange::new(timing.in_point, timing.out_point))
+}
+
+/// Whether an edit changes only what is heard: how loud a layer is, or anything about one
+/// that is a sound and nothing else.
+fn only_heard(stage: &Stage, change: &bae_model::Change) -> bool {
+    use bae_model::Change;
+    let own = match change {
+        Change::AttrChanged { attr, .. } => Some(attr.as_str()),
+        Change::PrimCreated { .. } => None,
+        _ => return false,
+    };
+    let Some(layer) = bae_motion::query::owning_layer(stage, change.path()) else {
+        return false;
+    };
+    match own.filter(|_| *change.path() == layer) {
+        Some("audio:levels" | "audio_enabled") => true,
+        // (What it was before may have shown.)
+        Some("kind") => false,
+        _ => bae_motion::query::layer_kind(stage, &layer).as_deref() == Some("audio"),
+    }
 }
 
 /// Where playback stands, to tell which RAM preview frames it needs last.
@@ -993,7 +1058,7 @@ impl Mailbox {
     /// takes ([`lead`]), about as many are drawn as are missing.
     fn reach(&self, d: &Demand) -> Option<Reach> {
         let ram = &self.cache.ram;
-        let (stats, capacity) = (ram.stats(), ram.capacity());
+        let (stats, capacity) = (ram.stats(), self.cache.room());
         let average = stats.bytes.checked_div(stats.entries as u64);
         let bytes = average.or_else(|| self.ready.back().map(|s| s.bytes));
         let bytes = bytes.filter(|b| *b > 0)?;
@@ -1135,6 +1200,9 @@ struct Shared {
     kept: std::sync::atomic::AtomicU64,
     /// Frames drawn (not taken from a cache).
     rendered: std::sync::atomic::AtomicU64,
+    /// An effect in one of the frames goes by what is heard ([`bae_render::Renderer::listens`]):
+    /// from then on they are all checked after an edit of a sound, too.
+    listens: std::sync::atomic::AtomicBool,
     /// Tests: how much longer each frame takes to draw, in milliseconds.
     #[cfg(test)]
     slower: std::sync::atomic::AtomicU64,
@@ -1150,11 +1218,16 @@ struct Shared {
     /// Tests: the RAM preview's budget instead of the system's (0: that).
     #[cfg(test)]
     test_ram_budget: std::sync::atomic::AtomicU64,
+    /// Tests: BAE is behind another program.
+    #[cfg(test)]
+    test_behind: Mutex<Option<Behind>>,
     /// Tests: the memory the budget follows instead of the system's.
     #[cfg(test)]
     test_memory: Mutex<Option<SimulatedMemory>>,
     /// Each rendered frame's render time, GPU included.
     cost: crate::frame_cost::FrameCost,
+    /// When the comp played last, or the work area was being cached.
+    worked: Mutex<Option<Instant>>,
 }
 
 pub(super) struct PlaybackPreview {
@@ -1165,7 +1238,8 @@ pub(super) struct PlaybackPreview {
     gpu: Arc<GpuContext>,
     registry: Arc<ViewportTextureRegistry>,
     running: bool,
-    ranges_revision: u64,
+    /// The cache's revision the green bar was drawn from, and Preview ▸ Resolution then.
+    ranges_of: (u64, Option<u32>),
     /// Nothing was shown on the last poll (logged once per gap).
     missing: bool,
     effects_in_use: crate::effects_in_use::EffectsInUse,
@@ -1185,7 +1259,7 @@ impl PlaybackPreview {
             gpu,
             registry,
             running: false,
-            ranges_revision: 0,
+            ranges_of: (0, None),
             missing: false,
             effects_in_use: Default::default(),
         }
@@ -1203,16 +1277,26 @@ impl PlaybackPreview {
         session: &crate::session::SharedSession,
         rate: FrameRate,
     ) {
+        // Preview ▸ Resolution: what is there to play is there at that one.
+        let plays_at = {
+            let session = session.lock();
+            let own = session.preview_options().resolution;
+            own.filter(|_| !session.is_playing())
+        };
         let state = self.shared.state.lock().unwrap();
-        if self.ranges_revision == state.cache.revision {
+        if self.ranges_of == (state.cache.revision, plays_at) {
             return;
         }
-        self.ranges_revision = state.cache.revision;
+        self.ranges_of = (state.cache.revision, plays_at);
         let Some(scene) = &state.cache.scene else {
             return;
         };
+        let other = plays_at.map(|r| [r; 2]).filter(|r| *r != scene.resolution);
+        let times = other
+            .and_then(|r| state.cache.kept.times(scene, r))
+            .unwrap_or_else(|| state.cache.ram.cached_times(&scene.path));
         let mut spans: Vec<TimeRange> = Vec::new();
-        for time in state.cache.ram.cached_times(&scene.path) {
+        for time in times {
             let end = rate.frame_to_time(rate.time_to_frame(time) + 1);
             if let Some(last) = spans.last_mut()
                 && last.end == time
@@ -1251,10 +1335,11 @@ impl PlaybackPreview {
         frame_bytes: u64,
     ) -> Option<crate::session::CacheReport> {
         use crate::session::{CacheEnd, CacheReport};
+        self.shared.works();
         let mut state = self.shared.state.lock().unwrap();
         let scene = state.cache.scene.as_ref()?;
         let ram = &state.cache.ram;
-        let capacity = (ram.capacity() / frame_bytes.max(1)).min(i64::MAX as u64) as i64;
+        let capacity = (state.cache.room() / frame_bytes.max(1)).min(i64::MAX as u64) as i64;
         let limit = pass
             .first
             .saturating_add(capacity.saturating_mul(pass.step).min(pass.frames));
@@ -1306,9 +1391,13 @@ impl PlaybackPreview {
                 requested,
             });
         }
+        // The frame on screen can be on the GPU alone: an edit that does not reach it came
+        // before its copy was in RAM. It is drawn again for that.
+        let shown_in_ram = (state.demand.as_ref())
+            .is_none_or(|d| state.cache.ram.contains(&d.scene.key.frame(d.at)));
         if let Some(demand) = state.demand.as_mut() {
             // Keep the displayed frame first while the worker fills this batch.
-            let displayed = Some(demand.at);
+            let displayed = shown_in_ram.then_some(demand.at);
             demand.times.clear();
             demand.times.push(demand.at);
             demand.display_times = demand.times.len();
@@ -1329,6 +1418,7 @@ impl PlaybackPreview {
         let mut state = self.shared.state.lock().unwrap();
         state.cache.frames.clear();
         state.cache.ram.clear();
+        state.cache.kept.clear();
         state.cache.uncached.clear();
         state.cache.revision += 1;
     }
@@ -1417,12 +1507,8 @@ impl PlaybackPreview {
         self.shared
             .test_ram_budget
             .store(bytes, std::sync::atomic::Ordering::Relaxed);
-        let mut state = self.shared.state.lock().unwrap();
-        if !state.cache.private_ram {
-            state.cache.ram = FrameCache::new(bytes);
-            state.cache.frames = FrameCache::new(64 << 20);
-            state.cache.private_ram = true;
-        }
+        // (The next frame asked for makes the cache as small.)
+        self.shared.state.lock().unwrap().cache.keep_to_itself();
     }
 
     /// Tests: the budget follows `installed` bytes of memory with
@@ -1439,12 +1525,8 @@ impl PlaybackPreview {
         elapsed: Duration,
     ) {
         let mut state = self.shared.state.lock().unwrap();
-        if !state.cache.private_ram {
-            state.cache.ram = FrameCache::new(0);
-            state.cache.frames = FrameCache::new(64 << 20);
-            state.cache.private_ram = true;
-        }
-        let cached = state.cache.ram.stats().bytes;
+        state.cache.keep_to_itself();
+        let cached = state.cache.ram_budget.bytes();
         drop(state);
         let sample = MemorySample {
             cached,
@@ -1470,6 +1552,48 @@ impl PlaybackPreview {
     #[cfg(test)]
     pub(crate) fn ram_budget(&self) -> u64 {
         self.shared.state.lock().unwrap().cache.ram.stats().budget
+    }
+
+    /// Bytes of the frames in RAM, with those of what is not on screen.
+    #[cfg(test)]
+    pub(crate) fn ram_bytes_of_all(&self) -> u64 {
+        let state = self.shared.state.lock().unwrap();
+        state.cache.ram_budget.bytes()
+    }
+
+    /// The frame at `time` is on the GPU alone from now on.
+    #[cfg(test)]
+    pub(crate) fn lose_from_ram(&self, time: Time) {
+        let mut state = self.shared.state.lock().unwrap();
+        let key = state.cache.scene.as_ref().expect("a comp was shown");
+        let key = key.frame(time);
+        state.cache.ram.remove(&key);
+    }
+
+    /// Another program is in front of BAE since `away`, and `free` bytes of the computer's 16 GiB
+    /// are left; however little is held, all of it may go.
+    #[cfg(test)]
+    pub(crate) fn go_behind(&self, away: Duration, free: u64) {
+        *self.shared.test_behind.lock().unwrap() = Some(Behind {
+            away,
+            critical: false,
+            installed: Some(16 << 30),
+            free,
+            held: self.ram_bytes_of_all(),
+            floor: 0,
+        });
+    }
+
+    /// One look at the memory of this computer.
+    #[cfg(test)]
+    pub(crate) fn ask_the_system(&self) -> u64 {
+        ram_budget_now(&self.shared, 0, false)
+    }
+
+    /// The comps and resolutions kept that are not on screen, with how many frames each has.
+    #[cfg(test)]
+    pub(crate) fn kept_views(&self) -> Vec<(PrimPath, [u32; 2], usize)> {
+        self.shared.state.lock().unwrap().cache.kept.list()
     }
 
     /// Bytes of the frames in the RAM cache.
@@ -1546,6 +1670,7 @@ impl PlaybackPreview {
         let mut state = self.shared.state.lock().unwrap();
         state.cache.frames.invalidate(event);
         state.cache.ram.invalidate(event);
+        state.cache.kept.invalidate(event);
         state.cache.revision += 1;
     }
 
@@ -1661,6 +1786,9 @@ impl PlaybackPreview {
             .get::<crate::session::SharedSession>()
             .and_then(|session| session.lock().preview_options().fps)
             .unwrap_or_else(|| rate.as_f64());
+        if range.duration() > rate.frame_duration() {
+            self.shared.works();
+        }
         let mut state = self.shared.state.lock().unwrap();
         let (budget_mib, reserved_gb, explicit) = memory_prefs(resources);
         // The cache follows the observed project revision even when the
@@ -1690,12 +1818,17 @@ impl PlaybackPreview {
             state.cache.revision += 1;
         }
         let reverse = state.demand.as_ref().is_some_and(|d| d.reverse);
+        let gpu = (budget_mib.max(0) as u64) << 20;
+        state.cache.prefs = Some((gpu, reserved_gb, explicit));
         state.cache.sync(
             stage,
             &key,
-            (budget_mib.max(0) as u64) << 20,
+            gpu,
             ram_budget_now(&self.shared, reserved_gb, explicit),
             PlayOrder::playing(time, range, looping, reverse, rate),
+            self.shared
+                .listens
+                .load(std::sync::atomic::Ordering::Relaxed),
         );
         let frame_key = key.frame(time);
         let replaced = !kept_scene && state.demand.as_ref().is_none_or(|d| d.scene.key != key);
@@ -1858,7 +1991,7 @@ impl PlaybackPreview {
                         rate.time_to_frame(range.end),
                     );
                     frame = if skip == 0 {
-                        first + (frame - first).rem_euclid(end - first)
+                        looped(frame, first, end)
                     } else if reverse {
                         end - 1
                     } else {
@@ -2078,6 +2211,9 @@ struct Job {
     reads: FrameReads,
 }
 
+/// So often a frame the card has no memory for is tried, before that is said.
+const NO_MEMORY_TRIES: u32 = 10;
+
 /// Shows the frames that are in RAM: on a thread of its own, or they wait
 /// behind the ones being drawn ahead of them.
 fn upload_worker(
@@ -2100,7 +2236,18 @@ fn upload_worker(
         let same = last.as_ref().filter(|(ram, _)| ram.ptr_eq(&from));
         let slot = match same.and_then(|(_, picture)| picture.upgrade()) {
             Some(picture) => Ok(frame.slot(time, picture)),
-            None => frame.upload(gpu, registry, spares, time),
+            None => {
+                let mut tries = 0;
+                loop {
+                    match frame.upload(gpu, registry, spares, time) {
+                        Err(error) if error == ram::NO_MEMORY && tries < NO_MEMORY_TRIES => {
+                            tries += 1;
+                            std::thread::sleep(Duration::from_millis(100));
+                        }
+                        done => break done,
+                    }
+                }
+            }
         };
         if let Ok(slot) = &slot {
             last = Some((from, Arc::downgrade(&slot.picture)));
@@ -2134,6 +2281,54 @@ fn failed(shared: &Shared, epoch: u64, scene: &Scene, time: Time, error: &str) {
             ctx.request_repaint();
         }
         shared.changed.notify_all();
+    }
+}
+
+/// How often the memory is looked at while no frame is asked for.
+const LOOK_AGAIN: Duration = Duration::from_secs(1);
+
+impl Shared {
+    fn works(&self) {
+        *self.worked.lock().unwrap() = Some(Instant::now());
+    }
+
+    /// Whether the comp plays or the work area is being cached, whoever is in front: what was
+    /// drawn for that stays.
+    fn at_work(&self) -> bool {
+        let worked = *self.worked.lock().unwrap();
+        worked.is_some_and(|at| at.elapsed() < LOOK_AGAIN * 3)
+    }
+
+    /// Waits for something to do. Meanwhile the frames in RAM stay within what the system can
+    /// spare: with each frame asked for they do anyway, but the interface may rest, or BAE be
+    /// behind the program that needs the memory.
+    fn wait<'a>(&'a self, state: MutexGuard<'a, Mailbox>) -> MutexGuard<'a, Mailbox> {
+        let Some((gpu, reserved_gb, explicit)) = state.cache.prefs else {
+            return self.changed.wait(state).unwrap();
+        };
+        if state.cache.ram_budget.bytes() == 0 {
+            return self.changed.wait(state).unwrap();
+        }
+        let (state, rested) = self.changed.wait_timeout(state, LOOK_AGAIN).unwrap();
+        if !rested.timed_out() {
+            return state;
+        }
+        drop(state);
+        let budget = ram_budget_now(self, reserved_gb, explicit);
+        let mut state = self.state.lock().unwrap();
+        let held = state.cache.ram_budget.bytes();
+        if budget < held {
+            let order = state.demand.as_ref().and_then(PlayOrder::of);
+            state.cache.fit(gpu, budget, order);
+            // (The rest may be other viewers', who look themselves.)
+            if state.cache.ram_budget.bytes() < held
+                && let Some(d) = &state.demand
+            {
+                // The green bar.
+                d.repaint.request_repaint();
+            }
+        }
+        state
     }
 }
 
@@ -2222,8 +2417,6 @@ fn render_worker(
     use std::sync::mpsc::{RecvTimeoutError, TryRecvError};
     /// No frame for this long: the renders stopped.
     const RENDERS_STOPPED: Duration = Duration::from_millis(250);
-    /// So often a frame the card has no memory for is tried, before that is said.
-    const NO_MEMORY_TRIES: u32 = 10;
     // One renderer for the whole playback (its pipelines, texture pool and
     // remembered vector images survive edits); sources and effects are
     // registered again when their registries changed.
@@ -2330,6 +2523,15 @@ fn render_worker(
         // The trace adds expressions and the shutter's off-center samples.
         let deps = job.rc.dependencies();
         let reads = Arc::new(job.reads);
+        let hears = |engine: &RenderEngine| {
+            let listens = &shared.listens;
+            if !listens.load(std::sync::atomic::Ordering::Relaxed)
+                && engine.renderer.listens(&job.rc)
+            {
+                listens.store(true, std::sync::atomic::Ordering::Relaxed);
+            }
+        };
+        hears(&engine);
         // A frame kept through an edit: shown again without drawing when its
         // content key is unchanged, dropped when it is not.
         let frame_key = job.scene.key.frame(job.time);
@@ -2568,6 +2770,8 @@ fn render_worker(
                 shared.changed.notify_all();
             }
             Ok(Some((slot, temporal))) => {
+                // (A plug-in may have asked for the first time.)
+                hears(&engine);
                 if same.is_none() {
                     shared
                         .rendered
@@ -2680,9 +2884,7 @@ fn render_worker(
                 }
                 let capture = {
                     let state = shared.state.lock().unwrap();
-                    state.epoch == epoch
-                        && !state.shutdown
-                        && slot.bytes <= state.cache.ram.capacity()
+                    state.epoch == epoch && !state.shutdown && slot.bytes <= state.cache.room()
                 };
                 let (copy, ram) = match same {
                     Some((_, ram)) => (Copy::Same, ram),
@@ -2885,6 +3087,7 @@ fn deliver(
             // From before an edit: this one takes its place.
             cache.ram.remove(&key);
         }
+        cache.kept.make_room(bytes);
         if order.is_none_or(|order| {
             make_room_in_play_order(
                 &mut cache.ram,
@@ -3155,7 +3358,8 @@ fn ram_budget_now(shared: &Shared, reserved_gb: i64, explicit: bool) -> u64 {
             .test_ram_budget
             .load(std::sync::atomic::Ordering::Relaxed);
         if set > 0 {
-            return set;
+            let behind = *shared.test_behind.lock().unwrap();
+            return behind.map_or(set, |behind| behind.allows(set));
         }
         if let Some(sim) = shared.test_memory.lock().unwrap().as_mut() {
             let reserve = preview_reserve(reserved_gb, explicit, Some(sim.installed));
@@ -3195,13 +3399,66 @@ fn ram_budget_now(shared: &Shared, reserved_gb: i64, explicit: bool) -> u64 {
         }
         sample.available = Some(available);
     }
-    governor.allowed(
+    let budget = governor.allowed(
         (reserved_gb, explicit),
         installed,
         sample,
         pressure,
         Instant::now(),
-    )
+    );
+    static AWAY: Mutex<Away> = Mutex::new(Away(None));
+    // (Tests are never behind.)
+    let here = cfg!(test)
+        || shared.at_work()
+        || bae_platform::at_work()
+        || bae_platform::process::is_active();
+    let away = AWAY.lock().unwrap().after(here, Instant::now());
+    let behind = away.zip(free).map(|(away, free)| Behind {
+        away,
+        critical: pressure == bae_platform::memory::Pressure::Critical,
+        installed,
+        free,
+        held: sample.cached,
+        floor: preview_floor(installed),
+    });
+    behind.map_or(budget, |behind| behind.allows(budget))
+}
+
+/// Since when the user has been at another program.
+struct Away(Option<Instant>);
+
+impl Away {
+    /// How long at `now`; `None`: they are `here`, or BAE works for them.
+    fn after(&mut self, here: bool, now: Instant) -> Option<Duration> {
+        self.0 = if here { None } else { self.0.or(Some(now)) };
+        self.0.map(|since| now.saturating_duration_since(since))
+    }
+}
+
+/// BAE behind another program, and the memory of the computer then.
+#[derive(Clone, Copy)]
+struct Behind {
+    away: Duration,
+    /// The system says that there is next to none left.
+    critical: bool,
+    installed: Option<u64>,
+    free: u64,
+    held: u64,
+    floor: u64,
+}
+
+impl Behind {
+    /// `budget`, and once that program needs it no more than leaves it room
+    /// ([`bae_platform::memory::BEHIND`]).
+    fn allows(self, budget: u64) -> u64 {
+        use bae_platform::memory::{BEHIND, room_behind};
+        let least = self.installed.unwrap_or_default() / BEHIND.at_once;
+        if self.away < BEHIND.after && !self.critical && self.free >= least {
+            return budget;
+        }
+        let room = room_behind(self.installed, self.free, self.held, self.floor);
+        budget.min(room.div_ceil(RAM_BLOCK) * RAM_BLOCK)
+    }
 }
 
 /// After it shrank, the RAM preview's budget grows again only this much
@@ -3882,6 +4139,65 @@ mod tests {
             let other = if second % 8 < 4 { 2800 } else { 3200 };
             assert_eq!(budget(second, 4200, other, 6700 - other), first - 1024);
         }
+    }
+
+    /// Behind another program the preview gives memory back once a sixteenth of the computer's
+    /// is all that is free (4 GiB at least), until a twelfth is, or from 3 to 4 GiB on a small
+    /// one; and only after a while, unless there is next to none left.
+    #[test]
+    fn the_preview_makes_room_for_the_program_in_front_after_a_while() {
+        let gib = 1u64 << 30;
+        let (soon, later) = (Duration::from_secs(5), Duration::from_secs(30));
+        let budget = |away, installed, free, held| {
+            let behind = super::Behind {
+                away,
+                critical: false,
+                installed: Some(installed * gib),
+                free,
+                held,
+                floor: super::preview_floor(Some(installed * gib)),
+            };
+            behind.allows(30 * gib)
+        };
+        // 128 GiB: from 8 on, until 10 2/3 are free.
+        assert_eq!(budget(later, 128, 9 * gib, 20 * gib), 21 * gib);
+        let left = budget(later, 128, 6 * gib, 20 * gib);
+        let free = 6 * gib + 20 * gib - left;
+        let enough = 128 * gib / 12;
+        assert!(
+            (enough - super::RAM_BLOCK..=enough).contains(&free),
+            "{free}"
+        );
+        // What was seen last stays: 4 GiB of it here.
+        assert_eq!(budget(later, 128, gib, 5 * gib), 4 * gib);
+        assert_eq!(budget(later, 128, gib, 2 * gib), 2 * gib);
+        // 16 GiB: from 3 on, until 4.
+        assert_eq!(budget(later, 16, 7 * gib / 2, 3 * gib), 7 * gib / 2);
+        assert_eq!(budget(later, 16, 5 * gib / 2, 3 * gib), 3 * gib / 2);
+        // Who comes back within a few seconds finds all of it, unless there was next to none left.
+        assert_eq!(budget(soon, 128, 6 * gib, 20 * gib), 30 * gib);
+        assert_eq!(budget(soon, 16, gib, 3 * gib), 30 * gib);
+        assert!(budget(soon, 128, 3 * gib, 20 * gib) < 20 * gib);
+        assert!(budget(soon, 16, gib / 4, 3 * gib) < gib);
+    }
+
+    #[test]
+    fn the_user_is_away_from_when_another_program_came_to_the_front() {
+        let mut away = super::Away(None);
+        let start = std::time::Instant::now();
+        let at = |s| start + Duration::from_secs(s);
+        assert_eq!(away.after(true, at(0)), None);
+        assert_eq!(away.after(false, at(1)), Some(Duration::ZERO));
+        assert_eq!(away.after(false, at(9)), Some(Duration::from_secs(8)));
+        // They look in, or BAE works for them: from the beginning again.
+        assert_eq!(away.after(true, at(10)), None);
+        assert_eq!(away.after(false, at(12)), Some(Duration::ZERO));
+    }
+
+    #[test]
+    fn a_comp_shorter_than_a_frame_loops_its_one() {
+        assert_eq!([4, 5, 9, 10].map(|f| looped(f, 5, 9)), [8, 5, 5, 6]);
+        assert_eq!([4, 5, 6].map(|f| looped(f, 5, 5)), [5; 3]);
     }
 
     #[test]

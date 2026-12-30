@@ -19,11 +19,18 @@ use crate::vm::{ErrorKind, MAX_NESTED, NativeCall, NativeFn, Vm};
 pub struct HostLib {
     pub globals: HashMap<Atom, Value>,
     pub members: HashMap<(Obj, Atom), Value>,
+    /// Who is asked for what the objects with this prototype do not have (`__lib.missing`): so
+    /// few that looking for one costs a script's other objects nothing.
+    pub asked: Vec<(Obj, Value)>,
 }
 
 impl HostLib {
     pub fn values(&self) -> impl Iterator<Item = &Value> {
-        self.globals.values().chain(self.members.values())
+        let asked = self.asked.iter().map(|(_, f)| f);
+        self.globals
+            .values()
+            .chain(self.members.values())
+            .chain(asked)
     }
 }
 
@@ -58,6 +65,27 @@ pub fn install(vm: &mut Vm) {
             Kind::Indexed(c.arg(1)),
         ));
         Ok(Value::Object(o))
+    });
+    // Who is asked for what the objects with this prototype do not have: `f(object, name)`.
+    method(vm, lib, "missing", 2, |vm, c| {
+        let Value::Object(prototype) = c.arg(0) else {
+            return vm.throw(ErrorKind::Type, "missing needs an object and a function");
+        };
+        vm.host_lib.asked.push((prototype, c.arg(1)));
+        vm.heap.get_mut(prototype).registered = true;
+        Ok(Value::Undefined)
+    });
+    // What scripts are told the class is of the objects with this prototype.
+    method(vm, lib, "named", 2, |vm, c| {
+        let (Value::Object(prototype), Value::String(name)) = (c.arg(0), c.arg(1)) else {
+            return vm.throw(ErrorKind::Type, "named needs an object and a name");
+        };
+        let class = vm.names.class;
+        vm.host_lib
+            .members
+            .insert((prototype, class), Value::String(name));
+        vm.heap.get_mut(prototype).registered = true;
+        Ok(Value::Undefined)
     });
     hidden_global(vm, "__lib", Value::Object(lib));
 

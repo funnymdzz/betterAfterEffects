@@ -15,6 +15,7 @@
 //! commands are described by their `CommandInfo` and need no extra registration.
 
 pub use bae_actions::{Actions, Invocation, ids};
+use bae_model::{UNDO_GROUP, UNDO_LABEL};
 
 /// Metadata of a UI-level action (registered in `bae_app::Registry<ActionInfo>`
 /// under its command id).
@@ -82,6 +83,64 @@ pub fn variant_title<'a>(
         .map(|(_, v)| v.title.as_str())
 }
 
+/// Whether `inv` may change the project: neither the shell's own (a panel, a
+/// file, a notice, undo) nor a dialog's live preview or what BAE does by itself.
+pub(crate) fn may_be_a_step(inv: &Invocation) -> bool {
+    let shells = ["app.", "file.", "help.", "ui.", "window.", "workspace."];
+    let id = inv.id.as_str();
+    let set = |key: &str| inv.params.get(key).is_some_and(|v| v == true);
+    !shells.iter().any(|s| id.starts_with(s))
+        && !matches!(id, ids::UNDO | ids::REDO | ids::REVERT_PREVIEW)
+        && !set(bae_model::PREVIEW)
+        && !set(bae_model::BY_ITSELF)
+        && (inv.params.is_null() || inv.params.is_object())
+}
+
+fn set_param(inv: &mut Invocation, key: &str, value: serde_json::Value) {
+    if inv.params.is_null() {
+        inv.params = serde_json::json!({});
+    }
+    inv.params[key] = value;
+}
+
+/// What the user did once is undone once: `invocations`, asked for by one
+/// click, key or menu command, become one undo step (`group`, else one of their
+/// own when they are more than one). One that names a group already keeps it.
+pub(crate) fn join(invocations: &mut [Invocation], group: Option<bae_model::UndoGroup>) {
+    let alone = |inv: &Invocation| may_be_a_step(inv) && inv.params.get(UNDO_GROUP).is_none();
+    let group = match group {
+        Some(group) => group,
+        None if invocations.iter().filter(|i| alone(i)).count() > 1 => bae_model::UndoGroup::new(),
+        None => return,
+    };
+    for inv in invocations.iter_mut().filter(|i| alone(i)) {
+        set_param(inv, UNDO_GROUP, serde_json::json!(group));
+    }
+}
+
+/// Names the undo step of `invocations` `title` (English), where they do not
+/// say otherwise.
+pub(crate) fn name(invocations: &mut [Invocation], title: &str) {
+    for inv in invocations {
+        if may_be_a_step(inv) && inv.params.get(UNDO_LABEL).is_none() {
+            set_param(inv, UNDO_LABEL, title.into());
+        }
+    }
+}
+
+/// `inv` as part of the undo step `step`: what it runs joins it
+/// ([`step_of`]). The shell's own commands stay as they are.
+pub fn part_of(mut inv: Invocation, step: bae_model::UndoGroup) -> Invocation {
+    join(std::slice::from_mut(&mut inv), Some(step));
+    inv
+}
+
+/// The undo step the action `inv` belongs to: what it runs joins it (a menu
+/// command a script chose, among the script's own changes).
+pub fn step_of(inv: &Invocation) -> Option<bae_model::UndoGroup> {
+    serde_json::from_value(inv.params.get(UNDO_GROUP)?.clone()).ok()
+}
+
 impl ActionInfo {
     pub fn new(title: impl Into<String>) -> Self {
         ActionInfo {
@@ -147,6 +206,7 @@ pub(crate) const SHELL_ACTIONS: &[(&str, &str)] = &[
         "Assign Shortcut to Workspace",
     ),
     (ids::EDIT_WORKSPACES, "Edit Workspaces..."),
+    (ids::IMPORT_FROM_AE, "Import from After Effects..."),
     (ids::OPEN_PANEL, "Open Panel"),
     (ids::CLOSE_PANEL, "Close Panel"),
     (ids::MAXIMIZE_FRAME, "Maximize Panel"),

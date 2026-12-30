@@ -57,6 +57,9 @@ pub(crate) struct ExprProp {
     pub share: Option<Share>,
     /// The source compiled for the Rust fast path, when it is one of its shapes.
     pub fast: Option<crate::expr::fast::Fast>,
+    /// What runs instead in a project on AE's legacy engine, where that reads the source otherwise
+    /// ([`ExprProp::read_by`]).
+    pub older: std::sync::OnceLock<Option<Arc<Older>>>,
     /// Random seed state after `prim` and `attr` (see `expr::seed_prefix`).
     pub seed: u32,
     /// Its value at every time, once an evaluation found it reads nothing
@@ -159,7 +162,31 @@ impl Steady {
     }
 }
 
+/// An expression as the JavaScript engine has to have it to be what AE's legacy engine reads.
+#[derive(Debug)]
+pub(crate) struct Older {
+    source: Arc<str>,
+    fast: Option<crate::expr::fast::Fast>,
+}
+
 impl ExprProp {
+    /// The source to run, and that compiled, in a project on AE's legacy engine (`older`) or not.
+    pub(crate) fn read_by(&self, older: bool) -> (&Arc<str>, Option<&crate::expr::fast::Fast>) {
+        if !older {
+            return (&self.source, self.fast.as_ref());
+        }
+        let read = || {
+            let source = crate::expr::rewrite::from_extendscript(&self.source)?;
+            let fast = crate::expr::fast::Fast::compile(&source);
+            let source = source.into();
+            Some(Arc::new(Older { source, fast }))
+        };
+        match self.older.get_or_init(read) {
+            Some(o) => (&o.source, o.fast.as_ref()),
+            None => (&self.source, self.fast.as_ref()),
+        }
+    }
+
     /// What the property's value is for what the expression sees or gives.
     fn value(&self, shown: Value) -> Value {
         match self.share {
@@ -237,23 +264,24 @@ impl Prop {
                 range: None,
                 share: None,
                 fast: crate::expr::fast::Fast::compile(&e.source),
+                older: Default::default(),
                 seed: crate::expr::seed_prefix(view.path().as_str(), attr),
                 settled: Settled::default(),
             })),
             _ => base?,
         };
-        Some(prop.counting(view, attr).within(view, attr))
+        Some(prop.going(view, attr).within(view, attr))
     }
 
-    /// With the keyframes of an effect's whole-number slider passing through the
-    /// numbers ([`Curve::counting`]).
-    fn counting(self, view: &PrimView<'_>, attr: &str) -> Prop {
+    /// With keyframes going from one to the next as the effect has it
+    /// ([`crate::effect_params::going`]).
+    fn going(self, view: &PrimView<'_>, attr: &str) -> Prop {
         match self {
-            Prop::Curve(curve) if crate::effect_params::counts(view, attr) => {
-                Prop::Curve(Box::new(curve.counting()))
+            Prop::Curve(curve) => {
+                Prop::Curve(Box::new(crate::effect_params::going(view, attr, *curve)))
             }
             Prop::Expr(mut e) => {
-                e.base = e.base.counting(view, attr);
+                e.base = e.base.going(view, attr);
                 Prop::Expr(e)
             }
             other => other,
@@ -475,7 +503,7 @@ fn setting_time(view: &PrimView<'_>, prim_type: &PrimType, attr: &str) -> Option
 }
 
 /// A comp's width and height.
-fn comp_size(comp: &PrimView<'_>) -> (u32, u32) {
+pub(crate) fn comp_size(comp: &PrimView<'_>) -> (u32, u32) {
     let int = |attr, default| {
         setting_f64(comp, &PrimType::COMP, attr)
             .unwrap_or(default)
@@ -525,6 +553,8 @@ pub(crate) struct CompiledComp {
     pub(crate) motion_blur: MotionBlur,
     pub(crate) frame_blending: bool,
     pub(crate) advanced_3d: bool,
+    /// The default camera it keeps ([`crate::kept_camera()`]).
+    pub(crate) default_camera: Option<CameraState>,
     /// Those that did not change are the next compilation's, too.
     pub(crate) layers: Vec<Arc<CompiledLayer>>,
     /// Where each layer is in `layers`.
@@ -539,6 +569,13 @@ type Places = FxHashMap<PrimPath, usize>;
 
 fn places(paths: &[PrimPath]) -> Places {
     paths.iter().cloned().zip(0..).collect()
+}
+
+/// Whether `prop`, of an effect in a comp whose layers are at `places` in `folder`, is a
+/// layer of it that is gone.
+fn names_gone(prop: &Prop, folder: Option<&PrimPath>, places: &Places) -> bool {
+    matches!(prop, Prop::Static(Value::PrimRef(layer))
+        if !places.contains_key(layer) && layer.parent().as_ref() == folder)
 }
 
 /// The prims something is compiled from.
@@ -623,15 +660,23 @@ pub(crate) enum CompiledSource {
 /// pixels are wider than the comp's is squeezed about its anchor point, and
 /// one turned out of the comp's plane turns as it looks.
 #[derive(Clone, Copy)]
-struct SquarePixels {
+pub(crate) struct SquarePixels {
     parent: f64,
     own: f64,
 }
 
 impl SquarePixels {
+    /// Of what a comp of `pixel_aspect` has itself.
+    pub(crate) fn of_comp(pixel_aspect: f64) -> Self {
+        SquarePixels {
+            parent: pixel_aspect,
+            own: pixel_aspect,
+        }
+    }
+
     /// `local`, built from `tf` as if every pixel were square, in pixels
     /// (cameras and lights have no anchor point: `camera`).
-    fn matrix(self, tf: &Transform, local: DMat4, camera: bool) -> DMat4 {
+    pub(crate) fn matrix(self, tf: &Transform, local: DMat4, camera: bool) -> DMat4 {
         if self.parent == 1.0 && self.own == 1.0 {
             return local;
         }
@@ -648,7 +693,7 @@ impl SquarePixels {
     }
 
     /// A direction in the parent's pixels, in square pixels.
-    fn dir(self, d: DVec3) -> DVec3 {
+    pub(crate) fn dir(self, d: DVec3) -> DVec3 {
         DVec3::new(d.x * self.parent, d.y, d.z)
     }
 }
@@ -678,6 +723,10 @@ pub(crate) struct CompiledEffect {
     pub(crate) names: crate::expr::ParamNames,
     /// Its sliders of percentages, by `param:<id>`.
     pub(crate) shares: Vec<(String, Share)>,
+    /// A plug-in renders it ([`crate::EffectParams::is_plugin`]).
+    pub(crate) plugin: bool,
+    /// Its parameters that are a layer, by id ([`crate::EffectParams::layers`]).
+    pub(crate) layers: Vec<(String, bool)>,
     /// The evaluated parameters when none animates: every frame shares them
     /// (1000 layers' effects used to rebuild every parameter map each frame).
     pub(crate) fixed_params: Option<Arc<BTreeMap<String, Value>>>,
@@ -685,6 +734,8 @@ pub(crate) struct CompiledEffect {
     pub(crate) children: Vec<Arc<CompiledPrim>>,
     /// [`bae_model::effect::MASK_ATTR`].
     pub(crate) mask: Option<PrimPath>,
+    /// [`bae_model::effect::OPACITY_ATTR`].
+    pub(crate) opacity: Prop,
     /// What the tokens among `params` stand for stays in memory with them.
     pub(crate) _recorded: Option<Arc<crate::camera_points::Recorded>>,
 }
@@ -703,8 +754,8 @@ pub(crate) struct CompiledPrim {
     pub(crate) selector_expr: Option<Box<ExprProp>>,
 }
 
-/// A comp or layer marker as expressions read it (AE's MarkerKey). Times are
-/// in the owner's time base (comp time / layer time).
+/// A comp or layer marker as expressions read it (AE's MarkerKey). Its time is
+/// in the owner's time base (comp time / layer time), its duration in comp time.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct CompiledMarker {
     pub(crate) time: Time,
@@ -717,8 +768,9 @@ pub(crate) struct CompiledMarker {
     pub(crate) protected_region: bool,
 }
 
-/// The markers of a comp or layer (`<owner>/markers/*`), by time.
-fn compile_markers(stage: &Stage, owner: &PrimPath) -> Arc<[CompiledMarker]> {
+/// The markers of a comp or layer (`<owner>/markers/*`), by time. `stretch`: the layer's,
+/// in percent.
+fn compile_markers(stage: &Stage, owner: &PrimPath, stretch: f64) -> Arc<[CompiledMarker]> {
     let Ok(folder) = owner.child("markers") else {
         return Arc::new([]);
     };
@@ -734,7 +786,7 @@ fn compile_markers(stage: &Stage, owner: &PrimPath) -> Arc<[CompiledMarker]> {
             let time = |a: &str| v.value(a).and_then(|t| t.as_time()).unwrap_or(Time::ZERO);
             Some(CompiledMarker {
                 time: time("time"),
-                duration: time("duration"),
+                duration: Time((time("duration").0 as f64 * stretch.abs() / 100.0).round() as i64),
                 comment: text("comment"),
                 chapter: text("chapter"),
                 url: text("url"),
@@ -967,9 +1019,22 @@ pub fn layer_timing(view: &PrimView<'_>, comp_duration: Time) -> LayerTiming {
         in_point: setting_time(view, t, l::IN_POINT).unwrap_or(Time::ZERO),
         out_point: setting_time(view, t, l::OUT_POINT).unwrap_or(comp_duration),
     };
-    match assumed_end(view) {
+    match shown_end(view) {
         Some(end) if !setting_bool(view, t, l::TIME_REMAP_ENABLED) => timing.ending_at(end),
         _ => timing,
+    }
+}
+
+/// Where layer `layer` ends at the latest without Time Remap: with the comp it
+/// shows, or where [`assumed_end`] says. One of a comp that was made shorter
+/// keeps its in and out points and has them again when the comp is as long
+/// as that (AE 26.2.1).
+pub fn shown_end(layer: &PrimView<'_>) -> Option<Time> {
+    let source = layer.value(l::SOURCE)?.as_prim_ref()?;
+    let item = layer.stage().prim(source)?;
+    match item.is_a(&PrimType::COMP) {
+        true => Some(comp_duration(&item)).filter(|end| *end > Time::ZERO),
+        false => bae_model::asset::interpreted_end(&item),
     }
 }
 
@@ -1010,7 +1075,7 @@ fn compile_comp(stage: &Stage, path: &PrimPath) -> Result<CompiledComp, EvalErro
     }
     comp.deps = comp_deps(path, &comp.layers);
     (comp.has_expressions, comp.has_js_expressions) = expression_flags(&comp.layers);
-    comp.markers = compile_markers(stage, path);
+    comp.markers = compile_markers(stage, path, 100.0);
     Ok(comp)
 }
 
@@ -1075,6 +1140,7 @@ fn compile_settings(stage: &Stage, path: &PrimPath) -> Result<CompiledComp, Eval
         motion_blur,
         frame_blending: setting_bool(&view, ct, c::FRAME_BLENDING),
         advanced_3d: setting_str(&view, ct, "renderer").as_deref() == Some("advanced_3d"),
+        default_camera: crate::kept_camera(&view),
         markers: Arc::new([]),
         layers: Vec::new(),
         deps: Deps::default(),
@@ -1123,6 +1189,17 @@ fn compile_layer_at(
         layer.track_matte_layer = setting_ref(&lv, l::TRACK_MATTE_LAYER).and_then(|p| index_of(&p));
         if layer.track_matte_layer.is_none() {
             layer.track_matte = TrackMatte::None;
+        }
+    }
+    // A layer that is gone is not an effect's choice any more, which is at its default then,
+    // the effect's own layer or none (AE 26.2.1), and is again once the layer is back.
+    let folder = path.parent();
+    for effect in &mut layer.effects {
+        let gone = |p: &Prop| names_gone(p, folder.as_ref(), places);
+        if effect.params.iter().any(|(_, p)| gone(p)) {
+            effect.params.retain(|(_, p)| !gone(p));
+            effect.fixed_params = fixed_params(&effect.params);
+            unresolved = true;
         }
     }
     layer.unresolved = unresolved;
@@ -1233,12 +1310,18 @@ fn recompile_layers(stage: &Stage, comp: &CompiledComp, dirty: &[Dirty]) -> Opti
         let moves = comp.layers.iter().map(|l| now.get(&l.path).copied());
         let moves: Vec<Option<usize>> = moves.collect();
         let grown = paths.iter().any(|p| !was.contains_key(p));
+        let shrunk = moves.contains(&None);
+        // (Its effects read one that went.)
+        let reads_gone = |l: &CompiledLayer| {
+            let mut params = l.effects.iter().flat_map(|e| &e.params);
+            shrunk && params.any(|(_, p)| names_gone(p, Some(&folder), &now))
+        };
         layers = Vec::with_capacity(paths.len());
         for path in &paths {
             let known = was.get(path).map(|&from| &comp.layers[from]);
             let changed = dirty.get(path);
             let kept = known
-                .filter(|l| changed.is_none() && !(grown && l.unresolved))
+                .filter(|l| changed.is_none() && !(grown && l.unresolved) && !reads_gone(l))
                 .and_then(|l| moved(l.clone(), &moves));
             layers.push(match kept {
                 Some(layer) => layer,
@@ -1587,6 +1670,10 @@ fn compile_layer(
             .map(|f| stage.children(&f))
             .unwrap_or_default()
     };
+    // The mask a text goes along, in a project from before its own mode counted: None.
+    let along = (kind == LayerKind::Text && !setting_bool(v, lt, l::TEXT_PATH_MASK_MODE))
+        .then(|| setting_ref(v, l::TEXT_PATH))
+        .flatten();
     let masks = child_prims(l::MASKS)
         .into_iter()
         .filter_map(|mp| {
@@ -1602,7 +1689,10 @@ fn compile_layer(
                     .and_then(Value::as_str)
                     .unwrap_or(mv.name())
                     .to_owned(),
-                mode: setting_str(&mv, mt, mk::MODE).unwrap_or_else(|| "add".into()),
+                mode: match along.as_ref() == Some(&mp) {
+                    true => "none".into(),
+                    false => setting_str(&mv, mt, mk::MODE).unwrap_or_else(|| "add".into()),
+                },
                 inverted: setting_bool(&mv, mt, mk::INVERTED),
                 shape: Prop::read(
                     &mv,
@@ -1643,6 +1733,16 @@ fn compile_layer(
             .into_iter()
             .map(|(id, range)| (bae_model::effect::param_attr(id), Share::new(range)))
             .collect();
+        let plugin =
+            crate::effect_params::effect_params().is_some_and(|defs| defs.is_plugin(&match_name));
+        let mut layers: Vec<(String, bool)> = crate::effect_params::effect_params()
+            .map_or_else(Vec::new, |defs| defs.layers(&match_name))
+            .into_iter()
+            .map(|(id, own)| (format!("{id:04}"), own))
+            .collect();
+        if layers.is_empty() && match_name == "ADBE Layer Control" {
+            layers.push(("0001".to_owned(), true));
+        }
         let share = |name: &str| Some(shares.iter().find(|(attr, _)| attr == name)?.1);
         let mut params: Vec<(String, Prop)> = names
             .iter()
@@ -1672,7 +1772,7 @@ fn compile_layer(
                 }
             }
             if let Some(state) = ev.value(bae_model::effect::STATE_ATTR)
-                && defs.is_plugin(&match_name)
+                && plugin
             {
                 params.push((
                     bae_model::effect::STATE_PARAM.to_string(),
@@ -1680,18 +1780,12 @@ fn compile_layer(
                 ));
             }
         }
-        let fixed_params = params
-            .iter()
-            .map(|(id, p)| match p {
-                Prop::Static(v) => Some((id.clone(), v.clone())),
-                _ => None,
-            })
-            .collect::<Option<BTreeMap<_, _>>>()
-            .map(Arc::new);
         Some(CompiledEffect {
-            fixed_params,
+            fixed_params: fixed_params(&params),
             names: Default::default(),
             shares,
+            plugin,
+            layers,
             name: ev
                 .value(fx::NAME)
                 .and_then(Value::as_str)
@@ -1702,6 +1796,12 @@ fn compile_layer(
                 .and_then(|v| v.as_bool())
                 .unwrap_or(true),
             mask: setting_ref(&ev, bae_model::effect::MASK_ATTR),
+            opacity: Prop::read(
+                &ev,
+                Some(et),
+                bae_model::effect::OPACITY_ATTR,
+                Value::Float(100.0),
+            ),
             params,
             children: stage
                 .children(&ep)
@@ -1795,7 +1895,11 @@ fn compile_layer(
         masks,
         effects,
         layer_styles,
-        markers: compile_markers(stage, v.path()),
+        markers: compile_markers(
+            stage,
+            v.path(),
+            layer_timing(v, comp_duration).stretch_percent(),
+        ),
         trackers,
         fixed_contents: fixed_list(&contents),
         contents,
@@ -2252,7 +2356,9 @@ impl CompiledComp {
 
         // Expressions: memoise them first so long chains stay shallow (see
         // warm_up). Fast-path ones read only their own property: no chains.
-        if js.is_some() && self.has_js_expressions {
+        if let Some(ctx) = js
+            && self.has_js_expressions
+        {
             let mut props: Vec<(usize, &ExprProp)> = Vec::new();
             for (i, l) in self.layers.iter().enumerate() {
                 l.for_each_expr(|e| {
@@ -2269,10 +2375,11 @@ impl CompiledComp {
                 js,
             };
             expr::warm_up(
+                ctx,
                 props.len(),
                 |k| {
                     let (i, e) = props[k];
-                    expr::evaluate(js.expect("js"), &cx_of(i), e);
+                    expr::evaluate(ctx, &cx_of(i), e);
                 },
                 |k| {
                     let (i, e) = props[k];
@@ -2629,6 +2736,7 @@ impl CompiledComp {
             advanced_3d: self.advanced_3d,
             layers: out,
             camera,
+            default_camera: self.default_camera,
             errors: Vec::new(),
             outer: Vec::new(),
             unseen: false,
@@ -2727,8 +2835,7 @@ impl CompiledComp {
                 look_along(square.dir(layer.transform.point_of_interest.vec3(&cx) - tf.position))
             }
             (AutoOrient::Towards, _) if three_d => {
-                let default =
-                    || crate::default_camera(self.width, self.height, self.pixel_aspect).0;
+                let default = || self.default_camera().0;
                 let eye = camera.and_then(|c| world[c]).unwrap_or_else(default);
                 self.towards_camera(i, tf.position, parent_world, eye.w_axis.truncate())
             }
@@ -2977,13 +3084,30 @@ fn sample_mask(m: &CompiledMask, cx: &Cx<'_, '_>) -> EvaluatedMask {
     }
 }
 
+/// What the parameters are at any time, if none of them changes.
+fn fixed_params(params: &[(String, Prop)]) -> Option<Arc<BTreeMap<String, Value>>> {
+    let fixed = params.iter().map(|(id, p)| match p {
+        Prop::Static(v) => Some((id.clone(), v.clone())),
+        _ => None,
+    });
+    fixed.collect::<Option<_>>().map(Arc::new)
+}
+
 fn sample_effect(e: &CompiledEffect, cx: &Cx<'_, '_>) -> EvaluatedEffect {
     let params = match &e.fixed_params {
         Some(fixed) => fixed.clone(),
         None => Arc::new(
             e.params
                 .iter()
-                .map(|(id, p)| (id.clone(), p.sample(cx)))
+                .map(|(id, p)| {
+                    // (A plug-in gets what the expression gives, and does with it what it does.)
+                    let value = if e.plugin {
+                        p.sample(cx)
+                    } else {
+                        sample_drawn(p, cx)
+                    };
+                    (id.clone(), value)
+                })
                 .collect(),
         ),
     };
@@ -2994,6 +3118,24 @@ fn sample_effect(e: &CompiledEffect, cx: &Cx<'_, '_>) -> EvaluatedEffect {
         params,
         children: e.children.iter().map(|c| sample_generic(c, cx)).collect(),
         mask: e.mask.clone(),
+        opacity: (e.opacity.f64(cx) / 100.0).clamp(0.0, 1.0),
+    }
+}
+
+/// `prop` as it is drawn. AE paints with a color as if it had no fourth number (AE 26.2.1: the
+/// fill and stroke of a shape, layer styles, its own effects), and an expression that makes a
+/// color darker makes that one less as well: it stays what the property has without the
+/// expression. Other expressions read all four the expression gives, as in AE.
+fn sample_drawn(prop: &Prop, cx: &Cx<'_, '_>) -> Value {
+    match (prop.sample(cx), prop) {
+        (Value::Color([r, g, b, _]), Prop::Expr(e)) => {
+            let own = match e.base.sample(cx) {
+                Value::Color(own) => own[3],
+                _ => 1.0,
+            };
+            Value::Color([r, g, b, own])
+        }
+        (value, _) => value,
     }
 }
 
@@ -3007,7 +3149,7 @@ fn sample_generic(p: &CompiledPrim, cx: &Cx<'_, '_>) -> EvaluatedPrim {
         attrs: Attrs::new(
             p.attrs
                 .iter()
-                .map(|(n, v)| (n.clone(), v.sample(cx)))
+                .map(|(n, v)| (n.clone(), sample_drawn(v, cx)))
                 .collect(),
         ),
         children: p.children.iter().map(|c| sample_generic(c, cx)).collect(),
@@ -4202,13 +4344,14 @@ impl Evaluator {
                 let prop = index
                     .and_then(|i| compiled.layers[i].find_prop(prim.as_str(), attr))
                     .unwrap_or(fallback);
-                prop.sample(&Cx {
+                let cx = Cx {
                     comp: id,
                     layer: li,
                     ct: time,
                     lt,
                     js: Some(ctx),
-                })
+                };
+                expr::from_the_far_end(ctx, || prop.sample(&cx)).unwrap_or_else(|| prop.sample(&cx))
             })
         });
         (v, result)
@@ -4431,6 +4574,9 @@ impl CompiledLayer {
             .chain(&self.layer_styles)
             .find(|e| e.path.as_str() == prim)
         {
+            if attr == bae_model::effect::OPACITY_ATTR {
+                return Some(&e.opacity);
+            }
             let id = attr.strip_prefix(fx::PARAM_PREFIX)?;
             return e.params.iter().find(|(i, _)| i == id).map(|(_, p)| p);
         }
@@ -4505,6 +4651,7 @@ impl CompiledLayer {
         }
         for e in self.effects.iter().chain(&self.layer_styles) {
             e.params.iter().for_each(|(_, p)| visit(p));
+            visit(&e.opacity);
         }
         let below = self.contents.iter().chain(&self.text_animators);
         // Paint strokes and Puppet pins are below their effect.
@@ -4633,6 +4780,17 @@ impl CompiledLayer {
         }
     }
 
+    /// The point of the layer's own pixels AE takes a path from one layer to another by: a
+    /// path expression that gives another layer's path puts it as far from here as it is from
+    /// there in that layer. (Text and shapes have it at their origin.)
+    pub(crate) fn path_middle(&self, comp: &CompiledComp) -> [f64; 2] {
+        if matches!(self.kind, LayerKind::Text | LayerKind::Shape) {
+            return [0.0; 2];
+        }
+        let (w, h) = self.source_size(comp);
+        [f64::from(w) / 2.0, f64::from(h) / 2.0]
+    }
+
     /// AE's `hasVideo` / `hasAudio`: what the layer's source carries (a pre-comp
     /// has audio when a layer inside it does). `comp_of` finds nested comps.
     pub(crate) fn has_video_audio(
@@ -4671,9 +4829,18 @@ impl CompiledComp {
         Time(((self.frame_rate.frame_duration().0 as f64) / 1024.0).round() as i64)
     }
 
+    /// The default camera (camera space → comp space) and its zoom: the one it
+    /// keeps, else AE's own for its size.
+    fn default_camera(&self) -> (DMat4, f64) {
+        match &self.default_camera {
+            Some(kept) => (kept.world_matrix, kept.zoom),
+            None => crate::default_camera(self.width, self.height, self.pixel_aspect),
+        }
+    }
+
     /// View matrix (comp space → camera space, camera looking along +z) and zoom of the
     /// active camera at comp time `ct`: the topmost enabled camera layer that is active,
-    /// else AE's default camera at (w/2, h/2, −zoom), zoom = width·50/36.
+    /// else the comp's default camera.
     pub(crate) fn camera_at(&self, ct: Time, comp_id: usize, js: Option<&Ctx<'_>>) -> (DMat4, f64) {
         let cam = self.layers.iter().position(|l| {
             l.kind == LayerKind::Camera && l.switches.enabled && l.timing.is_active(ct)
@@ -4699,8 +4866,7 @@ impl CompiledComp {
                 (self.world_at(i, ct, comp_id, js).inverse(), zoom)
             }
             None => {
-                let (world, zoom) =
-                    crate::default_camera(self.width, self.height, self.pixel_aspect);
+                let (world, zoom) = self.default_camera();
                 (world.inverse(), zoom)
             }
         }

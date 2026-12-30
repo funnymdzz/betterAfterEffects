@@ -241,6 +241,7 @@ pub(crate) const ZH: &[(&str, &str)] = &[
     ("Fast Previews", "快速预览"),
     ("Off (Final Quality)", "关（最终品质）"),
     ("Adaptive Resolution", "自适应分辨率"),
+    ("While Playing", "播放时"),
     ("Wireframe", "线框"),
     (
         "Switch Fast Previews to Off (Final Quality)",

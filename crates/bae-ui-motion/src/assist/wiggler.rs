@@ -205,7 +205,8 @@ impl Panel for WigglerPanel {
                 match wiggle_edits(cx.stage, &mut eval, &keys, &self.settings) {
                     Ok(edits) => {
                         self.message = None;
-                        cx.invoke_with("attr.set_many", json!({ "edits": edits }));
+                        // (More than one in a frame, too.)
+                        cx.invoke_with("attr.set_many", json!({ "edits": edits, "exact": true }));
                     }
                     Err(m) => self.message = Some(m),
                 }

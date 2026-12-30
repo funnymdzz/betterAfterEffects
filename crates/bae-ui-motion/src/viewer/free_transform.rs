@@ -10,18 +10,22 @@ use bae_anim::glam::{DMat4, DVec2, DVec3};
 use bae_model::{BezierPath, PrimPath};
 use bae_motion::query::CompInfo;
 use bae_ui::PanelContext;
+use bae_ui::cursor::Shape;
+use bae_ui::icons::Icon;
 use egui::{Color32, CursorIcon, Painter, Pos2, Rect, Stroke, vec2};
 
 use super::overlay::{self, EditablePath};
 use super::path_edit;
 use crate::render::View;
 use crate::session::SharedSession;
+use crate::tools::cursor::Cursor;
 
 /// Screen distance outside the box within which a drag rotates.
 const ROTATE_RING: f32 = 24.0;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Grab {
+    Anchor,
     Move,
     Scale(usize),
     Rotate,
@@ -30,6 +34,7 @@ enum Grab {
 struct Drag {
     grab: Grab,
     start: DVec2,
+    anchor_start: DVec2,
     last_angle: f64,
 }
 
@@ -44,9 +49,12 @@ pub(crate) struct FreeTransform {
     /// Path space → comp space.
     to_comp: DMat4,
     color: Color32,
-    /// Box in path space (min, max) and its center (the transform's anchor).
+    /// Box in path space (min, max) and its movable transform anchor.
     lo: DVec2,
     hi: DVec2,
+    anchor: DVec2,
+    /// It was dragged out of the middle: it stays there until this ends.
+    anchor_moved: bool,
     drag: Option<Drag>,
 }
 
@@ -75,6 +83,7 @@ impl FreeTransform {
             return None;
         }
         let (lo, hi) = bounds(&path.path, &indices);
+        let anchor = (lo + hi) / 2.0;
         Some(FreeTransform {
             prim: path.prim.clone(),
             base: path.path.clone(),
@@ -84,6 +93,8 @@ impl FreeTransform {
             color: path.color,
             lo,
             hi,
+            anchor,
+            anchor_moved: false,
             drag: None,
         })
     }
@@ -116,8 +127,8 @@ impl FreeTransform {
         out
     }
 
-    fn center(&self) -> DVec2 {
-        (self.lo + self.hi) / 2.0
+    pub(super) fn center(&self) -> DVec2 {
+        self.anchor
     }
 
     fn quad(&self, view: &View) -> [Pos2; 4] {
@@ -125,6 +136,9 @@ impl FreeTransform {
     }
 
     fn grab_at(&self, view: &View, pos: Pos2) -> Option<Grab> {
+        if self.screen(view, self.anchor).distance(pos) <= 5.0 {
+            return Some(Grab::Anchor);
+        }
         if let Some(h) = self
             .handles()
             .iter()
@@ -141,14 +155,18 @@ impl FreeTransform {
     }
 
     /// The cursor over the box.
-    pub fn cursor(&self, view: &View, pos: Pos2) -> Option<CursorIcon> {
+    pub fn cursor(&self, view: &View, pos: Pos2) -> Option<Cursor> {
         match self.grab_at(view, pos)? {
-            Grab::Move => Some(CursorIcon::Move),
-            Grab::Scale(0 | 4) => Some(CursorIcon::ResizeNwSe),
-            Grab::Scale(2 | 6) => Some(CursorIcon::ResizeNeSw),
-            Grab::Scale(1 | 5) => Some(CursorIcon::ResizeVertical),
-            Grab::Scale(_) => Some(CursorIcon::ResizeHorizontal),
-            Grab::Rotate => Some(CursorIcon::Alias),
+            Grab::Anchor | Grab::Move => Some(Cursor::System(CursorIcon::Move)),
+            Grab::Scale(0 | 4) => Some(Cursor::System(CursorIcon::ResizeNwSe)),
+            Grab::Scale(2 | 6) => Some(Cursor::System(CursorIcon::ResizeNeSw)),
+            Grab::Scale(1 | 5) => Some(Cursor::System(CursorIcon::ResizeVertical)),
+            Grab::Scale(_) => Some(Cursor::System(CursorIcon::ResizeHorizontal)),
+            Grab::Rotate => Some(Cursor::Own(Shape::Icon {
+                icon: Icon::Rotate,
+                hot: vec2(8.0, 8.0),
+                mark: None,
+            })),
         }
     }
 
@@ -159,6 +177,7 @@ impl FreeTransform {
                 self.drag = Some(Drag {
                     grab,
                     start: self.local(view.to_comp(pos)),
+                    anchor_start: self.anchor,
                     last_angle: 0.0,
                 });
                 true
@@ -185,9 +204,17 @@ impl FreeTransform {
             ));
             DVec2::new(v.x, v.y)
         };
-        let c = (self.lo + self.hi) / 2.0;
+        let c = d.anchor_start;
+        if d.grab == Grab::Anchor {
+            // (Shift holds it to no axis: AE 26.2.1.)
+            self.anchor = d.anchor_start + (p - d.start);
+            self.anchor_moved = true;
+            self.now = self.base.clone();
+            return;
+        }
         // The 2D affine map in path space: x' = m * (x - c) + c + t.
         let (m, t) = match d.grab {
+            Grab::Anchor => unreachable!(),
             Grab::Move => {
                 let mut dv = p - d.start;
                 if shift {
@@ -262,6 +289,10 @@ impl FreeTransform {
             ]
         };
         let apply_t = |v: [f64; 2]| [m[0] * v[0] + m[1] * v[1], m[2] * v[0] + m[3] * v[1]];
+        // One dragged out of the middle stays where it is, wherever the box goes (AE 26.2.1).
+        if !self.anchor_moved {
+            self.anchor = c + t;
+        }
         self.now = self.base.clone();
         for &i in &self.indices {
             self.now.vertices[i] = apply_v(self.base.vertices[i]);
@@ -290,6 +321,8 @@ impl FreeTransform {
             self.now = self.base.clone();
             let (lo, hi) = bounds(&self.base, &self.indices);
             (self.lo, self.hi) = (lo, hi);
+            self.anchor = (lo + hi) / 2.0;
+            self.anchor_moved = false;
         }
         self.to_comp = path.to_comp;
     }
@@ -312,10 +345,12 @@ impl FreeTransform {
             color: self.color,
             lo: DVec2::ZERO,
             hi: DVec2::ZERO,
+            anchor: self.anchor,
+            anchor_moved: self.anchor_moved,
             drag: None,
         };
         let (lo, hi) = match self.drag.as_ref().map(|d| d.grab) {
-            Some(Grab::Rotate) | None => (self.lo, self.hi),
+            Some(Grab::Rotate | Grab::Anchor) | None => (self.lo, self.hi),
             _ => bounds(&self.now, &self.indices),
         };
         let shown = FreeTransform { lo, hi, ..shown };

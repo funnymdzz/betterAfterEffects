@@ -27,6 +27,7 @@ use vello::{FontEmbolden, Glyph, NormalizedCoord};
 
 use crate::fonts::{FontSystem, SharedFonts};
 use crate::layout::{GlyphRun, PositionedGlyph, TextLayout, TextPaint, layout_text};
+use crate::look::{Look, is_plain, look, outline};
 use crate::outline::{glyph_outlines, run_of, wider_than_a_contour};
 
 /// Rasterize a family sample for the Character menu during background warm-up.
@@ -63,23 +64,22 @@ pub fn font_menu_sample(fonts: &mut FontSystem, family: &str, width: u16, height
 /// transform of every glyph run by it, giving what drawing with it encodes)
 /// instead of encoding every character's fill and stroke again. A text with
 /// a fill and a stroke draws each character twice, each a call that parses
-/// the font. `None` with per-character styles or a colour or bitmap font
-/// (Vello bakes the transform into those glyphs' paths).
+/// the font. `None` with per-character styles or characters that are pictures
+/// (Vello bakes the transform into those).
 fn glyph_fragment(text: &TextLayout) -> Option<vello::Scene> {
-    use skrifa::MetadataProvider as _;
-    use skrifa::raw::TableProvider as _;
-    if !text.styles.is_empty() {
+    if !text.styles.is_empty() || text.runs.iter().any(has_own_colors) {
         return None;
-    }
-    for run in &text.runs {
-        let font = skrifa::FontRef::from_index(run.font.data.as_ref(), run.font.index).ok()?;
-        if (font.colr().is_ok() && font.cpal().is_ok()) || !font.bitmap_strikes().is_empty() {
-            return None;
-        }
     }
     let mut scene = vello::Scene::new();
     encode_clipped(&mut scene, text, Affine::IDENTITY, None);
     Some(scene)
+}
+
+/// Whether the run draws characters as pictures in colours of their own (emoji): they are
+/// larger than their outlines.
+fn has_own_colors(run: &GlyphRun) -> bool {
+    let is_picture = |g: &PositionedGlyph| look(run, g.id) == Look::Picture;
+    !is_plain(run) && run.glyphs.iter().any(is_picture)
 }
 
 fn encode_clipped(
@@ -220,7 +220,7 @@ fn encode_batch(
     }
 }
 
-enum Paint<'a> {
+pub(crate) enum Paint<'a> {
     Fill(&'a peniko::Brush),
     Stroke(&'a bae_vector::StrokeStyle, &'a peniko::Brush),
 }
@@ -271,6 +271,64 @@ fn draw(
 }
 
 fn draw_run(
+    scene: &mut vello::Scene,
+    run: &GlyphRun,
+    transform: Affine,
+    glyphs: &[PositionedGlyph],
+    paint: &Paint<'_>,
+) {
+    if is_plain(run) {
+        draw_from_font(scene, run, transform, glyphs, paint);
+        return;
+    }
+    // Vello would take a black and white bitmap of the font for them, and draw nothing.
+    let given = |g: &PositionedGlyph| matches!(look(run, g.id), Look::Outline | Look::Nothing);
+    for glyphs in glyphs.chunk_by(|a, b| given(a) == given(b)) {
+        if !given(&glyphs[0]) {
+            draw_from_font(scene, run, transform, glyphs, paint);
+            continue;
+        }
+        draw_outlines(scene, run, transform, glyphs, paint);
+    }
+}
+
+/// The glyphs by their outlines, which are kept ([`crate::look::outline`]).
+pub(crate) fn draw_outlines(
+    scene: &mut vello::Scene,
+    run: &GlyphRun,
+    transform: Affine,
+    glyphs: &[PositionedGlyph],
+    paint: &Paint<'_>,
+) {
+    let place = |g: &PositionedGlyph| Affine::translate((f64::from(g.x), f64::from(g.y)));
+    let mut draw = |transform: Affine, path: &BezPath| match paint {
+        Paint::Fill(brush) => {
+            scene.fill(peniko::Fill::NonZero, transform, *brush, None, path);
+        }
+        Paint::Stroke(style, brush) => {
+            scene.stroke(&style.to_kurbo(), transform, *brush, None, path);
+        }
+    };
+    if let [one] = glyphs {
+        if let Some(path) = outline(run, one.id) {
+            draw(transform * place(one), &path);
+        }
+        return;
+    }
+    // (In one path, as Vello has the glyphs of a run.)
+    let mut all = BezPath::new();
+    for g in glyphs {
+        if let Some(path) = outline(run, g.id) {
+            all.extend(path.iter().map(|el| place(g) * el));
+        }
+    }
+    if !all.is_empty() {
+        draw(transform, &all);
+    }
+}
+
+/// The glyphs as Vello takes them from the run's font.
+pub(crate) fn draw_from_font(
     scene: &mut vello::Scene,
     run: &GlyphRun,
     transform: Affine,
@@ -354,6 +412,8 @@ pub struct TextSource {
     fragment: Arc<Fragment>,
     /// Characters that blend with each other, drawn as shapes.
     blended: Option<Arc<ShapeSource>>,
+    /// Characters nothing draws, by font ([`crate::look::undrawn`]).
+    undrawn: std::sync::OnceLock<Vec<(String, String)>>,
 }
 
 /// The display list of a text whose characters blend with those before them
@@ -447,6 +507,7 @@ impl TextSource {
             planes: std::sync::OnceLock::new(),
             fragment: Arc::default(),
             blended: blended_scene(&layout).map(|s| Arc::new(ShapeSource::new(Arc::new(s)))),
+            undrawn: std::sync::OnceLock::new(),
             layout,
         }
     }
@@ -589,6 +650,11 @@ impl VectorDraw for TextLayout {
         encode_clipped(scene, self, transform, Some(viewport));
     }
 
+    fn encode_part(&self, scene: &mut vello::Scene, transform: Affine, viewport: Rect) {
+        let part = self.shown_in(transform, viewport, has_own_colors);
+        encode_clipped(scene, &part, transform, Some(viewport));
+    }
+
     fn draw_cpu(&self, ctx: &mut vello_cpu::RenderContext, transform: Affine) {
         draw_cpu(ctx, self, transform);
     }
@@ -709,6 +775,10 @@ impl VectorDraw for PlacedText {
             Some(fragment) => scene.append(fragment, Some(transform)),
             None => self.layout.encode(scene, transform, viewport),
         }
+    }
+
+    fn encode_part(&self, scene: &mut vello::Scene, to_texels: Affine, viewport: Rect) {
+        (self.layout).encode_part(scene, to_texels * self.transform, viewport);
     }
 
     fn draw_cpu(&self, ctx: &mut vello_cpu::RenderContext, to_texels: Affine) {
@@ -1034,6 +1104,14 @@ impl SourceProvider for PlaceholderProvider {
 impl SourceProvider for TextProvider {
     fn id(&self) -> &str {
         crate::TEXT_PROVIDER
+    }
+
+    fn undrawn(&self, content: &CustomContent) -> Option<Vec<(String, String)>> {
+        let layer = content.data.downcast_ref::<EvaluatedLayer>()?;
+        let text = &layer.text.as_ref()?.text;
+        let source = self.text_source(content).ok()?;
+        let undrawn = || crate::look::undrawn(&source.layout, text);
+        Some(source.undrawn.get_or_init(undrawn).clone())
     }
 
     /// The glyphs' filled outlines in layer pixels, for Advanced 3D

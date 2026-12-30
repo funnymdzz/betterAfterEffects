@@ -1,12 +1,13 @@
 //! What the Import File dialog's options offer for the files picked so far, as
-//! in AE: a "<Format> Sequence" check box for a still image (checked when its
-//! name is numbered, "Sequence not available" otherwise); Import As only for
+//! in AE: a "<Format> Sequence" check box for a still image (checked when it is one
+//! of a series, "Sequence not available" for other files); Import As only for
 //! layered Photoshop files. The formats come from `bae-media`, so the dialogs
 //! follow what BAE can import. The Windows dialog asks here for every
 //! selection; the macOS panel gets the format names once.
 
-#[cfg(any(windows, test))]
 use std::path::Path;
+#[cfg(any(windows, test))]
+use std::path::PathBuf;
 
 use bae_media::MediaFormats;
 
@@ -20,18 +21,30 @@ pub struct SequenceCheck {
     /// "PNG Sequence", or "Sequence not available".
     pub label: String,
     pub enabled: bool,
-    /// AE ticks it when a numbered still is selected.
+    /// [`in_series`], when it is the only file selected.
     pub checked: bool,
 }
 
-/// The check box for `first` (none selected: not available).
+/// Whether AE takes the one picture selected for one of a sequence and ticks the box: when
+/// the picture before or after it is there (AE 26.2.1). One with a number in its name and no
+/// such neighbour is a still, and so are several selected together. (AE knows no sequences
+/// of WebP files; here one has to be asked for.)
+pub fn in_series(path: &Path) -> bool {
+    let webp = path
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("webp"));
+    !webp && bae_media::sequence::has_neighbor(path)
+}
+
+/// The check box for the files selected; the first one decides what it is called (none
+/// selected: not available).
 #[cfg(any(windows, test))]
-pub fn sequence_check(formats: &MediaFormats, first: Option<&Path>) -> SequenceCheck {
-    match first.and_then(|p| Some((p, still_format(formats, p)?))) {
+pub fn sequence_check(formats: &MediaFormats, selected: &[PathBuf]) -> SequenceCheck {
+    match (selected.first()).and_then(|p| Some((p, still_format(formats, p)?))) {
         Some((path, name)) => SequenceCheck {
             label: tr("{} Sequence").replace("{}", &name),
             enabled: true,
-            checked: numbered(path),
+            checked: selected.len() == 1 && in_series(path),
         },
         None => SequenceCheck {
             label: tr("Sequence not available").to_owned(),
@@ -59,6 +72,7 @@ pub fn acceptable_extensions(formats: &MediaFormats) -> Vec<String> {
             .iter()
             .map(|s| s.to_string()),
     );
+    all.extend(bae_ui_motion::import::other_extensions().map(str::to_owned));
     all.sort();
     all.dedup();
     all
@@ -78,6 +92,7 @@ pub fn sequence_formats(formats: &MediaFormats) -> Vec<(String, String)> {
                     "tiff" => "TIFF".to_owned(),
                     "exr" => "OpenEXR".to_owned(),
                     "webp" => "WebP".to_owned(),
+                    "tga" => "Targa".to_owned(),
                     _ => e.to_ascii_uppercase(),
                 };
                 (e.to_ascii_lowercase(), name)
@@ -103,30 +118,43 @@ fn extension(path: &Path) -> Option<String> {
         .map(str::to_ascii_lowercase)
 }
 
-/// A file name with a number in it (`shot_0001.png`), like the macOS panel.
-#[cfg(any(windows, test))]
-fn numbered(path: &Path) -> bool {
-    path.file_stem()
-        .and_then(|s| s.to_str())
-        .is_some_and(|s| s.chars().any(|c| c.is_ascii_digit()))
-}
-
 #[cfg(test)]
 mod tests {
-    use std::path::PathBuf;
-
     use super::*;
 
+    /// As After Effects 26.2.1's panel has it for the same files.
     #[test]
-    fn stills_offer_a_named_sequence_checked_when_numbered() {
+    fn stills_offer_a_named_sequence_checked_when_one_of_a_series() {
         let formats = MediaFormats::builtin();
-        let check = |name: &str| sequence_check(&formats, Some(&PathBuf::from(name)));
-        let png = check("shot_0001.png");
-        assert!(png.enabled && png.checked);
-        assert_eq!(png.label, tr("{} Sequence").replace("{}", "PNG"));
-        let still = check("logo.JPG");
-        assert!(still.enabled && !still.checked, "a lone still is one frame");
-        assert_eq!(still.label, tr("{} Sequence").replace("{}", "JPEG"));
+        let dir = tempfile::tempdir().unwrap();
+        let file = |name: &str| dir.path().join(name);
+        for name in [
+            "shot_0001.png",
+            "shot_0002.png",
+            "IMG_7.jpg",
+            "a1.webp",
+            "a2.webp",
+        ] {
+            std::fs::write(file(name), b"").unwrap();
+        }
+        let check = |name: &str| sequence_check(&formats, &[file(name)]);
+        for name in ["shot_0001.png", "shot_0002.png"] {
+            let png = check(name);
+            assert!(png.enabled && png.checked);
+            assert_eq!(png.label, tr("{} Sequence").replace("{}", "PNG"));
+        }
+        // Both selected: two pictures.
+        let both = ["shot_0001.png", "shot_0002.png"].map(file);
+        let both = sequence_check(&formats, &both);
+        assert!(both.enabled && !both.checked);
+        // A picture on its own is a still, whatever it is called.
+        for name in ["logo.JPG", "IMG_7.jpg"] {
+            let still = check(name);
+            assert!(still.enabled && !still.checked, "{name}");
+            assert_eq!(still.label, tr("{} Sequence").replace("{}", "JPEG"));
+        }
+        let webp = check("a1.webp");
+        assert!(webp.enabled && !webp.checked);
         assert_eq!(
             check("plate.0001.exr").label,
             tr("{} Sequence").replace("{}", "OpenEXR")
@@ -136,7 +164,7 @@ mod tests {
             assert!(!c.enabled && !c.checked, "{none}");
             assert_eq!(c.label, tr("Sequence not available"));
         }
-        assert!(!sequence_check(&formats, None).enabled);
+        assert!(!sequence_check(&formats, &[]).enabled);
     }
 
     #[test]
@@ -146,7 +174,8 @@ mod tests {
         let all = acceptable_extensions(&MediaFormats::builtin());
         for ext in [
             "png", "jpg", "tif", "exr", "webp", "psd", "mpg", "vob", "flv", "dv", "ac3", "ape",
-            "w64", "caf", "ogv", "amr", "dts",
+            "w64", "caf", "ogv", "amr", "dts", "fbx", "obj", "glb", "gltf", "json", "csv", "tsv",
+            "mgjson", "ai", "pdf", "aep",
         ] {
             assert!(all.iter().any(|e| e == ext), "{ext} in {all:?}");
         }

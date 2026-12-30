@@ -283,11 +283,23 @@ fn space_on_a_focused_button_presses_it_and_does_not_play() {
 fn position_stopwatch(h: &mut Ui) -> PrimPath {
     let layer = h.state().layers()[0].clone();
     key(h, Modifiers::NONE, Key::P);
+    let at = stopwatch_of_position(h);
+    click_at(h, at);
+    layer
+}
+
+/// Where Position's stopwatch is in the timeline, by its name: between it and the
+/// property's name is the graph's switch once there are keyframes (AE).
+fn stopwatch_of_position(h: &Ui) -> Pos2 {
     let label = timeline_text(h, "Position")
         .unwrap_or_else(|| panic!("P did not reveal Position: {:?}", painted_texts(h)));
-    // The stopwatch is drawn just left of the property name.
-    click_at(h, pos2(label.left() - 12.0, label.center().y));
-    layer
+    h.query_all_by(|n| {
+        n.label()
+            .is_some_and(|l| l.contains("Position") && l.ends_with("Time-Vary Stopwatch"))
+    })
+    .map(|n| n.rect().center())
+    .find(|c| (c.y - label.center().y).abs() < 9.0 && c.x < label.left())
+    .expect("the stopwatch of Position")
 }
 
 fn key_times(h: &Ui, layer: &PrimPath) -> Vec<Time> {
@@ -367,8 +379,8 @@ fn stopwatch_off_removes_all_keyframes_and_undo_restores_them() {
     key(&mut h, Modifiers::ALT | Modifiers::SHIFT, Key::P);
     assert_eq!(key_times(&h, &layer).len(), 2);
     // Clicking the stopwatch again turns animation off (AE: keyframes deleted).
-    let label = timeline_text(&h, "Position").unwrap();
-    click_at(&mut h, pos2(label.left() - 12.0, label.center().y));
+    let at = stopwatch_of_position(&h);
+    click_at(&mut h, at);
     assert!(key_times(&h, &layer).is_empty());
     undo(&mut h);
     assert_eq!(key_times(&h, &layer).len(), 2);
@@ -811,8 +823,9 @@ fn right_click(h: &mut Ui, at: Pos2) {
     settle(h);
 }
 
-/// Right-click in the timeline: under the layers AE's New menu, on the layer
-/// number and label columns the layer menu (#466).
+/// Right-click in the timeline: under the layers and on a layer's number AE's
+/// New menu, and the selection stays; on its label the label menu, and the layer
+/// is selected (clicked in AE 26 on Windows, 2026-12-28; #466 said otherwise).
 #[test]
 fn timeline_right_click_menus() {
     let mut h = comp_with_solid();
@@ -842,12 +855,125 @@ fn timeline_right_click_menus() {
         .into_iter()
         .find(|r| (r.center().y - row.y).abs() < 6.0)
         .expect("layer number");
+    h.state().session().lock().selected_layers.clear();
     right_click(&mut h, number.center());
     let texts = painted_texts(&h);
     assert!(
-        texts.iter().any(|t| t == "Pre-compose..."),
-        "layer menu on #: {texts:?}"
+        texts.iter().any(|t| t == "New") && !texts.iter().any(|t| t == "Pre-compose..."),
+        "New menu on #: {texts:?}"
     );
+    assert!(h.state().session().lock().selected_layers.is_empty());
+    send(
+        &mut h,
+        Event::Key {
+            key: Key::Escape,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers::NONE,
+        },
+    );
+    settle(&mut h);
+    let label = h.get_by_label("Layer 1 “Dark Gray Solid 1” · Label").rect();
+    right_click(&mut h, label.center());
+    let texts = painted_texts(&h);
+    assert!(
+        texts.iter().any(|t| t == "Select Label Group"),
+        "label menu on the label: {texts:?}"
+    );
+    assert_eq!(h.state().session().lock().selected_layers.len(), 1);
+}
+
+/// #2516: the Effect submenu of a layer's right-click menu has the effects of the menu bar,
+/// and puts the one that is chosen on the layer under the pointer, selected before or not.
+#[test]
+fn an_effect_from_the_right_click_menu_of_a_layer() {
+    let mut h = gui_with(Gui::with_app(crate::app_builder().build()));
+    new_comp(&mut h);
+    new_solid(&mut h);
+    new_solid(&mut h);
+    let layers = h.state().layers();
+    assert_eq!(h.state().selected_layers(), [layers[0].clone()]);
+    let below = h.state().layer_names()[1].clone();
+    let entry = |h: &Ui, title: &str| {
+        let all = h.query_all_by_role_and_label(egui::accesskit::Role::Button, title);
+        all.last().unwrap_or_else(|| panic!("no {title}")).rect()
+    };
+    let row = layer_row(&h, &below);
+    right_click(&mut h, row);
+    for submenu in ["Effect", "Blur & Sharpen"] {
+        // (By its text, the last that is painted: the button's name has the arrow in it.)
+        let all = find_texts(&h, |t| t == submenu);
+        let at = all.last().unwrap_or_else(|| panic!("no {submenu}"));
+        click_at(&mut h, at.center());
+        settle(&mut h);
+    }
+    let shown = painted_texts(&h);
+    let of_the_bar: Vec<_> = (h.state().menu_items().into_iter())
+        .filter(|i| i.path == ["Effect", "Blur & Sharpen"])
+        .collect();
+    assert!(of_the_bar.len() > 10, "{}", of_the_bar.len());
+    for item in &of_the_bar {
+        assert!(shown.contains(&item.title), "{} is not there", item.title);
+        let mine = h.query_all_by_role_and_label(egui::accesskit::Role::Button, &item.title);
+        let mine = mine.last().unwrap();
+        use egui_kittest::kittest::NodeT as _;
+        assert_eq!(
+            !mine.accesskit_node().is_disabled(),
+            item.enabled,
+            "{}",
+            item.title
+        );
+    }
+    let blur = entry(&h, "Gaussian Blur").center();
+    click_at(&mut h, blur);
+    settle(&mut h);
+    let effects = |h: &Ui, layer| bae_motion::effect::effects_of(h.state().stage(), layer).len();
+    assert_eq!((effects(&h, &layers[0]), effects(&h, &layers[1])), (0, 1));
+    assert_eq!(h.state().selected_layers(), [layers[1].clone()]);
+    assert!(
+        !painted_texts(&h).contains(&"Blur & Sharpen".to_owned()),
+        "it is still open"
+    );
+}
+
+/// The switches of a layer that are on have a mark in its right-click menu, as in the menu bar.
+#[test]
+fn the_right_click_menu_of_a_layer_marks_the_switches_that_are_on() {
+    let mut h = gui_with(Gui::with_app(crate::app_builder().build()));
+    new_comp(&mut h);
+    new_solid(&mut h);
+    let name = h.state().layer_names()[0].clone();
+    let marked = |h: &mut Ui, title: &str| {
+        use egui_kittest::kittest::NodeT as _;
+        let row = layer_row(h, &name);
+        right_click(h, row);
+        let in_switches = ["Motion Blur", "Shy"].contains(&title);
+        if in_switches {
+            let all = find_texts(h, |t| t == "Switches");
+            click_at(h, all.last().unwrap().center());
+            settle(h);
+        }
+        let (on, at) = {
+            let all = h.query_all_by_role_and_label(egui::accesskit::Role::Button, title);
+            let line = all.last().unwrap_or_else(|| panic!("no {title}"));
+            let state = line.accesskit_node().toggled();
+            let on = state == Some(egui::accesskit::Toggled::True);
+            // The mark is before the text, not over it.
+            let text = find_texts(h, |t| t == title);
+            let room = text.last().unwrap().left() - line.rect().left();
+            assert!(room > 14.0, "{title}: {room}");
+            (on, line.rect().center())
+        };
+        // The line is chosen: the switch is the other way from now on.
+        click_at(h, at);
+        settle(h);
+        on
+    };
+    for title in ["Guide Layer", "3D Layer", "Motion Blur"] {
+        let seen = [(); 3].map(|()| marked(&mut h, title));
+        assert_eq!(seen, [false, true, false], "{title}");
+    }
 }
 
 /// #750: in a small window (down to 640×360 points, a 1000×700 window at

@@ -319,7 +319,7 @@ impl LayerPanel {
             *grid = !*grid;
         }
         // Choose grid and guide options (as in the Composition viewer).
-        crate::viewer::guides::options_button(ui, opts, false);
+        crate::viewer::guides::options_button(ui, opts, None);
         viewer_bar::divider(ui);
         viewer_bar::preview_time(ui, info, time)
     }

@@ -45,7 +45,7 @@ icon = "icons/vignette.svg"         # 可选，只用自己绘制的 SVG
 [[effect]]
 id = "vignette"                     # 必需
 name = "Vignette"                   # 必需
-category = "Stylize"                # "效果和预设"里的分类（英文键）
+category = "Stylize"                # “效果”菜单里的分类，写英文，只能从下面的单子里选
 description = "..."                 # 提示文字，也给 Agent 看
 class = "filter"                    # filter（默认）| generator | transition
 implementation = "wgsl"             # 必需：wgsl（声明式）| native（原生）
@@ -66,6 +66,8 @@ entry = "vignette"                  # 像素式：像素函数名，默认 = id 
 identity_when = "params.amount == 0"  # 成立时跳过效果
 cost = "2 * params.samples"           # 只有很重的效果要写：每个 pass 每像素在 Apple M4 上约多少纳秒，宿主据此分条提交
 ```
+
+`category` 只能写这些，前后不要多空格（界面上按 Adobe 的中文译名显示）：3D Channel（3D 通道）、Audio（音频）、Blur & Sharpen（模糊和锐化）、Channel（通道）、Color Correction（颜色校正）、Distort（扭曲）、Expression Controls（表达式控制）、Generate（生成）、Immersive Video（沉浸式视频）、Keying（抠像）、Matte（遮罩）、Noise & Grain（杂色和颗粒）、Perspective（透视）、Simulation（模拟）、Stylize（风格化）、Text（文本）、Time（时间）、Transition（过渡）、Utility（实用工具）。写了别的也能装，但菜单里会单独多出一个分类，用户找不到；检查工具会提醒，上不了架。
 
 效果的完整 ID（工程里的 `match_name`）是 `<插件 ID>/<效果 ID>`。
 
@@ -96,7 +98,9 @@ read = "ceil(params.radius)"        # 四边都读多少像素；也可以分别
 grows = true                        # 结果按读取范围向外扩展（模糊的典型情况）
 ```
 
-像素式效果只读自己的像素，不能写 `read*`。
+计算式效果如果会从输入图像的任意位置取样，例如曲面映射，可以在 `[effect.roi]` 中设置 `whole_input = true`（默认 `false`）。即使只画一小块输出，宿主也会为效果提供完整的可用输入。此选项不改变输出范围。能确定取样半径时，优先用 `read` 或各方向的读取边距，减少局部重绘的开销。完整示例见 [CRT Screen](../../plugins/market/crt-screen/bae-plugin.toml)。
+
+像素式效果只读自己的像素，不能写 `read*` 或启用 `whole_input`。需要读取其他像素时，使用 `style = "compute"` 并实现对应的计算通道。
 
 ### `[[effect.texture]]` 与 `[[effect.pass]]`（声明式，计算式）
 
@@ -193,7 +197,7 @@ name = "Align Layers to Grid"
 implementation = "script"           # script | native
 entry = "alignToGrid"               # 脚本导出的函数
 schema = "schemas/align-to-grid.json"   # 参数的 JSON Schema（必需）
-menu = "Layer/Transform"
+menu = "Layer/Transform"            # 写了就出现在菜单里；位置都是“动画 ▸ 脚本工具”
 shortcut = { motion = "Ctrl+Alt+G" }    # 按工作区设置默认快捷键
 description = "..."                 # 也是 MCP 工具的说明
 
@@ -201,12 +205,46 @@ description = "..."                 # 也是 MCP 工具的说明
 id = "report-off-grid"
 name = "Report Off-Grid Layers"
 entry = "reportOffGrid"
-menu = "File/Scripts"
 ```
+
+脚本在菜单里的位置由 BAE 定，都在“动画 ▸ 脚本工具”，用户不用到处找。`menu` 写什么路径都一样，旧插件不用改。
 
 命令在命令注册表里的 ID 是 `plugin.<插件 ID>.<命令 ID>`，自动化脚本是 `script.<插件 ID>.<ID>`。
 
+```toml
+[[preset]]                          # 动画预设：出现在“效果和预设”的 * 动画预设 里
+id = "soft-in"
+name = "Soft In"
+file = "presets/soft-in.baepreset"  # BAE 的 .baepreset，或 AE 的 .ffx
+description = "..."
+
+[[template]]                        # 工程模板：用它新建一个工程
+id = "lower-third"
+name = "Lower Third"
+file = "templates/lower-third.baez" # .bae 或 .baez；素材要在里面，用 .baez
+```
+
+只有效果、预设、模板的插件不带代码，安装时不用问用户。
+
 `[[shape_operator]]`、`[[importer]]`、`[[exporter]]`、`[[codec]]`、`[[panel]]`、`[[workspace]]`、`[[keymap]]`、`[[expression_library]]` 的格式见规格 §5.3.8；API 1.0 的宿主会解析它们，但还不加载（给出警告）。
+
+## `[market]`
+
+插件市场里显示的内容，`[plugin]` 里已经有的（名字、一句话说明、作者、许可证）不用重写。
+
+```toml
+[market]
+category = "stylize"                # stylize | blur-sharpen | color | distort | generate | transition |
+                                    # text | motion | template | workflow | other
+tags = ["retro", "print"]           # 还能用哪些词搜到
+cover = "images/cover.png"          # 列表里的图：png、jpg、webp
+screenshots = ["images/1.png"]
+about = "..."                       # 几句话说清楚做什么
+changes = "..."                     # 这一版改了什么
+repository = "https://github.com/example/halftone"
+```
+
+`about` 和 `changes` 的中文写在 `locales/zh-CN.toml` 的 `[market]` 里。
 
 ## `[permissions]`、`[dependencies]`、`[exports]`
 
@@ -251,6 +289,15 @@ amount = "数量"
 
 [command.align-to-grid]
 name = "对齐到网格"
+
+[preset.soft-in]
+name = "柔和进入"
+
+[market]
+about = "……"
+changes = "……"
 ```
+
+插件给自己的东西取中文名，不能改 BAE 已有的词：英文已经有译名的（比如 Radius），用 BAE 的译名。
 
 清单里的英文是默认值，缺少的翻译会退回英文。分类和菜单路径用英文键，界面按 Adobe 官方中文译名显示（`docs/glossary.md`）。

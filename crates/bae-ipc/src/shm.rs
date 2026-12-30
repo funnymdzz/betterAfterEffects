@@ -259,7 +259,7 @@ mod platform {
 
     impl Shm {
         pub fn create(len: usize) -> io::Result<Self> {
-            let name = format!(r"Local\betterAfterEffects-{}", uuid::Uuid::new_v4());
+            let name = format!(r"Local\BAE-{}", uuid::Uuid::new_v4());
             let wide_name = wide(&name);
             // SAFETY: a pagefile-backed section, default security, live UTF-16 name.
             let raw = unsafe {

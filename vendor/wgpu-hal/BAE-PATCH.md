@@ -107,8 +107,23 @@ BAE 建设备时开了 `memory_budget_thresholds.for_resource_creation = 95`（`
 
 报“显存不够”以后怎么办，在 `crates/bae-render/src/renderer.rs` 的 `render`：把留着备用的全还掉，每次少画一半，最多试四次；还不行就停下来，说清是谁占着显存。
 
+16 MB 以下的缓冲不过这道线（`SMALL_BUFFER`）。`create_buffer_init` 这种建好就要写的缓冲，被拒时 wgpu 不是报错，是直接结束程序；而且判断时要加上一整块 128 MB，几百字节的参数也会被拒。假装 2 GB 的卡播放一个大工程，因此两次都崩了。贴图照旧拦着，真正占地方的是它们。
+
 ## DX12：显卡快满时，显存一小块一小块地要
 
 上游一次向系统要 128 到 256 MB 的一大块，再从里面切给各张贴图。一大块里只要还有一张在用，整块都不还：4K60 的导出实际用 1.5 GB，占着 2.9 GB。别的程序占满显卡时，Windows 会把这种大块整个挪到电脑内存里，BAE 之后新要的贴图又落进这些块里，一帧从 0.06 秒变成 10 秒。
 
 改在 `src/dx12/suballocation.rs`：`Allocator` 多了一个每块 32 MB 的分配器（更大的贴图单独一块），`small_memory_blocks(true)` 以后新要的都从它那里来，用完马上还。每块记着自己是谁的，来回切换也还得对。平时仍用大块，因为小块每次重新要更慢。什么时候切换见 `crates/bae-media/src/memory.rs` 的 `small_blocks`。
+
+## DX12：小显卡放不下的，放到电脑内存里
+
+显存不到 3.5 GB 的显卡上，再要就超过额度的 95% 时，不报“显存不够”，而是把这张贴图或缓冲建在电脑内存里（`D3D12_MEMORY_POOL_L0`），显卡隔着总线读写。慢，但画得出来；以前一个 8K 的 32 位工程在 2 GB 的卡上一帧都导不出。
+
+改在 `src/dx12/suballocation.rs` 的 `Allocator` 和 `place`：
+
+- `lend(字节)`：最多借多少。不调用就是 0，和上游一样直接报错；只有 `bae_gpu::small_card` 的电脑会调用，按空闲内存算（`crates/bae-media/src/memory.rs` 的 `to_lend`）。
+- `only_on_the_card(true)`：这个线程先不借，放不下就报错，让渲染先少画一些再来（`crates/bae-render/src/strain.rs`）。
+- `in_computers_memory()`、`made_in_computers_memory()`：借了多少，刚建的这张是不是借的。
+- `budget_at_most(字节)`：把额度当成不超过这么多，用来在大显卡和没有显卡的机器上试。
+
+测试：`crates/bae-render/tests/small_card.rs`（只在 Windows 上跑）。

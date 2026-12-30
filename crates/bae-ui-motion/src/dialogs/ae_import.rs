@@ -324,8 +324,8 @@ pub(crate) const ZH: &[(&str, &str)] = &[
     ("BAE Interchange File", "BAE 交换文件"),
     ("After Effects Project", "After Effects 项目"),
     (
-        "not read from .aep files yet: export the project with the BAE script to bring it over",
-        "暂时不能从 .aep 文件读取：用 BAE 导出脚本导出项目即可带过来",
+        "BAE cannot read this from .aep files yet; it may look different from After Effects",
+        "BAE 暂时读不了 .aep 里的这一项，画面可能和 AE 不一样",
     ),
     ("a blend mode BAE does not know", "BAE 不认识的混合模式"),
     (
@@ -395,6 +395,10 @@ pub(crate) const ZH: &[(&str, &str)] = &[
     (
         "AE does not let scripts read this value (curves, levels…)",
         "AE 不允许脚本读取这个值（曲线、色阶等）",
+    ),
+    (
+        "BAE does not hear this expression yet: the sound is as loud as without it",
+        "音量上的表达式 BAE 暂时听不到：声音和没有这个表达式时一样大",
     ),
     ("property path too long to export", "属性路径太长，没有导出"),
     (

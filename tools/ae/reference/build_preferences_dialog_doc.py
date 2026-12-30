@@ -806,7 +806,7 @@ def build_data() -> dict[str, Any]:
                                     {"value": "centered", "labelZh": "居中", "labelEn": "Centered"},
                                     {"value": "follow_cursor", "labelZh": "跟随光标", "labelEn": "Follow Cursor"},
                                 ],
-                                "preferencesKey": {"section": "Magnification", "key": "Magnification Behavior (0"},
+                                "preferencesKey": {"section": "Magnification", "key": "Magnification Behavior (0=Centered, 1=Follow Cursor) (default=1)"},
                             },
                             {
                                 "id": "magnification_trackpad_scroll",
@@ -818,7 +818,7 @@ def build_data() -> dict[str, Any]:
                                     {"value": "zoom", "labelZh": "缩放", "labelEn": "Zoom"},
                                     {"value": "pan", "labelZh": "平移", "labelEn": "Pan"},
                                 ],
-                                "preferencesKey": {"section": "Magnification", "key": "Magnification Scrolling (0"},
+                                "preferencesKey": {"section": "Magnification", "key": "Magnification Scrolling (0=Zooms, 1=Pans) (default=1)"},
                             },
                         ],
                     },
@@ -2837,8 +2837,68 @@ def render_markdown(data: dict[str, Any]) -> str:
     return "\n".join(lines).rstrip() + "\n"
 
 
+# Keys the first reading did not name, found with After Effects 26.2.1 (2026-12-27, macOS): each control changed in the
+# dialog, the files compared; `docs/interop/ae-settings.md` says how the values are written. "MC Prefs" is the XML file
+# of that name, "Media Cache" is in the registry (macOS: com.Adobe.Common), the rest are sections of the preferences files.
+MORE_KEYS = {
+    "appearance.motion_path_max_keyframes": "Main Pref Section v2/Pref_COMP_PATH_DISPLAY_PRE",
+    "appearance.motion_path_mode": "Main Pref Section v2/Pref_COMP_PATH_DISPLAY_PRE",
+    "appearance.motion_path_time_window": "Main Pref Section v2/Pref_COMP_PATH_DISPLAY_PRE",
+    "appearance.show_tool_tips": "Main Pref Section v2/Pref_TOOL_TIPS",
+    "appearance.use_gradients": "Main Pref Section v2/Enable Gradients",
+    "appearance.use_label_color_for_handles_and_paths": "Item Window Settings/Use Label Color For Paths and Handles",
+    "appearance.use_label_color_for_related_tabs": "Item Window Settings/Use Label Color to colorize Tabs",
+    "appearance.use_system_color_picker": "Main Pref Section v2/Use Adobe Color Picker",
+    "composition.default_spatial_interpolation_linear": "Main Pref Section v2/Pref_DEFAULT_SP_INTERP_LIN",
+    "composition.double_click_comp_layer": "Main Pref Section v2/Comp layers open layer panel",
+    "composition.double_click_footage_layer": "Main Pref Section v2/Footage layers open layer panel",
+    "composition.double_click_paint_roto_opens_layer": "Main Pref Section v2/Adapt layer-opening behavor to tool",
+    "composition.pen_shortcut_toggles_mask_feather": "Tool Palette Settings v4/Pen Shortcut Cycles All Tools",
+    "composition.preserve_constant_vertex_feather_count": "Main Pref Section v2/Pref_USE_SMART_MASK",
+    "composition.switches_affect_nested_comps": "Main Pref Section v2/Pref_SET_QUAL_RECURSIVELY",
+    "composition.synthetic_layers_duration_mode": "Main Pref Section v2/Pref_DEFAULT_SYNTHETIC_OUT_POINT v2",
+    "composition.synthetic_layers_duration_timecode": "Main Pref Section v2/Pref_DEFAULT_SYNTHETIC_OUT_POINT v2",
+    "composition.use_system_shortcut_keys": "Main Pref Section v2/Pref_USE_STD_SYSTEM_SHORTCUTS_v2",
+    "disk.disk_cache_folder_display": "Disk Cache Controls/Folder 7",
+    "disk.media_cache_choose": "Media Cache/FolderPath",
+    "disk.media_cache_database_choose": "Media Cache/DatabasePath",
+    "disk.write_xmp_ids_on_import": "Media Cache/InsertDocIDsOnImport2",
+    "export.enable_prores_hardware_encoding": "MC Prefs/Project.Prefs.EnablehHWAcceleratedProResEncode",
+    "export.preview_output_during_render_queue": "MacOS Video Preview Pref Section/Video Preview During Render",
+    "export.segment_sequences_enabled": "Main Pref Section v2/Pref_LIMIT_FILES_PER_FOLDER v2",
+    "export.segment_video_only_movies_enabled": "Main Pref Section v2/Pref_LIMIT_FILESIZE_K",
+    "import.enable_hardware_accelerated_decoding": "MC Prefs/Project.Prefs.EnablehHWAcceleratedDecode",
+    "import.still_footage_duration_mode": "Main Pref Section v2/Pref_DEFAULT_STILL_OUT_POINT v2",
+    "import.still_footage_duration_timecode": "Main Pref Section v2/Pref_DEFAULT_STILL_OUT_POINT v2",
+    "previews.color_management_quality": "Item Window Settings/Viewer Odd Color Management Quality (0=low, 1=high except for cached preview, 2=high)",
+    "previews.zoom_quality": "Item Window Settings/Viewer Odd Zoom Quality v2 ( 0=low, 1=high except for cached preview, 2=high )",
+    "project.auto_save_folder_display": "Auto Save/Auto Save Folder",
+    "project.dynamic_link_highest_number": "Main Pref Section v2/DynamicLink Server Follows Project Versions",
+    "project.preserve_current_workspace_on_open": "Main Pref Section v2/Maintain current workspace when opening projects",
+    "project.project_template_path_display": "Template Project/Location",
+}
+
+
+def add_more_keys(data: dict) -> None:
+    left = dict(MORE_KEYS)
+    for page in data["pages"]:
+        for group in page["groups"]:
+            for c in group["controls"]:
+                key = left.pop(f"{page['id']}.{c['id']}", None)
+                if key:
+                    section, name = key.split("/", 1)
+                    c["preferencesKey"] = {"section": section, "key": name}
+                if c["type"] == "label_color_entry":
+                    c["nameKey"] = {
+                        "section": "Label Preference Text Section 7",
+                        "key": f"Label Text ID 2 # {c['index']}",
+                    }
+    assert not left, left
+
+
 def main() -> None:
     data = build_data()
+    add_more_keys(data)
     OUT_JSON.parent.mkdir(parents=True, exist_ok=True)
     OUT_JSON.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     OUT_MD.write_text(render_markdown(data), encoding="utf-8")

@@ -135,6 +135,44 @@ pub(super) fn hwnd(window: &Window) -> Option<windows::Win32::Foundation::HWND> 
     }
 }
 
+/// Has BAE's window take the pointer and the keys again. A plug-in's window that waits for an
+/// answer stops that ("modal"), and only the plug-in undoes it: not one that crashed or was
+/// ended meanwhile, after which nothing in BAE could be clicked any more, nor saved.
+#[cfg(windows)]
+pub(super) fn take_input_again(window: &Window) {
+    use windows::Win32::UI::Input::KeyboardAndMouse::{EnableWindow, IsWindowEnabled};
+    use windows::Win32::UI::WindowsAndMessaging::{
+        FindWindowExW, GW_OWNER, GetWindow, GetWindowThreadProcessId, IsWindowVisible,
+    };
+    let Some(ours) = hwnd(window) else {
+        return;
+    };
+    // SAFETY: the window is alive and of this thread; the others are only asked about.
+    unsafe {
+        if IsWindowEnabled(ours).as_bool() {
+            return;
+        }
+        // (BAE's own system dialogs do the same, for as long as they are open.)
+        let mut last = None;
+        while let Ok(dialog) = FindWindowExW(
+            None,
+            last,
+            windows::core::w!("#32770"),
+            windows::core::PCWSTR::null(),
+        ) {
+            let mut process = 0;
+            GetWindowThreadProcessId(dialog, Some(&mut process));
+            let owned = GetWindow(dialog, GW_OWNER).is_ok_and(|owner| owner == ours);
+            if process == std::process::id() && owned && IsWindowVisible(dialog).as_bool() {
+                return;
+            }
+            last = Some(dialog);
+        }
+        tracing::warn!("a plug-in ended and left BAE's window without input: given back");
+        let _ = EnableWindow(ours, true);
+    }
+}
+
 #[cfg(target_os = "android")]
 impl FileDialogs for Native {
     fn pick_project(&mut self) -> Option<PathBuf> {
@@ -174,12 +212,12 @@ impl NativePicker {
 impl bae_ui::files::FilePicker for NativePicker {
     #[cfg(target_os = "macos")]
     fn import(&self, request: &bae_ui::files::OpenRequest) -> bae_ui::files::ImportSelection {
-        super::mac_panels::import(self.parent.as_deref(), &request.title)
+        super::mac_panels::import(self.parent.as_deref(), request)
     }
 
     #[cfg(windows)]
     fn import(&self, request: &bae_ui::files::OpenRequest) -> bae_ui::files::ImportSelection {
-        super::win_import::pick(&request.title, self.parent.as_deref().and_then(hwnd))
+        super::win_import::pick(request, self.parent.as_deref().and_then(hwnd))
     }
 
     #[cfg(any(target_os = "macos", windows))]

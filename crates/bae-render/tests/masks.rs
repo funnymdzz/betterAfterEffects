@@ -1773,3 +1773,139 @@ fn an_effect_limited_to_a_mask_works_inside_it_and_the_mask_does_not_cut_the_lay
         }
     }
 }
+
+/// Effect Opacity (Compositing Options) shows that much of an effect's result over what it
+/// got, mixed premultiplied: fixed, keyed, by an expression, at 0, with the effect limited to a
+/// mask as well, and where the effect takes alpha away. The pixels AE 26.2.1 drew (8-bit,
+/// premultiplied): a red solid with a blue Fill.
+#[test]
+fn effect_opacity_mixes_the_result_with_what_the_effect_got() {
+    let Some(gpu) = gpu() else { return };
+    let mut r = Renderer::new(gpu);
+    let paint = |name: &str, color| {
+        let def = EffectDef {
+            match_name: name.into(),
+            name: name.into(),
+            category: String::new(),
+            plugin: None,
+            params: Vec::new(),
+            thread_safe: true,
+            gpu: true,
+        };
+        Arc::new(Paint(def, color))
+    };
+    r.effects_mut()
+        .register(paint("test.blue", wgpu::Color::BLUE));
+    let fifth = wgpu::Color {
+        r: 0.0,
+        g: 0.0,
+        b: 0.2,
+        a: 0.2,
+    };
+    r.effects_mut().register(paint("test.fifth", fifth));
+    let later = Time::from_seconds(0.4);
+    let mut b = SceneBuilder::new();
+    // What it is, the effect, its opacity, when, and AE's pixels at x = 50 and x = 150.
+    type Row = (&'static str, &'static str, Option<f64>, Time, [[u8; 4]; 2]);
+    let rows: [Row; 8] = [
+        (
+            "Fixed",
+            "test.blue",
+            Some(30.0),
+            Time::ZERO,
+            [[178, 0, 77, 255]; 2],
+        ),
+        (
+            "Zero",
+            "test.blue",
+            Some(0.0),
+            Time::ZERO,
+            [[255, 0, 0, 255]; 2],
+        ),
+        ("Full", "test.blue", None, Time::ZERO, [[0, 0, 255, 255]; 2]),
+        (
+            "Alpha",
+            "test.fifth",
+            Some(50.0),
+            Time::ZERO,
+            [[127, 0, 26, 153]; 2],
+        ),
+        ("Keyed", "test.blue", None, later, [[127, 0, 128, 255]; 2]),
+        (
+            "Expression",
+            "test.blue",
+            Some(100.0),
+            later,
+            [[89, 0, 166, 255]; 2],
+        ),
+        (
+            "Masked",
+            "test.blue",
+            Some(50.0),
+            Time::ZERO,
+            [[127, 0, 128, 255], [255, 0, 0, 255]],
+        ),
+        (
+            "Off",
+            "test.blue",
+            Some(50.0),
+            Time::ZERO,
+            [[255, 0, 0, 255]; 2],
+        ),
+    ];
+    let mut comps = Vec::new();
+    for (name, effect, opacity, ..) in &rows {
+        let length = Time::from_seconds(1.0);
+        let comp = b.comp(name, 200, 100, FrameRate::FPS_25, length).unwrap();
+        let red = [1.0, 0.0, 0.0, 1.0];
+        let layer = b
+            .solid_layer(&comp, &format!("Red{name}"), red, [200, 100], [0.0, 0.0])
+            .unwrap();
+        b.prim(&format!("{}/effects", layer.as_str()), "Folder")
+            .unwrap();
+        let fx = b
+            .prim(&format!("{}/effects/fx", layer.as_str()), "Effect")
+            .unwrap();
+        b.set(&fx, "match_name", Value::String((*effect).into()))
+            .unwrap();
+        let attr = bae_model::effect::OPACITY_ATTR;
+        if let Some(opacity) = opacity {
+            b.set(&fx, attr, Value::Float(*opacity)).unwrap();
+        }
+        match *name {
+            "Keyed" => {
+                for (at, value) in [(0.0, 0.0), (0.8, 100.0)] {
+                    b.key(&fx, attr, Time::from_seconds(at), Value::Float(value))
+                        .unwrap();
+                }
+            }
+            "Expression" => b.expression(&fx, attr, "value / 4 + time * 100").unwrap(),
+            "Masked" => {
+                let left = rect_path(0.0, 0.0, 100.0, 100.0);
+                let limit = b.mask(&layer, "Limit", left, "add").unwrap();
+                b.set(&fx, bae_model::effect::MASK_ATTR, Value::PrimRef(limit))
+                    .unwrap();
+            }
+            "Off" => b.set(&fx, "enabled", Value::Bool(false)).unwrap(),
+            _ => {}
+        }
+        comps.push(comp);
+    }
+    let stage = b.into_stage();
+    let mut eval = AnimEvaluator::new(None);
+    for (comp, (name, _, _, at, ae)) in comps.iter().zip(rows) {
+        let rc = eval.evaluate(&stage, comp, at).unwrap();
+        let frame = r.render_frame(&rc, &RenderRequest::full()).unwrap();
+        assert!(frame.warnings.is_empty(), "{name}: {:?}", frame.warnings);
+        let img = r.read_rgba8(&frame, OutputAlpha::Premultiplied).unwrap();
+        for (x, want) in [50, 150].into_iter().zip(ae) {
+            let i = ((50 * img.width + x) * 4) as usize;
+            let got = &img.data[i..i + 4];
+            let near = |(a, b): (&u8, &u8)| a.abs_diff(*b) <= 1;
+            assert!(
+                got.iter().zip(&want).all(near),
+                "{name} x={x}: BAE {got:?}, AE {want:?}"
+            );
+        }
+    }
+}

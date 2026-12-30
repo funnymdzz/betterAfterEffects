@@ -95,7 +95,7 @@ fn preamble(main: &str, camera: &str, stereo: &str, controls: &str, left: bool) 
          var c = comp({stereo}).layer({controls}).effect('{CONTROLS}');\n\
          var sep = c(3).value / 100 * comp({main}).width;\n\
          var cfg = Math.round(c(2).value);\n\
-         var off = cfg == 2 ? {left_hero} : cfg == 3 ? {right_hero} : {center};\n\
+         var off = cfg == 2 ? {left_hero} : (cfg == 3 ? {right_hero} : {center});\n\
          var x = normalize(m.toWorldVec([1, 0, 0]));\n",
         main = quoted(main),
         camera = quoted(camera),
@@ -122,7 +122,7 @@ fn eye_expressions(
          var r;\n\
          if (c(6).value) {{\n\
          \x20 var to = Math.round(c(7).value);\n\
-         \x20 var d = to == 1 ? 0 : to == 3 ? m.cameraOption.focusDistance.value : length(poi, p);\n\
+         \x20 var d = to == 1 ? 0 : (to == 3 ? m.cameraOption.focusDistance.value : length(poi, p));\n\
          \x20 r = add(p, mul(normalize(sub(poi, p)), d + c(8).value));\n\
          }} else {{\n\
          \x20 r = add(poi, mul(x, off));\n\

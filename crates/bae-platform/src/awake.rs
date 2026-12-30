@@ -3,6 +3,8 @@
 //! down because the app is in the background (macOS' App Nap). The display
 //! may turn off.
 
+use std::sync::atomic::{AtomicUsize, Ordering};
+
 /// The system does not go to sleep by itself while one of these exists.
 #[derive(Debug)]
 #[must_use]
@@ -12,12 +14,27 @@ impl KeepAwake {
     /// `reason` is what the system's power tools show (`pmset -g assertions`,
     /// `powercfg /requests`).
     pub fn new(reason: &str) -> Self {
+        AT_WORK.fetch_add(1, Ordering::Relaxed);
         let request = system::Request::new(reason);
         if request.is_none() {
             tracing::warn!("the system may go to sleep during: {reason}");
         }
         Self(request)
     }
+}
+
+impl Drop for KeepAwake {
+    fn drop(&mut self) {
+        AT_WORK.fetch_sub(1, Ordering::Relaxed);
+    }
+}
+
+/// How many there are.
+static AT_WORK: AtomicUsize = AtomicUsize::new(0);
+
+/// Whether BAE works without the user right now: it renders something.
+pub fn at_work() -> bool {
+    AT_WORK.load(Ordering::Relaxed) > 0
 }
 
 #[cfg(target_os = "macos")]

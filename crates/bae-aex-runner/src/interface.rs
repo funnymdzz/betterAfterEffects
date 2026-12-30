@@ -170,3 +170,34 @@ fn suites_are_given_as_ae_gives_them() {
         assert_eq!(ours, ae, "{}", String::from_utf8_lossy(name));
     }
 }
+
+/// The functions in a version's table take what they take in the bindings: numbers of the same
+/// size, in the same places.
+#[test]
+fn a_versions_functions_take_what_they_take_in_ae() {
+    let (mut wrong, mut compared) = (Vec::new(), 0);
+    for (suite, shapes) in SUITES.iter().zip(crate::suite_table::shapes()) {
+        let Some(table) = crate::host::given(suite.name, suite.version) else {
+            continue;
+        };
+        for (slot, wanted) in shapes.into_iter().enumerate() {
+            // SAFETY: the suite of that version has that many functions.
+            let function = unsafe { *table.cast::<usize>().add(slot) };
+            let Some(has) = crate::shape::at(function) else {
+                continue;
+            };
+            compared += 1;
+            // (One that takes nothing answers the same whatever it is asked.)
+            if has != wanted && has.len() > 1 {
+                wrong.push(format!(
+                    "{} {} {}: takes {has:?}, not {wanted:?}",
+                    String::from_utf8_lossy(suite.name),
+                    suite.version,
+                    FUNS[usize::from(suite.fns[slot])].name
+                ));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+    assert!(compared > 500, "only {compared} were looked at");
+}

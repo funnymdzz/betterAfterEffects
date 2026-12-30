@@ -708,6 +708,57 @@ fn a_reloaded_file_is_read_again_by_every_renderer() {
     assert_eq!(pixel(&mut playback, 1), blue);
 }
 
+/// A file that cannot be read, and then it can (the decoder it needs was installed): a
+/// renderer nobody tells draws it from then on, the project as it was. That of the frames
+/// for agents had kept the colour bars.
+#[cfg(feature = "media")]
+#[test]
+fn a_file_that_can_be_read_later_is_drawn() {
+    let Some(gpu) = gpu() else { return };
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("plate.png");
+    std::fs::write(&path, b"not a picture").unwrap();
+    let mut comp = RenderComp::new(p("/comps/main"), 2, 2);
+    comp.layers.push(RenderLayer::new(
+        p("/comps/main/layers/plate"),
+        LayerContent::Footage(bae_render::FootageRef {
+            asset: p("/assets/plate"),
+            name: "plate".into(),
+            psd_layer: None,
+            file_revision: 0,
+            file: Some(path.clone()),
+            size: Some([2, 2]),
+            alphabetical: false,
+            range: None,
+            source_time: Time::ZERO,
+            sequence: None,
+            blend: None,
+            pass: None,
+            proxy_of: None,
+            color: Default::default(),
+        }),
+    ));
+    let mut renderer = Renderer::new(gpu);
+    let draw = |r: &mut Renderer| {
+        let frame = r.render_frame(&comp, &RenderRequest::full()).unwrap();
+        let first = r.read_rgba8(&frame, OutputAlpha::Straight).unwrap().data[..4].to_vec();
+        (first, frame.warnings.is_empty())
+    };
+    let blue = [0, 0, 255, 255].to_vec();
+    let (bars, well) = draw(&mut renderer);
+    assert!(bars != blue && !well);
+    let picture = bae_gpu::transfer::ImageData {
+        width: 2,
+        height: 2,
+        format: bae_gpu::wgpu::TextureFormat::Rgba8Unorm,
+        bytes_per_row: 8,
+        data: blue.repeat(4),
+    };
+    bae_render::png_out::write_rgba8(&path, &picture).unwrap();
+    renderer.media_library().invalidate(&path);
+    assert_eq!(draw(&mut renderer), (blue, true));
+}
+
 /// A movie decodes at half size at Half resolution (each texel two layer
 /// pixels) and lands where it does at Full.
 #[cfg(all(feature = "media", any(target_vendor = "apple", windows)))]
@@ -1187,8 +1238,10 @@ fn float_arithmetic_preserves_hdr_and_negative_values() {
         let got = bae_render::testing::read_pixels(&gpu, &image).unwrap()[0];
         let want = blend_reference::pixel(mode, s, 1., b, req.depth, 0.);
         for i in 0..4 {
+            // (0.75 divided by next to nothing is 412317, where floats are 0.03 apart.)
+            let near = (want[i].abs() * 1e-6).max(0.001);
             assert!(
-                (got[i] - want[i]).abs() < 0.001,
+                (got[i] - want[i]).abs() < near,
                 "{mode}: {got:?} vs {want:?}"
             );
         }
@@ -1251,6 +1304,60 @@ fn viewers_apply_the_display_transform() {
     );
     renderer.set_display_transform(None);
     assert_eq!(shown(&mut renderer), raw);
+}
+
+/// A display nobody has drawn for: its first frame came out unconverted, and the viewer kept it as
+/// a frame of that display (seen when OCIO was switched on in Project Settings). A thread that
+/// draws compiles what it needs; the UI thread's frames are incomplete until it is there.
+#[test]
+fn the_first_frame_for_a_display_has_its_colours() {
+    use bae_color::{ColorOp, ColorTransform, TransferFunction};
+    let Some(gpu) = gpu() else { return };
+    let mut renderer = Renderer::new(gpu.clone());
+    let mut comp = RenderComp::new(p("/comps/main"), 16, 16);
+    comp.layers = vec![bae_render::RenderLayer::new(
+        p("/comps/main/layers/grey"),
+        bae_render::LayerContent::Solid {
+            color: [0.5, 0.5, 0.5, 1.0],
+            width: 16,
+            height: 16,
+        },
+    )];
+    let draw = |renderer: &mut Renderer| {
+        let alpha = OutputAlpha::Premultiplied;
+        let (frame, target) = renderer
+            .render_frame_output(&comp, &RenderRequest::full(), None, alpha, None)
+            .unwrap();
+        let pixels = bae_gpu::transfer::read_texture(&gpu, target.view().texture()).unwrap();
+        (frame, i32::from(pixels.pixel(8, 8)[0]))
+    };
+    assert!((draw(&mut renderer).1 - 128).abs() <= 1);
+    // (Pipelines are shared: a transform of another structure for each thread.)
+    let mut quarter = ColorTransform::default();
+    quarter.push(ColorOp::Clamp {
+        min: 0.0,
+        max: 0.25,
+    });
+    renderer.set_display_transform(Some(&quarter));
+    let (frame, grey) = draw(&mut renderer);
+    assert!(!frame.incomplete && (grey - 64).abs() <= 1, "{grey}");
+
+    let mut dark = quarter.clone();
+    dark.push(ColorOp::Decode(TransferFunction::Srgb));
+    renderer.set_display_transform(Some(&dark));
+    bae_render::set_interactive_thread(true);
+    let started = std::time::Instant::now();
+    let (first, _) = draw(&mut renderer);
+    let mut last = (first.incomplete, 0);
+    while last.0 && started.elapsed().as_secs() < 20 {
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        let (frame, grey) = draw(&mut renderer);
+        assert!(!frame.incomplete || frame.content_key.is_none());
+        last = (frame.incomplete, grey);
+    }
+    bae_render::set_interactive_thread(false);
+    assert!(first.incomplete && first.content_key.is_none());
+    assert!(!last.0 && (last.1 - 13).abs() <= 1, "{last:?}");
 }
 
 /// Layer > Quality > Sampling against AE 26.2.1: an 8×4 step image (0 0 0 255
@@ -1375,6 +1482,75 @@ fn missing_and_unreadable_footage_draws_colour_bars() {
         // The item's size, not the comp's.
         assert_eq!(img.px(75, 10)[3], 0);
         assert_eq!(img.px(10, 38)[3], 0);
+    }
+}
+
+/// The GPU works the bars out: each pixel is the one of `color_bars`, whatever part of them
+/// shows, with the item's name over them. Nothing as large as the item is kept.
+#[test]
+fn colour_bars_are_worked_out_for_what_shows() {
+    use bae_render::bars::{ColorBars, Label, color_bars};
+    use bae_render::{CustomContent, LayerSource, RenderError, SourceProvider, WorkFormat};
+    let Some(gpu) = gpu() else { return };
+    struct Named([u32; 2], Label);
+    impl SourceProvider for Named {
+        fn id(&self) -> &str {
+            "test.bars"
+        }
+        fn source(&self, _: &CustomContent) -> Result<Arc<dyn LayerSource>, RenderError> {
+            Ok(Arc::new(ColorBars::new(self.0, Some(self.1.clone()))))
+        }
+    }
+    let name = Label {
+        size: [37, 21],
+        coverage: (0..37 * 21).map(|i| (i * 7 % 256) as u8).collect(),
+    };
+    let shown = [160, 90];
+    for size in [[640, 360], [1921, 1083], [161, 97], [5000, 2813]] {
+        let bars = color_bars(size, Some(&name));
+        let mut r = Renderer::new(gpu.clone());
+        let provider = Named(size, name.clone());
+        r.providers_mut().register(Arc::new(provider));
+        let far = [size[0] - shown[0], size[1] - shown[1]];
+        for (depth, format) in [
+            (BitDepth::Bpc8, WorkFormat::Rgba16Float),
+            (BitDepth::Float32, WorkFormat::Rgba32Float),
+        ] {
+            for from in [[0, 0], [far[0] / 2, far[1] * 3 / 4], far] {
+                let mut comp = RenderComp::new(p("/comps/main"), shown[0], shown[1]);
+                let content = CustomContent {
+                    provider: "test.bars".into(),
+                    prim: p("/assets/clip"),
+                    size: Some(size),
+                    hash: 1,
+                    data: Arc::new(()),
+                };
+                let layer = p("/comps/main/layers/clip");
+                let mut layer = RenderLayer::new(layer, LayerContent::Custom(content));
+                layer.transform = DAffine2::from_translation(-DVec2::from(from.map(f64::from)));
+                comp.layers.push(layer);
+                let request = RenderRequest {
+                    depth,
+                    format,
+                    ..RenderRequest::full()
+                };
+                let img = render(&mut r, &comp, &request, OutputAlpha::Straight);
+                for y in 0..shown[1] {
+                    for x in 0..shown[0] {
+                        let of = bars[((y + from[1]) * size[0] + x + from[0]) as usize];
+                        assert_eq!(
+                            img.px(x, y),
+                            of,
+                            "{size:?} {depth:?} from {from:?}: {x}, {y}"
+                        );
+                    }
+                }
+            }
+        }
+        // (Any source of up to 2048 × 2048 is drawn whole.)
+        let bytes = r.pool_stats().bytes;
+        let large = size[0] * size[1] > 2048 * 2048;
+        assert!(!large || bytes < 16 << 20, "{size:?}: {bytes} bytes");
     }
 }
 
@@ -1650,9 +1826,9 @@ fn collapsed_2d_precomps_show_what_lies_outside_them() {
 }
 
 /// What lies under a layer that fills the picture with opaque pixels is not
-/// drawn, and the picture is the same to the last bit: covers of every kind at
-/// random places and resolutions, against the same one with an effect nobody
-/// knows, which covers nothing.
+/// drawn, and the picture is the same to the last bit as with all of it drawn
+/// ([`RenderRequest::whole_layers`]): covers of every kind at random places and
+/// resolutions, and some that look like one and are none.
 #[cfg(feature = "media")]
 #[test]
 fn leaving_out_covered_layers_changes_no_pixel() {
@@ -1696,10 +1872,31 @@ fn leaving_out_covered_layers_changes_no_pixel() {
         enabled: true,
         params: Vec::new(),
     };
-    let mut r = Renderer::new(gpu.clone());
-    let mut left_out = [0; 3];
-    for case in 0..400 {
-        let kind = random(3) as usize;
+    // (Each picture is drawn: one kept from the same case before says nothing of what it left out.)
+    let mut r = Renderer::with_config(
+        gpu.clone(),
+        bae_render::RendererConfig {
+            frame_cache_bytes: 0,
+            layer_cache: false,
+            ..Default::default()
+        },
+    );
+    let kinds = [
+        "a solid",
+        "a picture",
+        "a pre-comp, its ground on top",
+        "a pre-comp, its ground at the bottom",
+        "one in another",
+        // These hide nothing.
+        "its ground lets half through",
+        "its ground has a mode",
+        "a hole above its ground",
+        "a mode of its own",
+    ];
+    const COVERS: usize = 5;
+    let mut left_out = [0; 9];
+    for case in 0..1800 {
+        let kind = random(9) as usize;
         let which = random(4) as usize;
         let size @ [w, h] = sizes[which];
         let colour = [0.2, 0.7, 0.4, 1.0];
@@ -1708,12 +1905,31 @@ fn leaving_out_covered_layers_changes_no_pixel() {
             0 => {}
             1 => cover.content = files[which].clone(),
             _ => {
-                let mut inner = RenderComp::new(p("/comps/inner"), w, h);
-                inner.layers = vec![
-                    solid("a", colour, size, [0., 0.]),
-                    solid("b", [1.; 4], [9, 9], [3., 3.]),
-                ];
-                cover.content = LayerContent::Comp(Arc::new(inner));
+                let nest = |name: &str, layers| {
+                    let mut inner = RenderComp::new(p(&format!("/comps/{name}")), w, h);
+                    inner.layers = layers;
+                    LayerContent::Comp(Arc::new(inner))
+                };
+                let mut ground = solid("a", colour, size, [0., 0.]);
+                let mut small = solid("b", [1.; 4], [9, 9], [3., 3.]);
+                let thin = solid("c", [0.9, 0.3, 0.1, 0.4], [21, 11], [5.5, 1.3]);
+                match kind {
+                    5 => ground.opacity = 0.5,
+                    6 => ground.blend_mode = BlendMode::Multiply,
+                    7 => small.blend_mode = BlendMode::SilhouetteAlpha,
+                    8 => cover.blend_mode = BlendMode::Multiply,
+                    _ => {}
+                }
+                let layers = match kind {
+                    2 => vec![ground, small],
+                    _ => vec![small, thin.clone(), ground],
+                };
+                cover.content = nest("inner", layers);
+                if kind == 4 {
+                    let mut whole = solid("d", colour, size, [0., 0.]);
+                    whole.content = cover.content.clone();
+                    cover.content = nest("outer", vec![thin, whole]);
+                }
             }
         }
         // Around the size that just fills the frame.
@@ -1755,24 +1971,31 @@ fn leaving_out_covered_layers_changes_no_pixel() {
             ][usize::from(float)],
             ..Default::default()
         };
-        let mut draw = |comp: &RenderComp| {
-            let frame = r.render_frame(comp, &request).unwrap();
+        let mut draw = |whole_layers: bool| {
+            let request = RenderRequest {
+                whole_layers,
+                ..request
+            };
+            let frame = r.render_frame(&comp, &request).unwrap();
             let pixels = bae_render::testing::read_pixels(&gpu, &frame.image).unwrap();
             // (The layer below says that nobody knows its effect.)
             (pixels, frame.warnings.is_empty())
         };
-        let (pixels, covered) = draw(&comp);
-        comp.layers[1].effects = vec![effect("CINEMA 4D Effect")];
-        let (whole, nothing_left_out) = draw(&comp);
-        assert!(!nothing_left_out);
+        let (pixels, covered) = draw(false);
+        let (whole, nothing_drawn_below) = draw(true);
+        assert!(!nothing_drawn_below);
         let off = pixels.iter().zip(&whole).position(|(a, b)| a != b);
         assert!(
             off.is_none(),
-            "case {case}, kind {kind}: {size:?} {scale:?} {at:?} {request:?}: {off:?} {:?} {:?}",
+            "case {case}, {}: {size:?} {scale:?} {at:?} {request:?}: {off:?} {:?} {:?}",
+            kinds[kind],
             pixels[off.unwrap()],
             whole[off.unwrap()],
         );
         left_out[kind] += usize::from(covered);
     }
-    assert!(left_out.iter().all(|&n| n > 20), "{left_out:?}");
+    let (covers, others) = left_out.split_at(COVERS);
+    eprintln!("left out: {left_out:?}");
+    assert!(covers.iter().all(|&n| n > 20), "{left_out:?}");
+    assert_eq!(others, [0; 4], "{left_out:?}");
 }

@@ -13,6 +13,7 @@ use crate::attr::{Expression, Keyframe};
 use crate::child_order::Place;
 use crate::command::{Command, CommandError, CommandRegistry};
 use crate::error::ModelError;
+use crate::event::EditNote;
 use crate::ids::SublayerId;
 use crate::op::Op;
 use crate::path::PrimPath;
@@ -340,14 +341,18 @@ impl Command for RenamePrim {
     fn run(&self, tx: &mut Transaction<'_>, p: Self::Params) -> Result<PathOutput, CommandError> {
         let parent = p.path.parent().ok_or(ModelError::RootNotEditable)?;
         let to = parent.child(&p.name).map_err(ModelError::from)?;
+        // (One without a `name` goes by its path's last part.)
+        let old = shown_name(tx, &p.path);
         move_everywhere(tx, &p.path, &to, None)?;
+        let new = shown_name(tx, &to);
+        renamed(tx, &to, &old, &new)?;
         Ok(PathOutput { path: to })
     }
 }
 
-/// What a rename made with `attr.set` brings along in the same command:
-/// AE rewrites the expressions that named the old name. The model reads no
-/// expressions, so the app installs it ([`set_rename_follower`]).
+/// What a rename made with `attr.set` or `prim.rename` brings along in the
+/// same command: AE rewrites the expressions that named the old name. The model
+/// reads no expressions, so the app installs it ([`set_rename_follower`]).
 pub trait RenameFollower: Send + Sync {
     /// `path` was renamed from `old` to `new` in `tx`.
     fn renamed(
@@ -357,23 +362,45 @@ pub trait RenameFollower: Send + Sync {
         old: &str,
         new: &str,
     ) -> Result<(), CommandError>;
+
+    /// Whether the expression of an attribute has an error.
+    fn fails(&self, stage: &crate::Stage, path: &PrimPath, attr: &str) -> bool;
 }
 
 static RENAME_FOLLOWER: std::sync::RwLock<Option<std::sync::Arc<dyn RenameFollower>>> =
     std::sync::RwLock::new(None);
 
-/// Installs what follows a rename made with `attr.set` (process-wide).
+/// Installs what follows a rename (process-wide).
 pub fn set_rename_follower(follower: std::sync::Arc<dyn RenameFollower>) {
     *RENAME_FOLLOWER.write().unwrap_or_else(|e| e.into_inner()) = Some(follower);
 }
 
+pub(crate) fn rename_follower() -> Option<std::sync::Arc<dyn RenameFollower>> {
+    let follower = RENAME_FOLLOWER.read().unwrap_or_else(|e| e.into_inner());
+    follower.clone()
+}
+
 /// A prim's name as expressions see it: its `name`, else its path name.
-fn shown_name(tx: &Transaction<'_>, path: &PrimPath) -> String {
+pub fn shown_name(tx: &Transaction<'_>, path: &PrimPath) -> String {
     tx.stage()
         .prim(path)
         .and_then(|v| v.value("name").and_then(Value::as_str).map(str::to_owned))
         .filter(|n| !n.is_empty())
         .unwrap_or_else(|| path.name().to_owned())
+}
+
+/// `path`, called `old` until now, is called `new`: what follows that. Commands that rename
+/// call it by themselves; for one that puts a name back in another way (a rollback).
+pub fn renamed(
+    tx: &mut Transaction<'_>,
+    path: &PrimPath,
+    old: &str,
+    new: &str,
+) -> Result<(), CommandError> {
+    match rename_follower() {
+        Some(follower) if old != new => follower.renamed(tx, path, old, new),
+        _ => Ok(()),
+    }
 }
 
 pub struct SetAttr;
@@ -405,19 +432,22 @@ impl Command for SetAttr {
         tx.ensure_spec(&p.path)?;
         tx.apply(Op::SetValue {
             path: p.path.clone(),
-            attr: p.attr,
+            attr: p.attr.clone(),
             value: Some(p.value),
         })?;
-        let follower = RENAME_FOLLOWER
-            .read()
-            .unwrap_or_else(|e| e.into_inner())
-            .clone();
-        if let (Some((old, new)), Some(follower)) = (rename, follower)
-            && old != new
-        {
-            follower.renamed(tx, &p.path, &old, &new)?;
+        let shown = tx.stage().prim(&p.path);
+        let keyframes = shown.and_then(|v| Some(v.attr(&p.attr)?.keyframes.len()));
+        if let Some(keyframes) = keyframes.filter(|n| *n > 0) {
+            tx.note(EditNote::Animated {
+                path: p.path.clone(),
+                attr: p.attr,
+                keyframes,
+            });
         }
-        Ok(())
+        match rename {
+            Some((old, new)) => renamed(tx, &p.path, &old, &new),
+            None => Ok(()),
+        }
     }
 }
 
@@ -668,7 +698,9 @@ pub fn move_opinions(
         None => spec.attrs.keys().map(|n| n.to_string()).collect(),
     };
     for name in names {
-        let a = spec.attrs[&name].clone();
+        // (Only an expression, over a value there: with that value.)
+        let whole = tx.stage().made_whole(from, path, &name);
+        let a = whole.unwrap_or_else(|| spec.attrs[&name].clone());
         tx.apply_to(
             to,
             Op::SetAttr {

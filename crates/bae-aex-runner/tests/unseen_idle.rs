@@ -7,6 +7,7 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use bae_aex_host::ipc::PluginScript;
 use bae_aex_host::windows;
 use bae_model::PrimPath;
 use bae_plugin::{AppEffectRegistries, Notices};
@@ -83,7 +84,7 @@ fn what_is_asked_in_idle_time_waits_for_the_user() {
     let mut idle = || {
         stamp += 1;
         let began = Instant::now();
-        let script = &mut |_: &str, _: &str| (Err("no scripts here".to_owned()), 0);
+        let script = &mut |_: &str, _: &PluginScript| (Err("no scripts here".to_owned()), 0);
         bae_aex::effect::idle(None, stamp, script);
         began.elapsed()
     };

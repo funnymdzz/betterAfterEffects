@@ -14,7 +14,7 @@
 ## 发布前要做
 
 - [x] **更新记录和发布说明**：[CHANGELOG](../../CHANGELOG.md) 里“未发布”的条目都并进了 0.2.0，日期 2026-12-23；[发布说明](../releases/0.2.0.md)里的已知问题和最后一批合入的 PR 对过。
-- [ ] **CI**：要发的那个提交上，macOS 和 Windows 的全部测试都跑完。Windows 可以拆成 11 份同时跑（推到名字里带 `-split` 的 `release/` 分支）。有失败的，修掉，或者确认不影响使用并写进已知问题。[运行记录](https://github.com/FELIXDAD/betterAfterEffects/actions)
+- [ ] **CI**：要发的那个提交上，macOS 和 Windows 的全部测试都跑完。Windows 可以拆成 11 份同时跑（推到名字里带 `-split` 的 `release/` 分支）。有失败的，修掉，或者确认不影响使用并写进已知问题。[运行记录](https://github.com/FELIXDAD/BetterEffects/actions)
 - [x] **真实的 AE 工程**：12-22 用 `tools/ae/open_all.jsx`（#1531）在 Windows 测试机的 AE 2026（26.0）上跑过。187 个真实工程里，159 个由 BAE 重新写出（先存成 `.bae`，再存成 `.aep`），全部能打开，合成、图层、效果、关键帧和文字图层的数量和原工程相同。另外 28 个当时写不了：绝大多数用了 mp3，一个还用了 jfif，三个的素材引用指向不存在的来源。#1548 和 #1551 之后应该都能写了。**Windows 测试机恢复后，把这 28 个重新跑一遍，再改文档里的数字。**
 - [ ] **安装包**：检查下面“发布包”表里的内容。
 - [ ] **两个平台各打开一次**：用同一次 CI 的 DMG 和 ZIP，按[冒烟清单](smoke-0.2.0.md)走一遍，结果填进冒烟清单。
@@ -29,7 +29,7 @@
 
 | 项目 | 怎么看，什么算通过 | 上次的情况 | 结论 |
 | --- | --- | --- | --- |
-| 第三方插件（[#1061](https://github.com/FELIXDAD/betterAfterEffects/issues/1061)） | 打开用了这些插件的工程，画面里有效果 | 12-22 重测，L3tt3rM4pp3r2、Pixel Sorter 4、Swarm Builder、FMT Metallic Paint 都能渲染。Cineware 和 mocha shape 不支持，不再测 | |
+| 第三方插件（[#1061](https://github.com/FELIXDAD/BetterEffects/issues/1061)） | 打开用了这些插件的工程，画面里有效果 | 12-22 重测，L3tt3rM4pp3r2、Pixel Sorter 4、Swarm Builder、FMT Metallic Paint 都能渲染。Cineware 和 mocha shape 不支持，不再测 | |
 | Optical Flares | 出现在效果菜单里；加到图层上，打开编辑窗口改一下，画面会变 | 载入时崩溃已修（#1427），改完后没在 Windows 上看过 | |
 | 模拟类插件 | FMT Fluid 的来源选一个文字图层，播放，每一帧都有流体 | 已修（#1470、#1471），没在 Windows 上看过 | |
 | 插件自己画的控件 | 加 FMT Glyph Flow，拖“颜色渐变”上的色标，画面跟着变，撤消一次就回去；点“位置”后面的百分比，输入框弹在最前面。加蓝宝石 S_LensFlare 并选中它，拖画面上的大圈，光晕跟着变 | 12-22 新做（#1516、#1525），只在 Mac 上试过 | |
@@ -54,8 +54,8 @@
 | 共享盘断开 | 打开 NAS 上的项目，断网，改几处，等自动保存；窗口左下角提示副本存在这台电脑。强制结束 BAE，再打开项目，问要不要打开副本 | `bae` 的测试在 GitHub 的 Windows 上通过，没在真的 NAS 上试过（#1692） | |
 | 很重的效果 | 4K 合成里分别加无线电波（渲染品质 16）、分形（过采样 16）、VR 发光（半径 400）、Lumetri，屏幕不黑，界面还能动；再加时间置换，“时间分辨率”调到最高，看会不会黑屏 | 拆成小份以后，没在真的 Windows 显卡上跑过（#1683） | |
 | 双击打开 | 旧的 BAE 留在硬盘上，新的解压后启动一次，再双击 `.baez`，打开的是新的 | 已修（#1459），没在 Windows 上看过 | |
-| ProRes 4444（[#869](https://github.com/FELIXDAD/betterAfterEffects/issues/869)） | 纯红的 ProRes 4444 导出第 0 帧，颜色和 H.264 那份一样 | 12-20 偏色，已修（#1184），没再测 | |
-| AE 图像对照（[#1037](https://github.com/FELIXDAD/betterAfterEffects/issues/1037)） | `cargo test -p bae-effects --test ae_golden -- --exact matches_after_effects` 全部通过 | 12-20 只差百叶窗一项，已修（#1209），没再测 | |
+| ProRes 4444（[#869](https://github.com/FELIXDAD/BetterEffects/issues/869)） | 纯红的 ProRes 4444 导出第 0 帧，颜色和 H.264 那份一样 | 12-20 偏色，已修（#1184），没再测 | |
+| AE 图像对照（[#1037](https://github.com/FELIXDAD/BetterEffects/issues/1037)） | `cargo test -p bae-effects --test ae_golden -- --exact matches_after_effects` 全部通过 | 12-20 只差百叶窗一项，已修（#1209），没再测 | |
 
 ## 协作还要看一眼的
 
@@ -86,6 +86,7 @@
 - [ ] 在 `CI full` 已经通过的那个提交上打标签 `v0.2.0` 并推送。标签只打两个平台的安装包，约半小时，不再跑测试，并检查标签和版本号一致（#1497）。
 - [ ] 标签的 CI 跑完后，用 `gh release create` 建正式发布：正文用[发布说明](../releases/0.2.0.md)，附上这次运行的 DMG、ZIP 和 `SHA256SUMS.txt`（用 `shasum -a 256` 生成）。
 - [ ] 从公开的发布页下载一次，两个平台都能打开。
+- [ ] 首页（两份 README）的图要是换过：新图**换一个文件名**，放进 `readme-pictures` 分支，README 里跟着改。首页的图从 jsDelivr 取这个分支，GitHub 再转一道并且缓存很久，同名换图看不到新的。这个分支只放首页的图，超过 50 MB 就取不到；`docs/images` 里的原图留着，说明文档还在用。
 
 ## 这一版做不到的
 

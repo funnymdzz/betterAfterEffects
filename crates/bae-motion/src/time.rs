@@ -225,6 +225,15 @@ impl Command for TimeStretch {
             set(tx, l, "start_time", Value::Time(start))?;
             set(tx, l, "in_point", Value::Time(a.min(b)))?;
             set(tx, l, "out_point", Value::Time(a.max(b)))?;
+            // A marker of the layer stays as long as it is in the comp (AE).
+            for (marker, _) in crate::markers::markers_of(tx.stage(), l) {
+                let view = tx.stage().prim(&marker);
+                let long = view.and_then(|v| v.value("duration")?.as_time());
+                if let Some(long) = long.filter(|d| *d > Time::ZERO) {
+                    let long = Time((long.0 as f64 / ratio.abs()).round() as i64);
+                    set(tx, &marker, "duration", Value::Time(long))?;
+                }
+            }
         }
         Ok(())
     }

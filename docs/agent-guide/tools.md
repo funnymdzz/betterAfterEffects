@@ -22,11 +22,11 @@
 | 工具 | 用途 | 参数 | 状态 |
 |---|---|---|---|
 | `stage_describe` | 工程摘要：你的身份、权限、编辑目标，工程层层叠，节点树（合成的尺寸 / 帧速率 / 时长，图层种类，有意见的属性和关键帧数量、帧范围，`LOCKED` 锁标记） | `root`（默认 `/`）、`detail`（`brief` / `normal` / `full`）、`max_chars`（默认 8000） | 可用 |
-| `prim_get` | 读一个节点（JSON）：类型、哪些工程层对它有意见、每个属性的值 / 关键帧（含 `key_frames` 帧号）/ 表达式、值来自哪一层以及它覆盖了哪些层、引用、子节点、所在合成的尺寸和帧速率 | `path`、`include_defaults` | 可用 |
+| `prim_get` | 读一个节点（JSON）：类型、哪些工程层对它有意见、每个属性的值 / 关键帧（含 `key_frames` 帧号）/ 表达式、值来自哪一层以及它覆盖了哪些层、引用、子节点、所在合成的尺寸和帧速率。效果里选了图层的参数另有 `layer_source`：读那个图层的源（1）、带蒙版（2）还是带效果和蒙版（3），写在哪个属性里，用 `attr_set` 改 | `path`、`include_defaults` | 可用 |
 | `prim_find` | 按类型、图层种类、名字通配查找 | `prim_type`、`kind`、`name`（`*` `?`，匹配节点名或显示名）、`under`、`limit` | 可用 |
 | `schema_get` | 内置节点类型的属性名、值类型、默认值、能否做动画、枚举选项。`attr_set` / `key_set` 之前先查 | `prim_type`（省略则列出全部） | 可用 |
 | `sublayer_list` | 工程层层叠（强 → 弱）、哪些是你的 / 可写 / 提案层、你的编辑目标和权限 | — | 可用 |
-| `sublayer_diff` | 一个工程层自己的全部意见（不是合成结果）。默认是你的提案层：这就是用户要审核的内容 | `sublayer` | 可用 |
+| `sublayer_diff` | 一个工程层自己的全部意见（不是合成结果）。默认是你的提案层：这就是用户要审核的内容。连着窗口时没有提案层，看不到你的修改 | `sublayer` | 可用 |
 | `attribute_evaluate` | 某几帧属性的最终值，和渲染时一样：关键帧插值、表达式、图层时间（入点、伸缩、时间重映射）。用数字检查动画；`prim_get` 看写入的内容 | `prim`、`attr`、`frame`（**合成帧号**，默认 0）或 `frames`（最多 600 个） | 可用。值是属性自己的值（例如父级下的位置仍是相对父级的） |
 | `selection_get` | 用户在 BAE 里选中了什么：合成面板里的合成和当前帧、选中的图层、时间轴里的属性和关键帧（图层时间的帧号）、效果控件里的效果、项目面板条目 | — | 只在连接正在运行的 BAE 时有（`bae mcp --attach`）；`bae mcp` 没有用户，不提供。用户说"这个图层""这里"时先调用 |
 
@@ -54,7 +54,7 @@
 | 设置、停用或删除表达式 | `attr_set_expression` | 能 | 可用 |
 | 设置引用（预合成、引用设计资产） | `prim_set_references` | 能 | 可用 |
 | 新建工程层 | `sublayer_create` | 不用 | 可用 |
-| 切换编辑目标 | `sublayer_set_edit_target` | **不用**（会话开始时就是自己的提案层） | 可用 |
+| 切换编辑目标 | `sublayer_set_edit_target` | **不用**（不开窗口时一开始就是自己的提案层，连着窗口时是用户的编辑目标） | 可用 |
 | 下推覆盖 / 合并工程层 | `opinion_move` / `sublayer_merge` | 不用，这是人审核时的操作 | 可用 |
 | 把被更强的层盖住的修改移进那一层（界面上的“改在那一层”） | `opinion_move_up` | 不用，这是用户的操作 | 可用 |
 | 接受 / 拒绝提案、对提议后被改过的属性改用提议的值 | `proposal_accept` / `proposal_reject` / `proposal_use_proposed`（17） | **不用**，这是用户的决定 | 可用 |
@@ -91,7 +91,7 @@
 | 轨道遮罩 | `layer_set_track_matte` | `layers`、`matte`（`alpha` / `luma` / …）、`source`（当遮罩的图层） | 可用 |
 | 图层开关（运动模糊等） | `layer_set_attr` | `layers`、`attr`（`motion_blur`……）、`value`、`enable_comp_switch`（合成的总开关一起开） | 可用 |
 | 把 Illustrator / PDF 素材变成形状图层 | `layer_create_shapes_from_vector` | `layers` | 可用。文字、剪切蒙版和图层名不会带过来 |
-| 运行 AE 脚本 | `script_run` | `source`、`name`；脚本里还能用 `bae.commands.invoke(命令 ID, 参数)` 调上面这些命令 | 可用 |
+| 运行 AE 脚本 | `script_run` | `source`、`name`；脚本里还能用 `bae.commands.invoke(命令 ID, 参数)` 调上面这些命令。`openInViewer()` 只把合成换成当前的，不把面板切到前面，也不抢键盘；没有打开面板的工具，要用户看哪个面板，就在回话里说。套着写的条件和混着写的 `&&`、`\|\|` 一定加括号：脚本照 AE 从左往右读，`a ? b : c ? d : e` 是 `(a ? b : c) ? d : e`；返回里有 `warnings` 就照它说的行改 | 可用 |
 | 新建跟踪器 / 改它的方式和目标 / 把结果写到目标上 | `tracker_create` / `tracker_configure` / `tracker_apply` | `layer`、`center`（素材像素）/ `tracker`、`values` / `tracker`、`axes`（`xy` / `x` / `y`） | 可用 |
 | 开始分析：跟踪点、蒙版、三维摄像机、画面稳定 | `track_start` | `targets`、`frame`（合成帧号）、`direction`（`forward` / `backward` / `both`）、`method`（只有蒙版用） | 可用，没有窗口也能用。立即返回 `job` |
 | 问进度；算完就写进工程（一步，能撤销） | `track_status` | `job`、`wait_seconds`（默认 20） | 可用。`done` 时带每一帧的可信度 |

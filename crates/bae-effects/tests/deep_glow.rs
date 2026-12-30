@@ -146,6 +146,26 @@ fn light_falls_off_with_the_square_of_the_distance() {
     assert!((slant / side - 1.0).abs() < 0.1, "{slant} {side}");
 }
 
+/// An exposure of 0 is not a glow that is off: the plug-in draws at 0 what it draws at 0.001.
+#[test]
+fn an_exposure_of_nothing_still_glows_a_little() {
+    let Some(gpu) = context() else { return };
+    let at = |exposure: f64| {
+        let mut params = only_light(500.0);
+        params.push((EXPOSURE, Value::Float(exposure)));
+        drawn(&gpu, &disc(512, [256.0, 256.0], 40.0), params)
+    };
+    let (none, least) = (at(0.0), at(0.001));
+    // (A picture's number, of 255.)
+    let glow = |of: &Pixels, r: i32| of.get(256 + r, 256)[0] * 255.0;
+    for r in [60, 100, 150] {
+        // (Without the least exposure it is nothing at all.)
+        assert!(glow(&none, r) > 1.0, "{r}: {}", glow(&none, r));
+        assert_eq!(glow(&none, r), glow(&least, r), "{r}");
+    }
+    assert!(glow(&at(0.01), 60) > glow(&least, 60) * 2.0);
+}
+
 /// A point that moves by parts of a pixel glows as much in every frame.
 #[test]
 fn a_moving_point_does_not_flicker() {

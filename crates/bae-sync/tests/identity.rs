@@ -237,6 +237,8 @@ fn entry(path: PrimPath, change: PrimChange, attrs: &[&str], authors: &[&AuthorI
     PrimDiff {
         sublayer: root(),
         path,
+        name: None,
+        match_name: None,
         change,
         attrs: attrs.iter().map(|s| (*s).to_owned()).collect(),
         fields: Vec::new(),

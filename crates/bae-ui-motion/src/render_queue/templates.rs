@@ -231,6 +231,9 @@ pub(crate) struct Output {
     /// Sound; older templates: the format's default.
     #[serde(default)]
     audio: Option<QueueAudio>,
+    /// Bitrate Encoding ▸ CBR; older templates: VBR, 1 pass.
+    #[serde(default)]
+    constant_bit_rate: bool,
 }
 
 fn pcm_by_default() -> bool {
@@ -251,6 +254,31 @@ impl Output {
             color_space: module.color_space.clone(),
             geometry: module.geometry.clone(),
             audio: Some(module.audio),
+            constant_bit_rate: module.constant_bit_rate,
+        }
+    }
+
+    /// Of AE's: `channels` 0 RGB, 1 RGB + Alpha, 2 Alpha.
+    pub fn from_ae(
+        format: ExportFormat,
+        channels: u8,
+        bits: u8,
+        straight: bool,
+        mbps: f64,
+    ) -> Self {
+        Self {
+            format: format.name().into(),
+            alpha: channels != 0,
+            mbps,
+            pcm_audio: true,
+            alpha_only: channels == 2,
+            bits: Some(bits),
+            straight: straight && channels != 0,
+            compression: None,
+            color_space: String::new(),
+            geometry: OutputGeometry::default(),
+            audio: None,
+            constant_bit_rate: false,
         }
     }
 
@@ -272,6 +300,7 @@ impl Output {
         module.set_format(format);
         module.channels = channels;
         module.bit_rate_mbps = rate;
+        module.constant_bit_rate = self.constant_bit_rate;
         module.pcm_audio = self.pcm_audio;
         module.bits = self
             .bits
@@ -295,6 +324,7 @@ impl Output {
             && copy.channels == module.channels
             && (!has_bit_rate(module.format)
                 || (copy.bit_rate_mbps - module.bit_rate_mbps).abs() < 1e-6)
+            && copy.holds_bit_rate() == module.holds_bit_rate()
             && (!module.format.is_quicktime() || copy.pcm_audio == module.pcm_audio)
             && copy.bits == module.bits
             && copy.straight == module.straight
@@ -542,6 +572,15 @@ const HIDDEN: [(&str, u8, bool); 4] = [
     ("_HIDDEN X-Factor 8 Premul", 8, false),
 ];
 
+/// Whether AE has a template `name` of its own, Render Settings or `output` module, as
+/// the UI's language or English has it.
+pub(super) fn is_built_in(name: &str, output: bool) -> bool {
+    match output {
+        true => OM_TEMPLATES.iter().any(|(n, _)| is(name.trim(), n)),
+        false => RS_TEMPLATES.iter().any(|(n, ..)| is(name, n)),
+    }
+}
+
 /// Whether `name` is the built-in template `built_in`, as the UI's language
 /// or English has it.
 fn is(name: &str, built_in: &'static str) -> bool {
@@ -679,6 +718,7 @@ pub(crate) fn apply_output(
     module.set_format(format);
     module.channels = channels;
     module.bit_rate_mbps = rate;
+    module.constant_bit_rate = false;
     module.pcm_audio = true;
     module.straight = false;
     module.start_number = None;

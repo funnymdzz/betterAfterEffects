@@ -38,6 +38,48 @@ pub fn shown_name(c: &bae_sync::Checkpoint) -> String {
     }
 }
 
+/// Start of a merge's undo label (`merge “<source>”`; shown by [`shown_label`]).
+pub const MERGE_LABEL: &str = "merge ";
+
+/// Start of a restored layer's undo label (`restore layer “<name>”`).
+pub const RESTORE_LAYER_LABEL: &str = "restore layer ";
+
+/// An undo label as Edit ▸ Undo, the history and the activity log show it: a
+/// restored version's ("revert to <name>", `bae-sync`'s) as "Restore “<name>”",
+/// an agent's ("claude-code: Create Layer") with the command's title in the
+/// UI's language.
+pub fn shown_label(label: &str) -> String {
+    use bae_sync::activity::{GO_BACK_LABEL, UNDO_ONE_LABEL};
+    use bae_ui::tr;
+    for (start, text) in [
+        (MERGE_LABEL, "Merge “{name}”"),
+        (RESTORE_LAYER_LABEL, "Restore Layer “{name}”"),
+    ] {
+        if let Some(name) = label.strip_prefix(start) {
+            return tr(text).replace("{name}", name.trim_matches(['“', '”']));
+        }
+    }
+    if let Some(what) = label.strip_prefix(GO_BACK_LABEL) {
+        return tr("Go Back to Before {what}").replace("{what}", what);
+    }
+    if let Some(what) = label.strip_prefix(UNDO_ONE_LABEL) {
+        return tr("Revert {what}").replace("{what}", what);
+    }
+    if let Some(name) = label.strip_prefix("revert to ") {
+        return if name.starts_with("automatic snapshot ") {
+            tr("Restore Automatic Snapshot").to_owned()
+        } else {
+            tr("Restore “{name}”").replace("{name}", name)
+        };
+    }
+    // (Agents' names are in small letters; what a script calls its steps stays as it is.)
+    let agent = |c: char| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '-' | '_');
+    match label.split_once(": ") {
+        Some((name, title)) if name.chars().all(agent) => format!("{name}: {}", tr(title)),
+        _ => label.to_owned(),
+    }
+}
+
 /// Registers the panel, the dialogs, File ▸ Save Version… and the Chinese
 /// strings. The app inserts the [`SharedVersions`] its document uses.
 pub struct CollabUiModule;

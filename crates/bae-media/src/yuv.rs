@@ -201,7 +201,11 @@ fn convert_rgb(
         }
     };
     let bytes = layout.sample_bytes();
-    let (cw, ch) = layout.chroma_size();
+    let (cw, _) = layout.chroma_size();
+    // The picture's last chroma column and row (the shader clamps there): what a decoder leaves
+    // beyond them is not the same each time.
+    let (columns, rows) = layout.chroma_of(width, height);
+    let last = columns.saturating_sub(1) as usize;
     let luma_row = if packed_422 {
         cw as usize * 8
     } else {
@@ -226,7 +230,7 @@ fn convert_rgb(
         for (n, out_row) in band.chunks_exact_mut(row_bytes).enumerate() {
             let y = (first + n) as u32;
             let (a, b, wa) = if layout.sub[1] == 2 {
-                chroma_rows(y, ch)
+                chroma_rows(y, rows)
             } else {
                 (y, y, 1.0)
             };
@@ -247,7 +251,7 @@ fn convert_rgb(
                 let [cb, cr] = if x.is_multiple_of(wide) {
                     blended[i]
                 } else {
-                    let next = blended[(i + 1).min(cw as usize - 1)];
+                    let next = blended[(i + 1).min(last)];
                     [0, 1].map(|c| (blended[i][c] + next[c]) * 0.5)
                 };
                 let rgb = transform.rgb(sample(luma + x as usize * luma_step), cb, cr);
@@ -719,6 +723,19 @@ mod tests {
             pair.iter().for_each(|&v| push(v));
         }
         (layout, data)
+    }
+
+    #[test]
+    fn what_is_beyond_the_picture_does_not_show() {
+        let color = limited(MatrixCoefficients::Bt709);
+        for bits in [8, 10] {
+            let (layout, mut data) = frame(bits);
+            let transform = YuvTransform::new(&color, bits, 2, 2);
+            let shown = to_rgb(&data, layout, 2, 2, &transform).unwrap();
+            // All pairs but the first one.
+            data[layout.luma_len() + 2 * layout.sample_bytes()..].fill(7);
+            assert_eq!(to_rgb(&data, layout, 2, 2, &transform).unwrap(), shown);
+        }
     }
 
     #[test]

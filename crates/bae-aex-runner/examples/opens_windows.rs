@@ -3,7 +3,8 @@
 //! out is the negative), in its idle time, and when its button is clicked, which opens a form to
 //! fill in. When its checkbox is changed it asks something in a message box that belongs to
 //! AE's main window, and so it does when it updates its controls or has idle time while there
-//! is `update` or `idle` in the file `BAE_OPENS_WINDOWS_ASKS` names, once each. When it starts
+//! is `update` or `idle` in the file `BAE_OPENS_WINDOWS_ASKS` names, once each. With `stuck` there
+//! the checkbox opens a window that never answers. When it starts
 //! it may ask something, too: with `box` in that file in a message box, with `form` in a form as
 //! for a licence.
 //! Without the variable it asks for a name until it has one, in `BAE Opens Windows.txt` in the
@@ -119,8 +120,8 @@ fn asks_for(what: &str) -> bool {
 static BASIC: std::sync::atomic::AtomicPtr<ae::SPBasicSuite> =
     std::sync::atomic::AtomicPtr::new(null_mut());
 
-/// Asks something for `what` in a message box of AE's main window, and says how that went.
-fn asks_with_owner(what: &str) {
+/// AE's main window.
+fn main_window() -> *mut c_void {
     let mut owner: *mut c_void = null_mut();
     // SAFETY: as the suite is documented: it writes an HWND.
     unsafe {
@@ -129,6 +130,12 @@ fn asks_with_owner(what: &str) {
         let get = utility.AEGP_GetMainHWND.expect("there");
         get((&raw mut owner).cast());
     }
+    owner
+}
+
+/// Asks something for `what` in a message box of AE's main window, and says how that went.
+fn asks_with_owner(what: &str) {
+    let owner = main_window();
     let owned = if owner.is_null() { "nobody's" } else { "AE's" };
     say(&format!("asks for {what} in {owned} window"));
     let answer = windows::ask_in(owner);
@@ -204,7 +211,11 @@ pub unsafe extern "C" fn EffectMain(
             }
         } else if cmd as u32 == ae::PF_Cmd_USER_CHANGED_PARAM as u32 {
             let changed = &*extra.cast::<ae::PF_UserChangedParamExtra>();
-            if changed.param_index == 2 {
+            if changed.param_index == 2 && asks_for("stuck") {
+                answered();
+                say("is stuck");
+                windows::stuck(main_window());
+            } else if changed.param_index == 2 {
                 asks_with_owner("change");
             } else if let Some(text) = windows::form("BAE answers") {
                 say(&format!("told {text}"));
@@ -240,6 +251,7 @@ mod windows {
     pub fn ask_in(_: *mut std::ffi::c_void) -> i32 {
         0
     }
+    pub fn stuck(_: *mut std::ffi::c_void) {}
     pub fn form(_: &str) -> Option<String> {
         Some(String::new())
     }
@@ -252,6 +264,7 @@ mod windows {
     use std::time::{Duration, Instant};
 
     use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::EnableWindow;
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         BringWindowToTop, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW,
         GetMessageW, GetWindowTextW, IsDialogMessageW, IsWindow, MB_YESNO, MSG, MessageBoxW,
@@ -321,6 +334,23 @@ mod windows {
         }
         // SAFETY: the window above.
         unsafe { DestroyWindow(window) };
+    }
+
+    /// A window that takes the place of `owner`, as one that waits for an answer does, and
+    /// never looks at what it is sent.
+    pub fn stuck(owner: HWND) {
+        let style = WS_CAPTION | WS_SYSMENU;
+        let window = window(
+            w!("STATIC"),
+            "BAE is stuck",
+            style,
+            [300, 260, 420, 200],
+            owner,
+        );
+        // SAFETY: a window of the host's, which is there.
+        unsafe { EnableWindow(owner, 0) };
+        show(window);
+        std::thread::sleep(Duration::from_secs(600));
     }
 
     /// Asks in a message box: which button was chosen.

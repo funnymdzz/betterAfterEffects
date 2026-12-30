@@ -55,7 +55,7 @@ impl SettingsDialog {
             preview(ui, &skins[index]);
         });
         let selected = skins[index].clone();
-        ui.horizontal(|ui| {
+        super::flow(ui, |ui| {
             if dialog::button(ui, tr("Duplicate as Custom Skin"), 0.0).clicked() {
                 self.duplicate_skin(&selected);
             }
@@ -115,7 +115,7 @@ impl SettingsDialog {
 
     /// Name, key colors and the contrast of body text.
     fn custom_skin_editor(&mut self, ui: &mut Ui, mut skin: Skin) {
-        ui.horizontal(|ui| {
+        super::flow(ui, |ui| {
             field_label(ui, tr("Skin Name:"));
             let mut name = skin.name.clone();
             if ui
@@ -127,7 +127,7 @@ impl SettingsDialog {
                 self.store_skin(&skin);
             }
         });
-        ui.horizontal(|ui| {
+        super::flow(ui, |ui| {
             for key in KeyColor::ALL {
                 let c = skin.key_color(key);
                 let rgb = [c.r(), c.g(), c.b()].map(|v| f64::from(v) / 255.0);
@@ -138,7 +138,7 @@ impl SettingsDialog {
                     ui,
                     ("skin-key", key.token()),
                     &mut picked,
-                    vec2(28.0, 16.0),
+                    if dialog::phone() { vec2(96.0, 48.0) } else { vec2(28.0, 16.0) },
                     label,
                     label,
                 );
@@ -193,7 +193,7 @@ impl SettingsDialog {
         let line = tr("Text contrast: body {body}:1, secondary {secondary}:1")
             .replace("{body}", &format!("{body:.1}"))
             .replace("{secondary}", &format!("{secondary:.1}"));
-        ui.horizontal(|ui| {
+        super::flow(ui, |ui| {
             ui.label(RichText::new(line).color(color::TEXT_DIM));
             if body.min(secondary) < AA {
                 ui.label(

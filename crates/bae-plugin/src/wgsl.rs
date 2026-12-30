@@ -24,6 +24,7 @@ use bae_gpu::draws;
 use naga::valid::{Capabilities, GlobalUse, ModuleInfo, ValidationFlags, Validator};
 
 use crate::diag::Diagnostic;
+use crate::loops::{Fault, MOST_ROUNDS};
 use crate::manifest::{EffectClass, EffectDecl, ParamType, ShaderStyle, TextureFormat};
 
 /// Name of the virtual prelude file in diagnostics.
@@ -725,6 +726,47 @@ pub fn compile_effect(
     } else {
         Err(errors)
     }
+}
+
+/// Whether every loop of an effect ends, and soon enough ([`crate::loops`]): what somebody else
+/// wrote is not installed otherwise, nor drawn. `modules` is what [`compile_effect`] made.
+pub fn check_loops(effect: &EffectDecl, modules: &[CompiledModule]) -> Vec<Diagnostic> {
+    // (What the host sees to: `DeclarativeEffect::evaluate`.)
+    let parameter = |key: &str| {
+        let p = effect.params.iter().find(|p| p.key == key)?;
+        match p.ty {
+            ParamType::Float | ParamType::Int => Some(p.valid_range()),
+            ParamType::Popup => Some([1.0, p.choices.as_ref().map_or(1, Vec::len) as f64]),
+            ParamType::Checkbox => Some([0.0, 2.0]),
+            ParamType::Angle => Some(crate::declarative::ANGLES),
+            _ => None,
+        }
+    };
+    let mut out: Vec<Diagnostic> = Vec::new();
+    for (i, m) in modules.iter().enumerate() {
+        let entry = match effect.shader_style() {
+            ShaderStyle::Pixel => PIXEL_KERNEL_ENTRY,
+            ShaderStyle::Compute => effect.passes[i].entry.as_str(),
+        };
+        let Err(faults) = crate::loops::check(&m.module, &m.info, entry, &parameter) else {
+            continue;
+        };
+        for (span, fault) in faults {
+            let message = match fault {
+                Fault::Endless => "this loop has no limit that can be worked out, so it could hang the graphics card: count with a whole number up to a constant, as in `for (var i = 0; i < min(n, 64); i++)`".to_owned(),
+                Fault::TooMany(rounds) => format!(
+                    "these loops could go round {rounds:.0} times for one pixel; {MOST_ROUNDS} is the most"
+                ),
+            };
+            let at = span.to_range().map_or(0, |r| r.start);
+            let found = m.assembled.diagnostic_at(at, message);
+            // (Every pass is compiled with all of the file.)
+            if !out.contains(&found) {
+                out.push(found);
+            }
+        }
+    }
+    out
 }
 
 /// Rules on author code: no bindings, no reserved names, entry points exist.

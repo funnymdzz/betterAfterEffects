@@ -162,6 +162,25 @@ pub fn string_to_number(units: &[u16]) -> f64 {
     parse_number(&s).unwrap_or(f64::NAN)
 }
 
+/// What AE's scripts make of a string that is no number: a number and more after a space is the
+/// number (`"5 px"` is 5), hexadecimal digits can have a sign.
+pub fn script_number(units: &[u16]) -> f64 {
+    let from = units.iter().skip_while(|u| is_js_space(**u));
+    let word: Vec<u16> = from.take_while(|u| !is_js_space(**u)).copied().collect();
+    let signed = match word.first().map(|u| char::from_u32(u32::from(*u))) {
+        Some(Some('-')) => Some(-1.0),
+        Some(Some('+')) => Some(1.0),
+        _ => None,
+    };
+    match signed {
+        Some(sign) if word.get(2).is_some_and(|x| x | 0x20 == u16::from(b'x')) => {
+            sign * string_to_number(&word[1..])
+        }
+        _ if word.is_empty() => f64::NAN,
+        _ => string_to_number(&word),
+    }
+}
+
 fn parse_number(s: &str) -> Option<f64> {
     if let Some(hex) = s.strip_prefix("0x").or_else(|| s.strip_prefix("0X")) {
         if hex.is_empty() || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
@@ -297,8 +316,12 @@ pub fn parse_int(units: &[u16], radix: i32) -> f64 {
     if radix == 0 {
         radix = if hex_prefix {
             16
-        } else if rest.first() == Some(&u16::from(b'0')) && rest.len() > 1 {
-            // ES3 implementations (and ExtendScript) read a leading 0 as octal.
+        } else if rest.first() == Some(&u16::from(b'0'))
+            && rest
+                .get(1)
+                .is_some_and(|u| (u16::from(b'0')..=u16::from(b'7')).contains(u))
+        {
+            // ExtendScript reads a leading 0 as octal, but "08" and "09" are 8 and 9.
             8
         } else {
             10

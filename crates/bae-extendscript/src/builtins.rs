@@ -17,6 +17,7 @@ mod reflect;
 mod regexp;
 mod source;
 mod unit_value;
+mod vector;
 
 pub(crate) use dollar::{dollar_property, find_file, run_file};
 pub(crate) use host_lib::{HostLib, MapData};
@@ -76,6 +77,7 @@ pub fn install(vm: &mut Vm) {
     object(vm);
     function(vm);
     array(vm);
+    vector::install(vm);
     string(vm);
     regexp::install(vm);
     date::install(vm);
@@ -105,12 +107,12 @@ fn object(vm: &mut Vm) {
     constructor(vm, "Object", 1, object_ctor, proto);
     method(vm, proto, "toString", 0, |vm, c| {
         let class = match &c.this {
-            Value::Object(o) => vm.heap.get(*o).class.name(),
-            Value::Undefined | Value::Hole => "undefined",
-            Value::Null => "null",
-            Value::Bool(_) => "Boolean",
-            Value::Number(_) => "Number",
-            Value::String(_) => "String",
+            Value::Object(o) => vm.class_name(*o),
+            Value::Undefined | Value::Hole => "undefined".into(),
+            Value::Null => "null".into(),
+            Value::Bool(_) => "Boolean".into(),
+            Value::Number(_) => "Number".into(),
+            Value::String(_) => "String".into(),
         };
         Ok(str_value(&format!("[object {class}]")))
     });
@@ -365,7 +367,13 @@ fn array(vm: &mut Vm) {
         let o = vm.to_object(&c.this)?;
         let items = list(vm, o)?;
         let compare = c.arg(0);
-        let sorted = merge_sort(vm, items, &compare)?;
+        let sorted = if vm.in_script() && vm.is_callable(&compare) {
+            script_sort(vm, items, &compare)?
+        } else {
+            merge_sort(vm, items, &mut |vm, left, right| {
+                Ok(sort_compare(vm, right, left, &compare)? < 0.0)
+            })?
+        };
         replace_elements(vm, o, sorted)?;
         Ok(Value::Object(o))
     });
@@ -465,19 +473,83 @@ fn range(vm: &mut Vm, len: usize, start: &Value, end: &Value) -> Result<(usize, 
     Ok((s, e))
 }
 
-/// A stable sort; undefined sorts last; the comparator may call back.
-fn merge_sort(vm: &mut Vm, items: Vec<Value>, compare: &Value) -> Result<Vec<Value>, Value> {
+/// More items than this keep the order of the fast sort where they are equal.
+const MOST_AS_AE: usize = 2000;
+
+/// `sort(function (a, b) { … })` as AE does it: `return a > b` sorts, too, and items that the
+/// function finds equal end in the order of AE's quicksort. That one is slow when the items are in
+/// order already; without equal items every sort gives the same, so the fast one goes first.
+fn script_sort(vm: &mut Vm, items: Vec<Value>, compare: &Value) -> Result<Vec<Value>, Value> {
+    let ask = |vm: &mut Vm, a: &Value, b: &Value| -> Result<f64, Value> {
+        let r = vm.call(compare, Value::Undefined, vec![a.clone(), b.clone()])?;
+        let n = vm.to_number(&r)?;
+        Ok(if n.is_nan() { 0.0 } else { n })
+    };
+    let mut items: Vec<Value> = items
+        .into_iter()
+        .map(|v| {
+            if v.is_undefined() {
+                Value::Undefined
+            } else {
+                v
+            }
+        })
+        .collect();
+    if items.len() > 8 {
+        let mut equal = false;
+        let sorted = merge_sort(vm, items.clone(), &mut |vm, left, right| {
+            let n = ask(vm, left, right)?;
+            equal |= n == 0.0;
+            Ok(n > 0.0)
+        })?;
+        if !equal || items.len() > MOST_AS_AE {
+            return Ok(sorted);
+        }
+    }
+    let mut parts = vec![(0, items.len())];
+    while let Some((low, end)) = parts.pop() {
+        if end - low < 2 {
+            continue;
+        }
+        let pivot = items[low].clone();
+        let (mut i, mut j) = (low, end - 1);
+        while i < j {
+            while i < j && ask(vm, &items[j], &pivot)? > 0.0 {
+                j -= 1;
+            }
+            if i < j {
+                items[i] = items[j].clone();
+            }
+            while i < j && ask(vm, &items[i], &pivot)? <= 0.0 {
+                i += 1;
+            }
+            if i < j {
+                items[j] = items[i].clone();
+            }
+        }
+        items[i] = pivot;
+        parts.push((i + 1, end));
+        parts.push((low, i));
+    }
+    Ok(items)
+}
+
+/// Whether the second of two items goes before the first.
+type Swaps<'a> = dyn FnMut(&mut Vm, &Value, &Value) -> Result<bool, Value> + 'a;
+
+/// A stable sort; it may call back.
+fn merge_sort(vm: &mut Vm, items: Vec<Value>, swaps: &mut Swaps<'_>) -> Result<Vec<Value>, Value> {
     if items.len() <= 1 {
         return Ok(items);
     }
     let mut items = items;
     let right = items.split_off(items.len() / 2);
-    let left = merge_sort(vm, items, compare)?;
-    let right = merge_sort(vm, right, compare)?;
+    let left = merge_sort(vm, items, swaps)?;
+    let right = merge_sort(vm, right, swaps)?;
     let mut out = Vec::with_capacity(left.len() + right.len());
     let (mut i, mut j) = (0, 0);
     while i < left.len() && j < right.len() {
-        if sort_compare(vm, &right[j], &left[i], compare)? < 0.0 {
+        if swaps(vm, &left[i], &right[j])? {
             out.push(right[j].clone());
             j += 1;
         } else {
@@ -490,6 +562,7 @@ fn merge_sort(vm: &mut Vm, items: Vec<Value>, compare: &Value) -> Result<Vec<Val
     Ok(out)
 }
 
+/// Undefined sorts last.
 fn sort_compare(vm: &mut Vm, a: &Value, b: &Value, compare: &Value) -> Result<f64, Value> {
     match (a.is_undefined(), b.is_undefined()) {
         (true, true) => return Ok(0.0),
@@ -640,16 +713,25 @@ fn string(vm: &mut Vm) {
     });
     let lower = |vm: &mut Vm, c: &NativeCall| -> R {
         let s = vm.to_str(&c.this)?;
-        Ok(str_value(&s.to_rust().to_lowercase()))
+        Ok(str_value(&cased(&s.to_rust(), char::to_lowercase)))
     };
     let upper = |vm: &mut Vm, c: &NativeCall| -> R {
         let s = vm.to_str(&c.this)?;
-        Ok(str_value(&s.to_rust().to_uppercase()))
+        Ok(str_value(&cased(&s.to_rust(), char::to_uppercase)))
     };
     method(vm, proto, "toLowerCase", 0, lower);
     method(vm, proto, "toLocaleLowerCase", 0, lower);
     method(vm, proto, "toUpperCase", 0, upper);
     method(vm, proto, "toLocaleUpperCase", 0, upper);
+}
+
+/// Each character on its own, those that become several ("ß") as they are (AE).
+fn cased<C: Iterator<Item = char>>(text: &str, case: impl Fn(char) -> C) -> String {
+    let one = |c: char| {
+        let mut cased = case(c);
+        cased.next().filter(|_| cased.next().is_none()).unwrap_or(c)
+    };
+    text.chars().map(one).collect()
 }
 
 fn string_ctor(vm: &mut Vm, c: &NativeCall) -> R {
@@ -702,7 +784,7 @@ fn number(vm: &mut Vm) {
     let ctor = constructor(vm, "Number", 1, number_ctor, proto);
     let fixed = READ_ONLY | DONT_ENUM | DONT_DELETE;
     vm.define(ctor, "MAX_VALUE", Value::Number(f64::MAX), fixed);
-    vm.define(ctor, "MIN_VALUE", Value::Number(5e-324), fixed);
+    vm.define(ctor, "MIN_VALUE", Value::Number(f64::MIN_POSITIVE), fixed);
     vm.define(ctor, "NaN", Value::Number(f64::NAN), fixed);
     vm.define(
         ctor,
@@ -998,16 +1080,23 @@ fn error_ctor(vm: &mut Vm, c: &NativeCall, kind: ErrorKind) -> R {
     };
     let e = vm.new_error(kind, "");
     let Value::Object(o) = e else { unreachable!() };
-    let m = vm.names.message;
     match message {
-        Some(s) => vm
-            .heap
-            .get_mut(o)
-            .props
-            .set(Key::Atom(m), Value::String(s), DONT_ENUM),
+        Some(s) => vm.set_message(o, Value::String(s)),
         None => {
+            let m = vm.names.message;
             vm.heap.get_mut(o).props.remove(Key::Atom(m));
         }
+    }
+    // Error(message, file, line)
+    if !c.arg(1).is_undefined() {
+        let file = Value::String(vm.to_str(&c.arg(1))?);
+        let key = Key::Atom(vm.names.file_name);
+        vm.heap.get_mut(o).props.set(key, file, DONT_ENUM);
+    }
+    if !c.arg(2).is_undefined() {
+        let line = Value::Number(f64::from(vm.to_uint32(&c.arg(2))?));
+        let key = Key::Atom(vm.names.line);
+        vm.heap.get_mut(o).props.set(key, line, DONT_ENUM);
     }
     Ok(e)
 }

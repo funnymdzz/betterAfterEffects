@@ -316,3 +316,69 @@ fn caps_lock_freezes_the_viewer_with_a_red_bar() {
     h.frame(Vec::new(), Modifiers::NONE);
     assert!(!bar_shown(&h));
 }
+
+/// #2838: releasing the pointer inside an open color picker must not drop the
+/// live `scrub` preview before the user clicks OK or Cancel; once the picker
+/// closes without committing, the stale scrub is cleared as before.
+#[test]
+fn color_picker_keeps_live_scrub_preview_after_pointer_release() {
+    let mut h = H::new();
+    let layer = h.solid([100.0, 100.0], [320.0, 180.0]);
+    let preview = Value::Color([0.2, 0.8, 0.4, 1.0]);
+    h.session().lock().scrub = Some(crate::session::Scrub {
+        auto_key: false,
+        path: layer.clone(),
+        attr: "param:0001".into(),
+        value: preview.clone(),
+        peers: Vec::new(),
+        time: bae_model::Time::ZERO,
+        committed: None,
+    });
+    let picker_id = egui::Id::new("test-open-color-picker");
+    // Open the picker in a pass, then render the viewer with no pointer button down.
+    let mut out = h.ctx.run_ui(RawInput::default(), |ui| {
+        let _ =
+            bae_ui::color_picker::picker(ui.ctx(), picker_id, "Key Color", [0.2, 0.8, 0.4, 1.0]);
+    });
+    out.textures_delta.clear();
+    h.frame(Vec::new(), Modifiers::NONE);
+    assert_eq!(
+        h.session().lock().scrub.as_ref().map(|s| &s.value),
+        Some(&preview),
+        "open color picker must retain live preview after pointer release"
+    );
+    // Once the picker is no longer open, stale uncommitted scrubs clear again.
+    h.frame(Vec::new(), Modifiers::NONE);
+    h.frame(Vec::new(), Modifiers::NONE);
+    assert!(
+        h.session().lock().scrub.is_none(),
+        "uncommitted scrub must clear after color picker closes"
+    );
+}
+
+/// A number dragged in the timeline, which is drawn after the viewer, is committed in the pass
+/// in which the button is let go: that it was dragged is still known then, and what it showed
+/// is gone in the next.
+#[test]
+fn a_dragged_number_is_known_as_one_when_it_is_let_go() {
+    let mut h = H::new();
+    let layer = h.solid([100.0, 100.0], [320.0, 180.0]);
+    h.frame(Vec::new(), Modifiers::NONE);
+    let beside = h.screen(10.0, 10.0);
+    h.pointer_button(beside, true, Modifiers::NONE);
+    h.session().lock().scrub = Some(crate::session::Scrub {
+        auto_key: false,
+        path: layer,
+        attr: "transform:rotation".into(),
+        value: Value::Float(20.0),
+        peers: Vec::new(),
+        time: bae_model::Time::ZERO,
+        committed: None,
+    });
+    h.frame(Vec::new(), Modifiers::NONE);
+    assert!(h.session().lock().scrub.is_some(), "while it is dragged");
+    h.pointer_button(beside, false, Modifiers::NONE);
+    assert!(h.session().lock().scrub.is_some(), "as it is let go");
+    h.frame(Vec::new(), Modifiers::NONE);
+    assert!(h.session().lock().scrub.is_none(), "given up");
+}

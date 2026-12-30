@@ -84,8 +84,7 @@ impl Command for Revert {
             ProjectVersion::from_json(&params.version).map_err(|e| invalid(e.to_string()))?;
         let plan = revert_edits(tx.stage(), &version, &scope)
             .map_err(|e| CommandError::Failed(e.to_string()))?;
-        // Like undo, a rollback restores locked layers too.
-        let edits = tx.allow_locked(|tx| plan.apply(tx))?.len();
+        let edits = plan.apply_and_rename(tx, &scope)?.len();
         Ok(RevertOutput { edits })
     }
 }

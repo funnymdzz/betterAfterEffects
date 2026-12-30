@@ -10,9 +10,10 @@
 
 use std::borrow::Cow;
 use std::hash::{Hash, Hasher};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, OnceLock, Weak};
 
-use bae_gpu::{GpuContext, draws, wgpu};
+use bae_gpu::timer::GpuTimer;
+use bae_gpu::{GpuContext, draws, transfer, wgpu};
 use bae_model::{EffectDef, Value, effect::PointDefaultSpace};
 use bae_render::{
     Effect, EffectParams, EncodeContext, GpuImage, IRect, ImageAlpha, RenderEffect, RenderError,
@@ -23,7 +24,11 @@ use crate::diag::Diagnostic;
 use crate::expr::{Expr, ExprEnv};
 use crate::manifest::{EffectDecl, EffectFlag, ParamType, ShaderStyle, TextureFormat, TextureRect};
 use crate::package::{EffectPackage, Package, PackageSource};
+use crate::trial::{Key, Outcome, Trials};
 use crate::wgsl::{self, Source, SourceFile, UniformLayout, WorkingFormat};
+
+/// Degrees an angle can have: more is no angle, and what a shader makes of it is known then.
+pub(crate) const ANGLES: [f64; 2] = [-1e9, 1e9];
 
 /// One numeric parameter as the effect packs it.
 #[derive(Clone, Debug)]
@@ -56,6 +61,10 @@ pub struct DeclarativeEffect {
     /// Its shaders read the frame's time (`frame.time`, `frame.frame_index`).
     timed: bool,
     programs: Mutex<Vec<Arc<ProgramSlot>>>,
+    /// Somebody else wrote it: where it is written down how long it takes.
+    trials: Option<Arc<Trials>>,
+    /// Itself, for the thread that compiles and tries it.
+    me: Weak<Self>,
 }
 
 // Only the immutable shader inputs have to travel to a compiler thread.
@@ -75,9 +84,28 @@ struct ProgramSlot {
 }
 
 impl ProgramSlot {
-    fn compile(&self, shader: &Shader, name: &str) -> Result<Arc<GpuProgram>, RenderError> {
+    /// Of an effect somebody else wrote (`new`) it is looked at, too, whether it can be drawn.
+    fn compile(
+        &self,
+        shader: &Shader,
+        name: &str,
+        new: Option<(&DeclarativeEffect, &GpuContext)>,
+    ) -> Result<Arc<GpuProgram>, RenderError> {
         let result = self.result.get_or_init(|| {
-            GpuProgram::build(shader, name, &self.device, self.format, self.draws).map(Arc::new)
+            let known = new.map(|(effect, gpu)| effect.outcome(gpu));
+            // (Not even the driver gets what is known to be too slow.)
+            if let (Some((effect, _)), Some(Some(Outcome::TooSlow | Outcome::Trying))) =
+                (new, known)
+            {
+                return Err(effect.too_slow());
+            }
+            let unknown = known == Some(None);
+            let (device, format) = (&self.device, self.format);
+            let program = GpuProgram::build(shader, name, device, format, self.draws, unknown)?;
+            if let Some((effect, gpu)) = new {
+                effect.try_out(gpu, &program, format, known.flatten())?;
+            }
+            Ok(Arc::new(program))
         });
         let redraw = std::mem::take(&mut *self.redraw.lock());
         if redraw {
@@ -123,8 +151,11 @@ impl DeclarativeEffect {
                     } else {
                         PointDefaultSpace::Pixels
                     },
-                    range: matches!(p.ty, ParamType::Float | ParamType::Int)
-                        .then(|| p.valid_range()),
+                    range: match p.ty {
+                        ParamType::Float | ParamType::Int => Some(p.valid_range()),
+                        ParamType::Angle => Some(ANGLES),
+                        _ => None,
+                    },
                     choices: p.choices.as_ref().map_or(0, Vec::len),
                 }
             })
@@ -179,16 +210,29 @@ impl DeclarativeEffect {
             margins,
             grows,
             programs: Mutex::new(Vec::new()),
+            trials: None,
+            me: Weak::new(),
         }
     }
 
     /// All declarative effects of a loaded package.
     pub fn from_package(package: &Package) -> Vec<Arc<Self>> {
+        Self::from_package_tried(package, None)
+    }
+
+    /// The same; with `trials` each is tried before it is drawn for the first time.
+    pub fn from_package_tried(package: &Package, trials: Option<&Arc<Trials>>) -> Vec<Arc<Self>> {
         package
             .effects
             .iter()
             .filter(|e| e.decl.implementation == crate::manifest::EffectImplementation::Wgsl)
-            .map(|e| Arc::new(Self::new(e)))
+            .map(|e| {
+                Arc::new_cyclic(|me| Self {
+                    trials: trials.cloned(),
+                    me: me.clone(),
+                    ..Self::new(e)
+                })
+            })
             .collect()
     }
 
@@ -241,7 +285,16 @@ impl DeclarativeEffect {
         gpu: &GpuContext,
         format: wgpu::TextureFormat,
     ) -> Result<(), RenderError> {
-        self.program(gpu, format).map(|_| ())
+        self.program(gpu, None, format).map(|_| ())
+    }
+
+    /// [`Package::check_loops`] of this one.
+    pub fn check_loops(&self) -> Vec<Diagnostic> {
+        let (decl, files) = (&self.shader.decl, &self.shader.files);
+        match wgsl::compile_effect(decl, files, WorkingFormat::default()) {
+            Ok(modules) => wgsl::check_loops(decl, &modules),
+            Err(faults) => faults,
+        }
     }
 
     /// Number of compiled pipeline sets (one per working format used).
@@ -253,9 +306,11 @@ impl DeclarativeEffect {
             .count()
     }
 
+    /// `shared`: the same as `gpu`, for a thread of its own.
     fn program(
         &self,
         gpu: &GpuContext,
+        shared: Option<&Arc<GpuContext>>,
         format: wgpu::TextureFormat,
     ) -> Result<Arc<GpuProgram>, RenderError> {
         let mut programs = self.programs.lock();
@@ -297,16 +352,20 @@ impl DeclarativeEffect {
         // Only workers and exports may wait for a build already in progress.
         if !interactive {
             drop(programs);
-            return slot.compile(&self.shader, &self.def.match_name);
+            let new = self.trials.as_ref().map(|_| (self, gpu));
+            return slot.compile(&self.shader, &self.def.match_name, new);
         }
         let shader = self.shader.clone();
         let name = self.def.match_name.clone();
         let worker = slot.clone();
+        let new = self.trials.as_ref().and_then(|_| self.me.upgrade());
+        let new = new.zip(shared.cloned());
         if let Err(error) = std::thread::Builder::new()
             .name("bae-wgsl-compile".into())
             .spawn(move || {
                 bae_gpu::warm_up::lower_priority();
-                if let Err(error) = worker.compile(&shader, &name) {
+                let new = new.as_ref().map(|(effect, gpu)| (&**effect, &**gpu));
+                if let Err(error) = worker.compile(&shader, &name, new) {
                     tracing::warn!("effect {name}: {error}");
                 }
             })
@@ -337,7 +396,9 @@ impl DeclarativeEffect {
                 Some(Value::Bool(b)) => Some(f64::from(u8::from(*b))),
                 _ => None,
             };
+            // (No number is in no range: `loops` relies on it.)
             let clamp = |x: f64| match s.range {
+                Some([lo, hi]) if x.is_nan() => s.default[0].clamp(lo, hi),
                 Some([lo, hi]) => x.clamp(lo, hi),
                 None => x,
             };
@@ -509,11 +570,13 @@ impl DeclarativeEffect {
             return false;
         };
         let [w, h] = rect.size();
-        // (What has a cost can be computed in parts.)
+        // (What has a cost can be computed in parts, and so can what takes long.)
+        let pixels = u64::from(w) * u64::from(h);
         self.cost.is_none()
+            && !self.may_take_long(program, pixels)
             && draws::wanted(
                 program,
-                u64::from(w) * u64::from(h),
+                pixels,
                 move |program| Some(&program.passes[i].drawn.as_ref()?.made),
                 move |program| program.passes[i].drawn.as_ref()?.compile(&program.device),
             )
@@ -599,6 +662,17 @@ impl DeclarativeEffect {
         let sources_at = uniforms.push(&src_bytes);
         let cost = self.cost.as_ref().filter(|_| work.has_parts());
         let cost = cost.map(|e| e.eval(&self.env(values)));
+        let targets: Vec<_> = passes()
+            .map(|(_, pass)| match pass.target {
+                PassTarget::Output => output.rect,
+                PassTarget::Texture(k) => textures[k].rect,
+            })
+            .map(|rect| render_rect(rect, frame.pixel_scale))
+            .collect();
+        let long = match work.has_parts() {
+            true => self.takes_long(gpu, program, values, frame, input, &targets)?,
+            false => None,
+        };
         let pace = bae_gpu::Pace::default();
         let mut cpass = None;
         for (index, pass) in passes() {
@@ -662,11 +736,14 @@ impl DeclarativeEffect {
             }
             // Per band: the last one.
             let frame_entry = entries.len();
-            let rows = cost.map_or(i32::MAX, |ns| {
+            let rows = |ns: f64, part: f64| {
                 let row = ns * f64::from(target_rect.width());
-                let rows = (PART_NANOSECONDS / row.max(1.0)) as u32;
+                let rows = (part / row.max(1.0)) as u32;
                 rows.max(1).next_multiple_of(pass.workgroup[1]) as i32
-            });
+            };
+            let rows = cost
+                .map_or(i32::MAX, |ns| rows(ns, PART_NANOSECONDS))
+                .min(long.map_or(i32::MAX, |(ns, part)| rows(ns, part)));
             let mut y = target_rect.y0;
             while y < target_rect.y1 {
                 let mut band = target_rect;
@@ -701,14 +778,7 @@ impl DeclarativeEffect {
                     );
                     continue;
                 }
-                let open = cpass.get_or_insert_with(|| {
-                    work.encoder()
-                        .begin_compute_pass(&wgpu::ComputePassDescriptor {
-                            label: Some(self.def.match_name.as_str()),
-                            timestamp_writes: None,
-                        })
-                        .forget_lifetime()
-                });
+                let open = cpass.get_or_insert_with(|| work.begin(&self.def.match_name));
                 open.set_pipeline(pipeline);
                 open.set_bind_group(0, &bind_group, &[]);
                 open.dispatch_workgroups(
@@ -721,8 +791,252 @@ impl DeclarativeEffect {
                     work.flush_part(&pace)?;
                 }
             }
+            if work.is_timed() {
+                cpass = None;
+            }
         }
         Ok(())
+    }
+
+    // ---- The first time ([`crate::trial`]) ------------------------------------------------
+
+    fn key(&self, gpu: &GpuContext) -> Key {
+        let mut shaders = rustc_hash::FxHasher::default();
+        for file in &self.shader.files {
+            file.text.hash(&mut shaders);
+        }
+        let card = gpu.adapter_info();
+        Key {
+            effect: self.def.match_name.clone(),
+            shaders: shaders.finish(),
+            card: format!("{} ({:?})", card.name, card.backend),
+        }
+    }
+
+    fn outcome(&self, gpu: &GpuContext) -> Option<Outcome> {
+        self.trials.as_ref()?.outcome(&self.key(gpu))
+    }
+
+    fn too_slow(&self) -> String {
+        if let Some(trials) = &self.trials {
+            let plugin = self.def.plugin.as_ref();
+            trials.stop(plugin.map_or("", |p| p.id.as_str()), &self.def.name);
+        }
+        "it takes too long on this graphics card and is not drawn".to_owned()
+    }
+
+    /// Draws it small, unless that was done before, and notes how long it takes. An error: it is
+    /// not to be drawn.
+    fn try_out(
+        &self,
+        gpu: &GpuContext,
+        program: &GpuProgram,
+        format: wgpu::TextureFormat,
+        known: Option<Outcome>,
+    ) -> Result<(), String> {
+        let Some(trials) = &self.trials else {
+            return Ok(());
+        };
+        if gpu.is_software() && !trials.limits.software {
+            return Ok(());
+        }
+        let outcome = known.unwrap_or_else(|| {
+            let key = self.key(gpu);
+            // (Should nothing come after this, that was the last time.)
+            trials.write(&key, Outcome::Trying);
+            let slowest = trials.limits.slowest;
+            let input = speckled(gpu, format);
+            let rect = IRect::new(0, 0, SPECKLED as i32, SPECKLED as i32);
+            let frame = FrameInfo::for_a_trial(rect);
+            let time = |most: bool| {
+                let input = input.as_ref()?;
+                let values = self.given(most, f64::from(SPECKLED));
+                self.time(
+                    gpu,
+                    program,
+                    &values,
+                    &frame,
+                    input,
+                    rect,
+                    &[16, 64, SPECKLED],
+                )
+            };
+            // (What cannot be tried is no slower for that.)
+            let usual = time(false).unwrap_or(0.0);
+            let outcome = if usual > slowest {
+                Outcome::TooSlow
+            } else {
+                let most = time(true).unwrap_or(0.0).max(usual);
+                Outcome::Takes { usual, most }
+            };
+            tracing::info!(
+                "effect {}: {usual} ns a pixel, {outcome:?}",
+                self.def.match_name
+            );
+            if gpu.lost_info().is_none() {
+                trials.write(&key, outcome);
+            }
+            outcome
+        });
+        match outcome {
+            Outcome::Takes { most, .. } => {
+                let _ = program.most.set(most);
+                Ok(())
+            }
+            Outcome::Trying | Outcome::TooSlow => Err(self.too_slow()),
+        }
+    }
+
+    /// Its first values, or every slider at its end, for a layer of `side` pixels.
+    fn given(&self, most: bool, side: f64) -> Values {
+        let slots = self.slots.iter().map(|s| match (s.ty, s.range) {
+            (ParamType::Float | ParamType::Int, Some([_, hi])) if most => [hi, 0.0, 0.0, 0.0],
+            (ParamType::Checkbox, _) if most => [1.0, 0.0, 0.0, 0.0],
+            (ParamType::Point | ParamType::Point3d, _) => {
+                let first = [s.default[0], s.default[1]];
+                let [x, y] = s.point_space.layer_pixels(first, [side, side]);
+                [x, y, s.default[2], 0.0]
+            }
+            _ => s.default,
+        });
+        Values {
+            slots: slots.collect(),
+            scale: 1.0,
+            aspect: 1.0,
+        }
+    }
+
+    /// Nanoseconds a pixel takes in the slowest pass, drawn into squares with these `sides` in the
+    /// middle of `rect`, one after the other for as long as the next one is short for sure.
+    #[allow(clippy::too_many_arguments)]
+    fn time(
+        &self,
+        gpu: &GpuContext,
+        program: &GpuProgram,
+        values: &Values,
+        frame: &FrameInfo,
+        input: &GpuImage,
+        rect: IRect,
+        sides: &[u32],
+    ) -> Option<f64> {
+        let running = self.running(program, values);
+        let mut ns = None;
+        for (i, side) in sides.iter().enumerate() {
+            let side = *side as i32;
+            let at = |lo: i32, hi: i32| lo + (hi - lo - side).max(0) / 2;
+            let (x, y) = (at(rect.x0, rect.x1), at(rect.y0, rect.y1));
+            let square = IRect::new(x, y, x + side, y + side);
+            let mut plan = self.plan(values, square);
+            // (What is read around it takes as long for a pixel.)
+            let around = IRect::new(x - 64, y - 64, x + side + 64, y + side + 64);
+            for texture in &mut plan.textures {
+                *texture = texture.intersect(&around);
+            }
+            let grid = frame.pixel_scale;
+            let make = |rect: IRect, f| create_image(gpu, pixel_rect(rect, grid), grid, f);
+            let output = make(plan.output, program.format).ok()?;
+            let textures = self.shader.decl.textures.iter().zip(&plan.textures);
+            let textures = textures
+                .map(|(t, rect)| make(*rect, texture_format(t.format, program.format)))
+                .collect::<Result<Vec<_>, _>>()
+                .ok()?;
+            let passes = program
+                .passes
+                .iter()
+                .zip(&running)
+                .filter(|(_, runs)| **runs);
+            let pixels: Vec<f64> = passes
+                .map(|(pass, _)| {
+                    let target = match pass.target {
+                        PassTarget::Output => &output,
+                        PassTarget::Texture(k) => &textures[k],
+                    };
+                    let [w, h] = target.texel_size();
+                    f64::from(w) * f64::from(h)
+                })
+                .collect();
+            let took = least(|| {
+                let mut work = Timed::new(gpu);
+                let encoded = self.encode(
+                    gpu, &mut work, program, &running, values, frame, input, &output, &textures,
+                );
+                encoded.ok()?;
+                work.finish(gpu, &pixels)
+            })?;
+            ns = Some(took);
+            let next = sides.get(i + 1).map_or(0.0, |s| f64::from(*s).powi(2));
+            if took * next > LONGEST_TRIAL {
+                break;
+            }
+        }
+        ns
+    }
+
+    /// Whether as many pixels could take so long that they have to be drawn in parts.
+    fn may_take_long(&self, program: &GpuProgram, pixels: u64) -> bool {
+        let limits = self.trials.as_ref().map(|t| t.limits);
+        let most = program.most.get().copied().unwrap_or(0.0);
+        limits.is_some_and(|l| most * pixels as f64 > l.part)
+    }
+
+    /// What a pixel takes with these values, and how long a part may be, if `targets` have to be
+    /// drawn in parts. An error: even those would keep the graphics card for too long.
+    fn takes_long(
+        &self,
+        gpu: &GpuContext,
+        program: &GpuProgram,
+        values: &Values,
+        frame: &FrameInfo,
+        input: &GpuImage,
+        targets: &[IRect],
+    ) -> Result<Option<(f64, f64)>, RenderError> {
+        let size = |r: &IRect| f64::from(r.width()) * f64::from(r.height());
+        let pixels = targets.iter().map(size).fold(0.0, f64::max);
+        let Some(trials) =
+            (self.trials.as_ref()).filter(|_| self.may_take_long(program, pixels as u64))
+        else {
+            return Ok(None);
+        };
+        let limits = trials.limits;
+        let mut hash = rustc_hash::FxHasher::default();
+        for x in values.slots.iter().flatten().chain([&values.scale]) {
+            x.to_bits().hash(&mut hash);
+        }
+        let hash = hash.finish();
+        let known = |p: &Vec<(u64, f64)>| p.iter().find(|(h, _)| *h == hash).map(|(_, ns)| *ns);
+        let ns = known(&program.times.lock());
+        let ns = ns.unwrap_or_else(|| {
+            let most = program.most.get().copied().unwrap_or(0.0);
+            // (Whoever draws the window waits for nobody.)
+            if bae_render::is_interactive_thread() {
+                return most;
+            }
+            let rect = targets.last().copied().unwrap_or_default();
+            let ns = self.time(gpu, program, values, frame, input, rect, &[16, 64]);
+            let ns = ns.unwrap_or(most);
+            let mut times = program.times.lock();
+            if times.len() >= 32 {
+                times.remove(0);
+            }
+            times.push((hash, ns));
+            ns
+        });
+        if ns * pixels <= limits.part {
+            return Ok(None);
+        }
+        // A shader that writes past the helpers draws every part into the first one.
+        let whole = self.shader.files.iter().any(|f| f.text.contains("bae_out"));
+        let widest = targets
+            .iter()
+            .map(|r| f64::from(r.width()))
+            .fold(0.0, f64::max);
+        let least = if whole { pixels } else { widest * 16.0 };
+        if ns * least > limits.longest {
+            return Err(RenderError::Other(
+                "with these settings it takes too long on this graphics card".into(),
+            ));
+        }
+        Ok((!whole).then_some((ns, limits.part)))
     }
 
     /// Renders with explicit GPU objects instead of an `EncodeContext`
@@ -752,7 +1066,7 @@ impl DeclarativeEffect {
         if self.is_identity(&values) {
             return Ok(input.clone());
         }
-        let program = self.program(gpu, format)?;
+        let program = self.program(gpu, None, format)?;
         let plan = self.plan(&values, output_roi);
         let running = self.running(&program, &values);
         let (output, textures) = self.targets(&program, &running, &plan, grid, format, allocate)?;
@@ -848,7 +1162,7 @@ impl Effect for DeclarativeEffect {
         }
         let format = ctx.format;
         let gpu = ctx.gpu.clone();
-        let program = self.program(&gpu, format)?;
+        let program = self.program(&gpu, Some(&gpu), format)?;
         let plan = self.plan(&values, output_roi);
         let running = self.running(&program, &values);
         let mut allocate = |rect, grid, f, drawn| {
@@ -877,9 +1191,134 @@ impl Effect for DeclarativeEffect {
 /// take several times as long, and Windows resets one after two seconds.
 const PART_NANOSECONDS: f64 = 40e6;
 
+/// What may be drawn to see how long it takes, by what is known until then.
+const LONGEST_TRIAL: f64 = 300e6;
+/// Nanoseconds a pixel takes that are looked at again ([`least`]), and for how long.
+const SUSPECT: f64 = 1000.0;
+const LONGEST_AGAIN: std::time::Duration = std::time::Duration::from_millis(500);
+
+/// What `draw` takes. If that is long it is drawn a few times more, and the shortest time counts:
+/// somebody else may have had the graphics card in between, and for the few pixels an effect
+/// is tried with first that is all of the time.
+fn least(mut draw: impl FnMut() -> Option<f64>) -> Option<f64> {
+    let began = std::time::Instant::now();
+    let mut least = draw()?;
+    for _ in 0..4 {
+        if least <= SUSPECT || began.elapsed() > LONGEST_AGAIN {
+            break;
+        }
+        least = least.min(draw()?);
+    }
+    Some(least)
+}
+
+/// How large the picture is that effects are tried with.
+const SPECKLED: u32 = 256;
+
+/// A picture in which no two pixels beside one another are alike, so that nothing is done sooner
+/// because there is nothing to do.
+fn speckled(gpu: &GpuContext, format: wgpu::TextureFormat) -> Option<GpuImage> {
+    let rect = IRect::new(0, 0, SPECKLED as i32, SPECKLED as i32);
+    let image = create_image(gpu, rect, 1.0, format).ok()?;
+    let mut bytes = Vec::new();
+    for i in 0..SPECKLED * SPECKLED {
+        for channel in 0..4u32 {
+            let random = (i * 4 + channel).wrapping_mul(0x9e37_79b9) >> 30;
+            let which = if channel == 3 { 3 } else { random as usize };
+            match format {
+                // A quarter, a half, three quarters and 1.
+                wgpu::TextureFormat::Rgba16Float => {
+                    bytes.extend([0x3400u16, 0x3800, 0x3a00, 0x3c00][which].to_le_bytes());
+                }
+                _ => bytes.extend((0.25 * (which + 1) as f32).to_le_bytes()),
+            }
+        }
+    }
+    let all = transfer::TextureRegion::full(&image.texture);
+    transfer::upload_texture(gpu, &image.texture, all, &bytes).ok()?;
+    Some(image)
+}
+
+/// An encoder of its own that says how long every pass took.
+struct Timed {
+    encoder: wgpu::CommandEncoder,
+    timer: Option<GpuTimer>,
+}
+
+impl Timed {
+    fn new(gpu: &GpuContext) -> Self {
+        let label = Some("bae-plugin trial");
+        let encoder = wgpu::CommandEncoderDescriptor { label };
+        Self {
+            encoder: gpu.device().create_command_encoder(&encoder),
+            timer: GpuTimer::new(gpu, 32),
+        }
+    }
+
+    /// Submits it and waits. Nanoseconds a pixel of the slowest pass, `pixels` being theirs.
+    fn finish(self, gpu: &GpuContext, pixels: &[f64]) -> Option<f64> {
+        gpu.flush_writes();
+        let began = std::time::Instant::now();
+        let submission = gpu.queue().submit([self.encoder.finish()]);
+        gpu.wait_for(submission, || true).ok()?;
+        let took = began.elapsed();
+        let samples = self.timer.and_then(|timer| {
+            // (Asked for in the same submission, Metal has not written them yet.)
+            let mut encoder = gpu.device().create_command_encoder(&Default::default());
+            timer.resolve(&mut encoder);
+            gpu.queue().submit([encoder.finish()]);
+            timer.read(gpu).ok()
+        });
+        // What took no time at all was not measured.
+        let samples = samples.filter(|s| {
+            s.len() == pixels.len() && s.iter().all(|sample| !sample.duration.is_zero())
+        });
+        match samples {
+            Some(samples) => {
+                let each = samples.iter().zip(pixels);
+                let each = each.map(|(s, n)| s.duration.as_nanos() as f64 / n.max(1.0));
+                each.reduce(f64::max)
+            }
+            // (With what others draw at the same time: rather too long than too short.)
+            None => Some(took.as_nanos() as f64 / pixels.iter().sum::<f64>().max(1.0)),
+        }
+    }
+}
+
+impl Work for Timed {
+    fn encoder(&mut self) -> &mut wgpu::CommandEncoder {
+        &mut self.encoder
+    }
+
+    fn begin(&mut self, label: &str) -> wgpu::ComputePass<'static> {
+        let scope = self.timer.as_mut().and_then(|t| t.scope(label));
+        let writes = self.timer.as_ref().zip(scope);
+        let pass = wgpu::ComputePassDescriptor {
+            label: Some(label),
+            timestamp_writes: writes.map(|(timer, scope)| timer.compute_pass_writes(scope)),
+        };
+        self.encoder.begin_compute_pass(&pass).forget_lifetime()
+    }
+
+    fn is_timed(&self) -> bool {
+        true
+    }
+}
+
 /// Where the passes go: a frame of the renderer, or a plain encoder.
 trait Work {
     fn encoder(&mut self) -> &mut wgpu::CommandEncoder;
+    fn begin(&mut self, label: &str) -> wgpu::ComputePass<'static> {
+        let pass = wgpu::ComputePassDescriptor {
+            label: Some(label),
+            timestamp_writes: None,
+        };
+        self.encoder().begin_compute_pass(&pass).forget_lifetime()
+    }
+    /// Whether every pass of the effect is one of the encoder's.
+    fn is_timed(&self) -> bool {
+        false
+    }
     /// Whether it can submit work in parts; a plain encoder keeps it whole.
     fn has_parts(&self) -> bool {
         false
@@ -1007,6 +1446,21 @@ impl FrameInfo {
                     ImageAlpha::Straight => wgsl::FRAME_INPUT_STRAIGHT,
                     ImageAlpha::Opaque => wgsl::FRAME_INPUT_OPAQUE,
                 },
+        }
+    }
+
+    /// A frame of a layer that is `rect`.
+    fn for_a_trial(rect: IRect) -> Self {
+        Self {
+            output_rect: IRect::EMPTY,
+            layer_bounds: rect,
+            pixel_scale: 1.0,
+            time: 1.0,
+            frame_index: 25,
+            frame_rate: 25.0,
+            time_step: 0.04,
+            seed: 1,
+            flags: wgsl::FRAME_HIGH_QUALITY,
         }
     }
 
@@ -1206,6 +1660,11 @@ impl Drawn {
 /// Pipelines and layouts of one effect for one working format.
 struct GpuProgram {
     device: wgpu::Device,
+    format: wgpu::TextureFormat,
+    /// Nanoseconds a pixel takes at most, of what somebody else wrote.
+    most: OnceLock<f64>,
+    /// And with some values, those that were drawn last.
+    times: Mutex<Vec<(u64, f64)>>,
     passes: Vec<PassProgram>,
     frame: UniformLayout,
     params: Option<UniformLayout>,
@@ -1222,6 +1681,7 @@ impl GpuProgram {
         device: &wgpu::Device,
         format: wgpu::TextureFormat,
         draws: bool,
+        check_loops: bool,
     ) -> Result<Self, String> {
         let working = match format {
             wgpu::TextureFormat::Rgba16Float => WorkingFormat::Rgba16Float,
@@ -1230,10 +1690,17 @@ impl GpuProgram {
                 return Err(format!("{name}: unsupported working format {other:?}"));
             }
         };
-        let modules = wgsl::compile_effect(&effect.decl, &effect.files, working).map_err(|d| {
+        let said = |d: Vec<Diagnostic>| {
             let text: Vec<String> = d.iter().map(ToString::to_string).collect();
             format!("{name}: {}", text.join("; "))
-        })?;
+        };
+        let modules = wgsl::compile_effect(&effect.decl, &effect.files, working).map_err(said)?;
+        if check_loops {
+            let faults = wgsl::check_loops(&effect.decl, &modules);
+            if !faults.is_empty() {
+                return Err(said(faults));
+            }
+        }
         // The prelude declares these.
         let first = &modules[0].module;
         let frame = wgsl::uniform_layout(first, "BaeFrame").expect("prelude");
@@ -1411,6 +1878,9 @@ impl GpuProgram {
             .create_view(&wgpu::TextureViewDescriptor::default());
         Ok(Self {
             device: device.clone(),
+            format,
+            most: OnceLock::new(),
+            times: Mutex::default(),
             passes,
             frame,
             params,
@@ -1421,6 +1891,9 @@ impl GpuProgram {
         })
     }
 }
+
+#[cfg(test)]
+mod tried;
 
 #[cfg(test)]
 fn vignette() -> DeclarativeEffect {
@@ -1481,9 +1954,9 @@ fn failed_build_can_retry_the_same_format() {
     bae_render::set_interactive_thread(false);
     assert_eq!(preview.to_string(), failed.to_string());
 
-    let program = effect.program(&gpu, format).unwrap();
+    let program = effect.program(&gpu, None, format).unwrap();
     bae_render::set_interactive_thread(true);
-    let cached = effect.program(&gpu, format).unwrap();
+    let cached = effect.program(&gpu, None, format).unwrap();
     bae_render::set_interactive_thread(false);
     assert!(Arc::ptr_eq(&program, &cached));
     assert_eq!(effect.compiled_formats(), 1);

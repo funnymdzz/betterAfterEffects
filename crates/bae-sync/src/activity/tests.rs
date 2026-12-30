@@ -468,3 +468,141 @@ fn a_deleted_layer_comes_back_and_a_made_one_goes() {
     assert!(gone.prim(&p("/C/layers/A")).is_none());
     assert!(gone.prim(&p("/C/layers/B")).is_some());
 }
+
+fn text(path: &str, attr: &str, v: &str) -> Op {
+    Op::SetValue {
+        path: p(path),
+        attr: attr.into(),
+        value: Some(Value::String(v.into())),
+    }
+}
+
+/// A name is the text of the value, not the value as it is stored; still
+/// after the prim is gone, as is what an effect is.
+#[test]
+fn a_prim_goes_by_the_text_of_its_name() {
+    let me = who("user:me");
+    let mut stage = Stage::new();
+    let (layer, blur) = ("/C/layers/Text_1", "/C/layers/Text_1/effects/Blur");
+    edit(
+        &mut stage,
+        &me,
+        "New",
+        vec![
+            create("/C", "Comp"),
+            scope("/C/layers"),
+            create(layer, "Layer"),
+            text(layer, "name", "mountain tea, morning mist"),
+            scope("/C/layers/Text_1/effects"),
+            create(blur, "Effect"),
+            text(blur, "match_name", "ADBE Gaussian Blur 2"),
+        ],
+    );
+    let node = |path| stage.sublayer(&root()).unwrap().node_id(&p(path)).unwrap();
+    let (layer_node, blur_node) = (node(layer), node(blur));
+    let titled = |stage: &Stage| {
+        let info = node_info(stage, &root(), layer_node).unwrap();
+        assert_eq!(info.title.as_deref(), Some("mountain tea, morning mist"));
+        assert_eq!(info.name, "Text_1");
+        let info = node_info(stage, &root(), blur_node).unwrap();
+        assert_eq!((info.title, info.name.as_str()), (None, "Blur"));
+        assert_eq!(info.match_name.as_deref(), Some("ADBE Gaussian Blur 2"));
+        assert_eq!(super::node_layer(stage, &root(), blur_node), layer_node);
+    };
+    titled(&stage);
+    let gone = vec![Op::DeletePrim { path: p(layer) }];
+    edit(&mut stage, &me, "Delete", gone);
+    titled(&stage);
+}
+
+/// The first effect of a layer and the project's first comp come with what
+/// holds them: only they were added. An edit in one's own sublayer on what is
+/// in another is an edit, not something added.
+#[test]
+fn what_holds_the_first_one_was_not_added() {
+    let me = who("user:me");
+    let agent = who("agent:claude");
+    let mut stage = Stage::new();
+    edit(
+        &mut stage,
+        &me,
+        "New Composition",
+        vec![
+            create("/comps", "Folder"),
+            create("/comps/C", "Comp"),
+            scope("/comps/C/layers"),
+            create("/comps/C/layers/A", "Layer"),
+        ],
+    );
+    edit(
+        &mut stage,
+        &me,
+        "Blur",
+        vec![
+            scope("/comps/C/layers/A/effects"),
+            create("/comps/C/layers/A/effects/Blur", "Effect"),
+        ],
+    );
+    let own = SublayerId::new("agent/claude").unwrap();
+    stage.create_sublayer(own.clone(), 0).unwrap();
+    stage.set_edit_target(&own).unwrap();
+    let way = ["/comps", "/comps/C", "/comps/C/layers", "/comps/C/layers/A"];
+    let mut up: Vec<Op> = (way.iter())
+        .map(|path| Op::CreatePrim {
+            path: p(path),
+            specifier: Specifier::Over,
+            prim_type: None,
+            index: None,
+        })
+        .collect();
+    up.push(set("/comps/C/layers/A", "opacity", 50.0));
+    edit(&mut stage, &agent, "Opacity", up);
+
+    let mut activity = Activity::new();
+    activity.update(&stage);
+    let entries = activity.entries();
+    let of = |author: &AuthorId| -> Vec<(&What, String)> {
+        let theirs = entries.iter().filter(|e| e.author.as_ref() == Some(author));
+        let named = |e: &super::Entry| {
+            let info = node_info(&stage, &e.sublayer, e.what.node());
+            info.unwrap().name
+        };
+        theirs.map(|e| (&e.what, named(e))).collect()
+    };
+    let edited = of(&agent);
+    assert_eq!((edited.len(), edited[0].1.as_str()), (1, "A"));
+    assert!(
+        matches!(edited[0].0, What::Changed { attr, .. } if attr == "opacity"),
+        "{edited:?}"
+    );
+    let made = of(&me);
+    assert_eq!(made.len(), 2, "{made:?}");
+    for ((what, name), wanted) in made.iter().zip(["Blur", "C"]) {
+        assert!(matches!(what, What::Created { more: 0, .. }), "{what:?}");
+        assert_eq!(name, wanted);
+    }
+}
+
+/// An agent connected to the window writes in the user's name, who can undo it. The step is the
+/// agent's; undoing and redoing it, with the same label, is the user's.
+#[test]
+fn what_an_agent_did_in_the_users_name_is_the_agents() {
+    let alice = who("user:alice");
+    let mut stage = Stage::new();
+    let made = vec![create("/Intro", "Comp")];
+    edit(&mut stage, &alice, "claude-code: Create Prim", made);
+    stage.undo(&alice).unwrap();
+    stage.redo(&alice).unwrap();
+    edit(
+        &mut stage,
+        &alice,
+        "Set Value: Opacity",
+        vec![set("/Intro", "opacity", 0.5)],
+    );
+    let mut activity = Activity::new();
+    assert!(activity.update(&stage));
+    let entries = activity.entries();
+    let agents: Vec<_> = entries.iter().map(|e| e.agent.as_deref()).collect();
+    assert_eq!(agents, [None, None, None, Some("claude-code")]);
+    assert!(entries.iter().all(|e| e.author.as_ref() == Some(&alice)));
+}

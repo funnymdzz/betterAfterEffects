@@ -42,6 +42,21 @@ pub(crate) fn source_bounds() -> Option<Arc<dyn SourceBounds>> {
     BOUNDS.read().unwrap().clone()
 }
 
+/// Where the characters of a text layer are, moved by its animators and along its path.
+pub fn text_source_rect(layer: &EvaluatedLayer) -> Option<SourceRect> {
+    let doc = layer.text.as_deref()?;
+    let path = layer.text_path.as_ref().and_then(|options| {
+        let mask = layer.masks.iter().find(|m| m.path == options.mask)?;
+        Some((&mask.shape, options))
+    });
+    source_bounds()?.text(&SourceText {
+        doc,
+        animators: &layer.text_animators,
+        anchor: layer.text_anchor,
+        path,
+    })
+}
+
 /// `layer.sourceRectAtTime()` of an evaluated layer (scripts), as the
 /// expression method measures it: text and shapes their content (AE's empty
 /// rect without any), a null 100 × 100, footage, solids and pre-comps their
@@ -53,18 +68,7 @@ pub fn layer_source_rect(
 ) -> SourceRect {
     use bae_model::LayerKind as K;
     let measured = match layer.kind {
-        K::Text => layer.text.as_deref().and_then(|doc| {
-            let path = layer.text_path.as_ref().and_then(|options| {
-                let mask = layer.masks.iter().find(|m| m.path == options.mask)?;
-                Some((&mask.shape, options))
-            });
-            source_bounds()?.text(&SourceText {
-                doc,
-                animators: &layer.text_animators,
-                anchor: layer.text_anchor,
-                path,
-            })
-        }),
+        K::Text => text_source_rect(layer),
         K::Shape => source_bounds().and_then(|b| b.shapes(&layer.contents, include_extents)),
         _ => None,
     };

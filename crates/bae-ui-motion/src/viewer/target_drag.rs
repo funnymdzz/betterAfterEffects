@@ -116,13 +116,11 @@ impl TargetDrag {
     /// The `attr.set_many` edit (keyed at `time` when animated).
     pub fn commit(&self, stage: &Stage, time: Time) -> Vec<serde_json::Value> {
         let t = query::to_key_time(stage, &self.layer, time);
-        let v = self.now;
-        vec![json!({
-            "path": self.layer,
-            "attr": bae_anim::schema::transform::POINT_OF_INTEREST,
-            "time": t,
-            "value": Value::Vec3([v.x, v.y, v.z]),
-        })]
+        let attr = bae_anim::schema::transform::POINT_OF_INTEREST;
+        let v3 = |v: DVec3| Value::Vec3([v.x, v.y, v.z]);
+        let (from, to) = (v3(self.start), v3(self.now));
+        let v = crate::common::dragged_value(stage, &self.layer, attr, t, &from, to);
+        vec![json!({"path": self.layer, "attr": attr, "time": t, "value": v})]
     }
 }
 

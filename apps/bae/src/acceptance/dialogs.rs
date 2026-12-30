@@ -584,7 +584,8 @@ fn import_with_cmd_i_and_by_dropping_files_on_the_project_panel() {
     assert_eq!(names(&h), ["logo.png"]);
     let (undo, _) = h.state().doc.undo_state();
     assert_eq!(undo.as_deref(), Some("Import"));
-    // A frame of a numbered sequence dropped on the Project panel.
+    // A picture dropped on the Project panel is that one, numbered or not; its folder has
+    // the sequence.
     let over_project =
         find_text(&h, "Name").expect("Project panel").center() + egui::vec2(0.0, 80.0);
     send(&mut h, Event::PointerMoved(over_project));
@@ -594,7 +595,7 @@ fn import_with_cmd_i_and_by_dropping_files_on_the_project_panel() {
             dir.path().join("clip_0001.png"),
         )));
     settle(&mut h);
-    assert_eq!(names(&h), ["logo.png", "clip_[0001-0002].png"]);
+    assert_eq!(names(&h), ["logo.png", "clip_0001.png"]);
     key(&mut h, Modifiers::COMMAND, Key::Z);
     assert_eq!(names(&h), ["logo.png"]);
 }

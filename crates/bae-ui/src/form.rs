@@ -120,6 +120,28 @@ impl Form {
     /// Draws a form at the panel's left edge, inset as AE's.
     pub fn show<R>(ui: &mut Ui, spec: Spec<'_>, add: impl FnOnce(&mut Ui, &Form) -> R) -> R {
         let pad = metrics::PANEL_PADDING;
+        #[cfg(target_os = "android")]
+        if crate::dialog::phone() {
+            return egui::ScrollArea::vertical()
+                .auto_shrink([false, true])
+                .min_scrolled_height(1.0)
+                .show(ui, |ui| {
+                    egui::Frame::new()
+                        .inner_margin(Margin::same(pad as i8))
+                        .show(ui, |ui| {
+                            crate::dialog::mobile::style(ui);
+                            let form = Self {
+                                label: 0.0,
+                                control: (ui.available_width() - LABEL_GAP).max(1.0),
+                            };
+                            let result = add(ui, &form);
+                            crate::dialog::mobile::reveal_input(ui);
+                            result
+                        })
+                        .inner
+                })
+                .inner;
+        }
         let form = Self::new(ui, spec, ui.available_width() - 2.0 * pad);
         egui::Frame::new()
             .inner_margin(Margin::same(pad as i8))
@@ -134,6 +156,12 @@ impl Form {
 
     /// A row: `label` at the end of the label column, then the controls.
     pub fn row<R>(&self, ui: &mut Ui, label: &str, add: impl FnOnce(&mut Ui) -> R) -> R {
+        if crate::dialog::phone() {
+            if !label.is_empty() {
+                ui.label(label);
+            }
+            return ui.horizontal_wrapped(add).inner;
+        }
         ui.horizontal(|ui| {
             label_to(ui, self.label, label);
             add(ui)
@@ -144,6 +172,17 @@ impl Form {
     /// Buttons side by side, equally wide, across the form. Returns the one
     /// clicked. `buttons`: text and whether it can be pressed.
     pub fn buttons(&self, ui: &mut Ui, buttons: &[(&str, bool)]) -> Option<usize> {
+        #[cfg(target_os = "android")]
+        if crate::dialog::phone() {
+            let mut clicked = None;
+            for (i, &(text, enabled)) in buttons.iter().enumerate() {
+                let width = ui.available_width();
+                if crate::dialog::mobile::action(ui, text, width, enabled, false).clicked() {
+                    clicked = Some(i);
+                }
+            }
+            return clicked;
+        }
         let n = buttons.len().max(1) as f32;
         let width = ((self.width() - BUTTON_GAP * (n - 1.0)) / n).floor();
         let mut clicked = None;
@@ -167,6 +206,10 @@ impl Form {
 
     /// A button on its own (Apply), ending at the form's right edge.
     pub fn end_button(&self, ui: &mut Ui, text: &str) -> Response {
+        #[cfg(target_os = "android")]
+        if crate::dialog::phone() {
+            return crate::dialog::mobile::action(ui, text, ui.available_width(), true, true);
+        }
         let width = button_width(ui, text).max(70.0).min(self.width());
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 0.0;
@@ -191,7 +234,7 @@ impl Form {
         let steps = checks.len().saturating_sub(1).max(1) as f32;
         let pitch = ((self.width() - last) / steps).floor();
         let mut clicked = None;
-        if pitch < widest + LABEL_GAP {
+        if crate::dialog::phone() || pitch < widest + LABEL_GAP {
             // Too narrow for one row.
             for (i, (text, on)) in checks.iter_mut().enumerate() {
                 if widgets::checkbox(ui, on, text).changed() {
@@ -240,6 +283,10 @@ impl Form {
 /// the column.
 pub fn column<R>(ui: &mut Ui, width: f32, add: impl FnOnce(&mut Ui, f32) -> R) -> R {
     const INSET: f32 = 22.0;
+    #[cfg(target_os = "android")]
+    if crate::dialog::phone() {
+        return Form::show(ui, Spec::default(), |ui, form| add(ui, form.width()));
+    }
     let room = ui.available_width();
     let inset = ((room - width) / 2.0).clamp(metrics::PANEL_PADDING, INSET);
     let width = width.min(room - 2.0 * inset).max(MIN_CONTROL).floor();
@@ -312,6 +359,10 @@ pub fn label_to(ui: &mut Ui, width: f32, text: &str) -> Response {
 /// AE 26's panel button: a filled pill with bold text, as high as the
 /// controls around it. `width` 0 fits the text.
 pub fn button(ui: &mut Ui, text: &str, width: f32) -> Response {
+    #[cfg(target_os = "android")]
+    if crate::dialog::touch_controls(ui) {
+        return crate::dialog::button(ui, text, width);
+    }
     let width = if width > 0.0 {
         width
     } else {
@@ -363,7 +414,12 @@ pub fn button_enabled(ui: &mut Ui, enabled: bool, text: &str, width: f32) -> Res
 /// A bare icon in a row of a form (the Tracker's Analyze buttons), `width`
 /// wide with the space around it, `name` also its hover text.
 pub fn icon_button(ui: &mut Ui, icon: Icon, width: f32, name: &str) -> Response {
-    let (rect, resp) = ui.allocate_exact_size(vec2(width, ROW_H), Sense::click());
+    let size = if crate::dialog::touch_controls(ui) {
+        vec2(width.max(48.0), 48.0)
+    } else {
+        vec2(width, ROW_H)
+    };
+    let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
     let resp = resp.labeled(egui::WidgetType::Button, name);
     if ui.is_rect_visible(rect) {
         let ink = if !ui.is_enabled() {
@@ -381,6 +437,9 @@ pub fn icon_button(ui: &mut Ui, icon: Icon, width: f32, name: &str) -> Response 
 
 /// The value of a row that is only text, cut with an ellipsis at `width`.
 pub fn text(ui: &mut Ui, width: f32, text: &str) -> Response {
+    if crate::dialog::touch_controls(ui) {
+        return ui.add(egui::Label::new(text).wrap());
+    }
     ui.allocate_ui_with_layout(
         vec2(width, ROW_H),
         Layout::left_to_right(Align::Center),

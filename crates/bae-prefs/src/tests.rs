@@ -25,6 +25,7 @@ fn pages_in_ae_order() {
             "Scripting & Expressions",
             "Plug-in & Script Folders",
             "Updates",
+            "About",
         ]
     );
 }
@@ -41,9 +42,13 @@ fn keys_unique_and_defaults_valid() {
     // automatic snapshot settings, the two collaborators' pointer switches,
     // the cleanup of a shared folder's logs of collaborators who left (on, days),
     // the UI skin, whether BAE draws Deep Glow and LaForge's slow effects, and the
-    // folders added for plug-ins and scripts, and the three of new versions of BAE (looked
-    // for by itself, downloaded in the background, installed without asking).
-    assert_eq!(schema::all().len(), 230);
+    // folders added for plug-ins and scripts, the four of new versions (of BAE: looked
+    // for by itself, downloaded in the background, installed without asking; of plug-ins:
+    // installed by themselves), whether Home offers to import After Effects' settings, the
+    // graphics card BAE draws with, the performance level, whether it was asked for, and four
+    // more of what a level decides (the size while playing, frames at once, a plug-in's
+    // processes, a movie's decoders).
+    assert_eq!(schema::all().len(), 239);
     for p in schema::all() {
         assert!(seen.insert(p.key), "duplicate key {}", p.key);
         let v = defaults.get(p.key).unwrap();
@@ -214,6 +219,7 @@ fn every_string_translated() {
                 Item::P(p) => {
                     check(p.label);
                     check(p.unit);
+                    check(p.hint);
                     match p.kind {
                         Kind::Choice { options, .. } => options.iter().for_each(|o| check(o.label)),
                         Kind::Slider { left, right, .. } => {
@@ -225,7 +231,7 @@ fn every_string_translated() {
                 }
                 Item::Row(list) => items(list, check),
                 Item::Cols(cols) => cols.iter().for_each(|c| items(c, check)),
-                Item::Group(title, list) => {
+                Item::Group(title, list) | Item::Fold(title, list) => {
                     check(title);
                     items(list, check);
                 }
@@ -237,6 +243,7 @@ fn every_string_translated() {
                 Item::Only(_, item) | Item::When(_, item) => {
                     items(std::slice::from_ref(*item), check)
                 }
+                Item::Notes(text) => check(text),
                 Item::Preview(_) => {}
             }
         }

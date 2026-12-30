@@ -25,6 +25,26 @@ pub fn pays(gpu: &GpuContext) -> bool {
 thread_local! {
     static ALWAYS: Cell<Option<bool>> = const { Cell::new(None) };
     static DRAWN: Cell<usize> = const { Cell::new(0) };
+    static WAITS: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Until it is dropped this thread waits for what draws, if it `waits`: an export. A draw and
+/// the compute shader it stands for can round the last bit otherwise, and a film whose first
+/// frames were computed and whose later ones were drawn would be another one every time it is
+/// exported. (The preview does not wait: it computes until the draw is there.)
+#[must_use]
+pub fn waiting(waits: bool) -> Waiting {
+    Waiting(WAITS.replace(waits))
+}
+
+/// See [`waiting`].
+#[derive(Debug)]
+pub struct Waiting(bool);
+
+impl Drop for Waiting {
+    fn drop(&mut self) {
+        WAITS.set(self.0);
+    }
 }
 
 /// For tests: runs `f` with everything of this thread that can be drawn drawn,
@@ -68,7 +88,8 @@ impl<P> Later<P> {
 }
 
 /// Whether to draw `pixels` pixels with what `of` finds in `owner`: never at
-/// first, while `make` makes it in the background.
+/// first, while `make` makes it in the background, except where somebody is
+/// [`waiting`] for it.
 pub fn wanted<T, P>(
     owner: &Arc<T>,
     pixels: u64,
@@ -86,25 +107,21 @@ where
     let Some(later) = of(owner) else {
         return false;
     };
-    if !later.asked.swap(true, Ordering::Relaxed) {
+    if always.is_some() || WAITS.get() {
+        // (Or for the thread that is at it.)
+        later.made.get_or_init(|| make(owner));
+    } else if !later.asked.swap(true, Ordering::Relaxed) {
         let owner = owner.clone();
-        let work = move || {
-            if let Some(later) = of(&owner) {
-                let _ = later.made.set(make(&owner));
-            }
-        };
-        if always.is_some() {
-            work();
-        } else {
-            let spawned = std::thread::Builder::new()
-                .name("bae-draw-compile".into())
-                .spawn(move || {
-                    crate::warm_up::lower_priority();
-                    work();
-                });
-            if let Err(e) = spawned {
-                tracing::warn!("pipeline compile thread: {e}");
-            }
+        let spawned = std::thread::Builder::new()
+            .name("bae-draw-compile".into())
+            .spawn(move || {
+                crate::warm_up::lower_priority();
+                if let Some(later) = of(&owner) {
+                    later.made.get_or_init(|| make(&owner));
+                }
+            });
+        if let Err(e) = spawned {
+            tracing::warn!("pipeline compile thread: {e}");
         }
     }
     later.get().is_some()
@@ -333,4 +350,41 @@ fn closing(text: &str, end: u8) -> Option<usize> {
         }
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+
+    /// The preview computes until the draw is there. An export draws from its first frame on,
+    /// also where the preview has begun to make what draws.
+    #[test]
+    fn an_export_waits_for_what_draws() {
+        type Owner = Later<u32>;
+        fn itself(owner: &Owner) -> Option<&Owner> {
+            Some(owner)
+        }
+        let ask = |owner: &Arc<Owner>, waits| {
+            let _waiting = waiting(waits);
+            wanted(owner, PIXELS, itself, |_| {
+                std::thread::sleep(Duration::from_millis(300));
+                Some(7)
+            })
+        };
+        let owner = Arc::new(Owner::default());
+        assert!(!ask(&owner, false));
+        assert!(ask(&owner, true));
+        assert_eq!(owner.get(), Some(&7));
+        assert!(ask(&owner, false));
+        let owner = Arc::new(Owner::default());
+        assert!(ask(&owner, true));
+        assert!(!WAITS.get());
+        // Too small, or nothing that draws it: computed by both.
+        assert!(!wanted(&owner, PIXELS - 1, itself, |_| Some(7)));
+        let none = Arc::new(Owner::default());
+        let _waiting = waiting(true);
+        assert!(!wanted(&none, PIXELS, itself, |_| None));
+        assert!(!wanted(&none, PIXELS, |_| None::<&Owner>, |_| Some(7)));
+    }
 }

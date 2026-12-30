@@ -411,10 +411,13 @@ impl Stage {
 
     /// Winning opinion about an attribute.
     pub fn attr_opinion(&self, path: &PrimPath, attr: &str) -> Option<(Opinion<'_>, &AttrSpec)> {
-        self.opinions(path).into_iter().find_map(|o| {
-            let a = o.spec.attrs.get(attr)?;
-            Some((o, a))
-        })
+        self.opinions(path)
+            .into_iter()
+            .find_map(|o| {
+                let a = o.spec.attrs.get(attr)?;
+                Some((o, a))
+            })
+            .filter(|(_, a)| !a.is_nothing())
     }
 
     /// Local references whose project is not attached or whose target prim does not
@@ -457,6 +460,7 @@ impl Stage {
                 attrs.entry(name.clone()).or_insert_with(|| a.clone());
             }
         }
+        attrs.retain(|_, a| !a.is_nothing());
         PrimTree {
             name: path.name().to_owned(),
             spec: PrimSpec {
@@ -601,7 +605,8 @@ impl<'a> PrimView<'a> {
 
     /// Winning opinion about `attr`.
     pub fn attr(&self, attr: &str) -> Option<&'a AttrSpec> {
-        self.opinions.iter().find_map(|o| o.spec.attrs.get(attr))
+        let mut says = self.opinions.iter().filter_map(|o| o.spec.attrs.get(attr));
+        says.next().filter(|a| !a.is_nothing())
     }
 
     /// The opinion that wins for `attr` ("这个值来自哪一层"), including whether it
@@ -628,10 +633,13 @@ impl<'a> PrimView<'a> {
     /// Names of all attributes with an opinion anywhere (strongest source first).
     pub fn attr_names(&self) -> Vec<&'a str> {
         let mut out: Vec<&'a str> = Vec::new();
+        let mut none: Vec<&'a str> = Vec::new();
         for o in &self.opinions {
-            for name in o.spec.attrs.keys() {
-                if !out.contains(&name.as_str()) {
-                    out.push(name);
+            for (name, a) in &o.spec.attrs {
+                let name = name.as_str();
+                if !out.contains(&name) && !none.contains(&name) {
+                    let list = if a.is_nothing() { &mut none } else { &mut out };
+                    list.push(name);
                 }
             }
         }

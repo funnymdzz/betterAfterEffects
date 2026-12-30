@@ -21,7 +21,7 @@ pub use shape::{Mask, TRACE_CELLS, grid, mesh_of, reach, traced};
 
 use std::collections::HashMap;
 
-use bae_model::{PrimType, Value};
+use bae_model::{ColdSort, PrimType, Value};
 use glam::DVec2;
 
 use crate::EvaluatedPrim;
@@ -99,6 +99,14 @@ pub struct Pin {
     pub amount: f64,
     pub extent: f64,
     pub in_front: f64,
+}
+
+impl Pin {
+    /// Whether it is an Overlap pin that brings some of the mesh before or
+    /// behind the rest.
+    pub fn lifts(&self) -> bool {
+        !self.kind.deforms() && self.in_front != 0.0
+    }
 }
 
 /// A triangle mesh over a layer (layer pixels).
@@ -184,7 +192,7 @@ impl Mesh {
             (own, pins)
         };
         let mut parts: Vec<_> = parts.into_iter().map(split).collect();
-        parts.sort_by_key(|(_, pins)| pins.iter().map(|(i, _)| i + 1).min());
+        parts.cold_sort_by_key(|(_, pins)| pins.iter().map(|(i, _)| i + 1).min());
         parts
     }
 }

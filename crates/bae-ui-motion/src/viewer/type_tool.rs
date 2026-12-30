@@ -12,7 +12,7 @@
 use crate::render::text_preview::Preview;
 use bae_anim::EvaluatedComp;
 use bae_anim::glam::{DMat4, DVec2, DVec3};
-use bae_model::{LineOrientation, PrimPath, TextDocument};
+use bae_model::{LineOrientation, PrimPath, TextDocument, UNDO_GROUP, UndoGroup};
 mod field;
 use bae_motion::query::{self, CompInfo};
 use bae_motion::text::{DEFAULT_SIZE, TextReplacement};
@@ -363,20 +363,8 @@ impl Editing {
                     .to_comp
                     .transform_point3(DVec3::new(corner[0], corner[1], 0.0));
                 let folder = query::layers_folder(&self.comp);
-                // AE names a text layer after its text.
-                let name = self
-                    .buffer
-                    .lines()
-                    .next()
-                    .unwrap_or_default()
-                    .trim()
-                    .to_owned();
-                let name = if name.is_empty() {
-                    // AE keeps a new text layer even without text.
-                    bae_motion::names::localized("<empty text layer>").to_owned()
-                } else {
-                    name
-                };
+                // AE names a text layer after its text, and keeps one without any.
+                let name = bae_motion::text::layer_name(stage, &self.comp, None, &self.buffer);
                 let index = {
                     let s = session.lock();
                     let layers = query::comp_layers(stage, &self.comp);
@@ -1178,10 +1166,9 @@ impl TypeState {
         let time = session.lock().time(&e.comp);
         let key_time = query::to_key_time(stage, &layer, time);
         if (!e.edits.is_empty() || e.buffer != e.original) && stage.has_prim(&layer) {
-            cx.invoke_with(
-                "text.set_text",
-                json!({"layer": layer, "text": e.buffer, "edits": e.edits, "time": key_time}),
-            );
+            // What was typed is a step of its own, not part of the formatting's.
+            let typed = json!({"layer": layer, "text": e.buffer, "edits": e.edits, "time": key_time, UNDO_GROUP: UndoGroup::new()});
+            cx.invoke_with("text.set_text", typed);
             e.original = e.buffer.clone();
             e.edits.clear();
         }

@@ -154,7 +154,6 @@ version = "0.1.0"
 features = [
     "std",
     "u8_pipeline",
-    "f32_pipeline",
 ]
 default-features = false
 

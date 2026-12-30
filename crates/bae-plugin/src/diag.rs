@@ -30,6 +30,9 @@ pub struct Diagnostic {
     pub context: String,
     /// What is wrong, in one sentence.
     pub message: String,
+    /// Nothing is wrong, the package is for a newer BAE: for which (`>=0.3.0`; empty when it does
+    /// not say).
+    pub newer: Option<String>,
 }
 
 impl Diagnostic {
@@ -42,6 +45,7 @@ impl Diagnostic {
             column: None,
             context: String::new(),
             message: message.into(),
+            newer: None,
         }
     }
 

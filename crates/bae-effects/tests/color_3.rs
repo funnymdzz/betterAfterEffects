@@ -39,7 +39,7 @@ fn embedded_luts_use_the_same_transform_as_bae_color() {
                 &gpu,
                 Rgba32Float,
                 builtin(identity),
-                vec![(1, Value::Bytes(bytes.clone()))],
+                vec![(1, Value::Bytes(bytes.clone().into()))],
                 &input,
                 rect,
                 1.,
@@ -70,8 +70,8 @@ fn lumetri_input_and_creative_look_use_straight_color_in_order() {
     let params = vec![
         (127, Value::Int(2)),
         (25, Value::Int(2)),
-        (125, Value::Bytes(first.clone())),
-        (126, Value::Bytes(look.clone())),
+        (125, Value::Bytes(first.clone().into())),
+        (126, Value::Bytes(look.clone().into())),
         (26, Value::Float(35.)),
     ];
     let got = run(
@@ -98,9 +98,9 @@ fn lumetri_input_and_creative_look_use_straight_color_in_order() {
             builtin("ADBE Lumetri"),
             vec![
                 (128, Value::Int(choice)),
-                (126, Value::Bytes(look.clone())),
+                (126, Value::Bytes(look.clone().into())),
                 (5, Value::Int(1)),
-                (125, Value::Bytes(first.clone())),
+                (125, Value::Bytes(first.clone().into())),
             ],
             &input,
             rect,
@@ -185,6 +185,35 @@ fn lumetri_sampled_white_uses_editable_sliders_and_preserves_alpha() {
         0.0001,
         "one correction after import",
     );
+}
+
+/// The correction's wheel in the HSL key as After Effects 26.2.1 draws it: at two keyframes,
+/// and at 0.52 between them.
+#[test]
+fn lumetris_correction_is_aes_also_between_keyframes() {
+    use bae_model::effect::lumetri::{between, wheel_color};
+    let Some(gpu) = context() else { return };
+    let rect = IRect::from_size(2, 2);
+    let color = [0.8, 0.3, 0.2, 1.];
+    let input = Pixels::new(rect, |_, _| color);
+    let key = [(1006, 36.), (1007, 30.), (1008, 30.), (1009, 5.)];
+    let mut picked = key.map(|(id, v)| (id, Value::Float(v))).to_vec();
+    picked.push((70, Value::Color(color.map(f64::from))));
+    let at = |hue: f64| Value::Color(wheel_color(hue, 0.8));
+    let (first, last) = (at(200.), at(80.));
+    let half = between(1016).unwrap()(&first, &last, 0.52).unwrap();
+    for (wheel, [r, g, b]) in [
+        (first, [0.726, 0.336, 0.358]),
+        (half, [0.702, 0.387, 0.113]),
+        (last, [0.774, 0.345, 0.066]),
+    ] {
+        let mut params = picked.clone();
+        params.push((1016, wheel));
+        let lumetri = builtin("ADBE Lumetri");
+        let got = run(&gpu, F32, lumetri, params, &input, rect, 1.);
+        let want = input.map(|_| [r, g, b, 1.]);
+        assert_close(&got, &want, rect, 0.002, "the correction's wheel");
+    }
 }
 
 #[test]
@@ -556,7 +585,10 @@ fn wheel_uses_custom_stops_and_phase_wraps() {
             vec![
                 (2, Value::Int(2)),
                 (8, Value::Float(angle)),
-                (12, Value::Bytes(b"[[0,1,0,0,1],[0.5,0,0,1,1]]".to_vec())),
+                (
+                    12,
+                    Value::Bytes(b"[[0,1,0,0,1],[0.5,0,0,1,1]]".to_vec().into()),
+                ),
             ],
             &input,
             rect,
@@ -718,7 +750,7 @@ fn ocio_file_and_cdl_apply_embedded_grades_on_gpu() {
             &gpu,
             F32,
             builtin(name),
-            vec![(id, Value::Bytes(bytes))],
+            vec![(id, Value::Bytes(bytes.into()))],
             &pixels,
             rect,
             1.,

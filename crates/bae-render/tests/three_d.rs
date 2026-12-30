@@ -256,6 +256,84 @@ fn depth_order_beats_stacking_order() {
     assert_eq!(img.px(1, 1), [0, 255, 0, 255]);
 }
 
+/// Three layers in the plane of a null that is turned by 37° (its parent turned, too), one of
+/// them placed by an expression through the comp and back, in the comp itself and in a collapsed
+/// pre-comp that is turned once more: the higher one shows, whatever rounding does to them.
+#[test]
+fn layers_a_turned_null_carries_keep_the_stacks_order() {
+    let Some(gpu) = gpu() else { return };
+    let mut r = Renderer::new(gpu);
+    let three_d = ("three_d", Value::Bool(true));
+    let turn = |axis: &str, by: f64| (format!("transform:rotation_{axis}"), Value::Float(by));
+    for collapsed in [false, true] {
+        for by in [37.0, 143.0, -61.0] {
+            let mut b = SceneBuilder::new();
+            let (fps, long) = (bae_model::FrameRate::FPS_25, Time::ONE_SECOND);
+            let main = b.comp("main", 300, 300, fps, long).unwrap();
+            let comp = match collapsed {
+                true => b.comp("inner", 300, 300, fps, long).unwrap(),
+                false => main.clone(),
+            };
+            let nulls = ["turner", "carrier"].map(|name| b.layer(&comp, name, "null", None));
+            let nulls = nulls.map(|null| null.unwrap());
+            for (null, (axis, angle)) in nulls.iter().zip([("y", by), ("x", 21.7)]) {
+                let (axis, angle) = turn(axis, angle);
+                b.set(null, three_d.0, three_d.1.clone()).unwrap();
+                b.set(null, &axis, angle).unwrap();
+            }
+            let at = Value::Vec3([150.0, 150.0, 40.0]);
+            b.set(&nulls[1], "transform:position", at).unwrap();
+            let carrier = Value::PrimRef(nulls[1].clone());
+            b.set(&nulls[0], "parent", carrier).unwrap();
+            for (i, name) in ["top", "middle", "bottom"].into_iter().enumerate() {
+                let color = [
+                    [1.0, 0.0, 0.0, 1.0],
+                    [0.0, 1.0, 0.0, 1.0],
+                    [0.0, 0.0, 1.0, 1.0],
+                ][i];
+                let layer = b.solid_layer(&comp, name, color, [120, 120], [0.0, 0.0]);
+                let layer = layer.unwrap();
+                b.set(&layer, three_d.0, three_d.1.clone()).unwrap();
+                let turner = Value::PrimRef(nulls[0].clone());
+                b.set(&layer, "parent", turner).unwrap();
+                let at = [[3.3, -7.1], [-11.9, 5.3], [6.7, 9.1]][i];
+                let place = Value::Vec3([at[0], at[1], 0.0]);
+                b.set(&layer, "transform:position", place).unwrap();
+                let spin = Value::Float(17.0 * i as f64);
+                b.set(&layer, "transform:rotation", spin).unwrap();
+                if i == 0 {
+                    let back = "var n = thisComp.layer(\"turner\"); n.fromWorld(n.toWorld(value))";
+                    b.expression(&layer, "transform:position", back).unwrap();
+                }
+            }
+            if collapsed {
+                let pre = b.layer(&main, "pre", "pre_comp", Some(&comp)).unwrap();
+                let middle = Value::Vec3([150.0, 150.0, 0.0]);
+                let (axis, angle) = turn("y", 28.3);
+                for (attr, value) in [
+                    ("collapse_transformation", Value::Bool(true)),
+                    three_d.clone(),
+                    ("transform:anchor_point", middle.clone()),
+                    ("transform:position", middle),
+                    (axis.as_str(), angle),
+                ] {
+                    b.set(&pre, attr, value).unwrap();
+                }
+            }
+            let stage = b.into_stage();
+            let mut eval = AnimEvaluator::new(None);
+            let rc = eval.evaluate(&stage, &main, Time::ZERO).unwrap();
+            let img = render(&mut r, &rc);
+            let what = format!("turned by {by}, collapsed: {collapsed}");
+            assert_eq!(img.px(150, 150), [255, 0, 0, 255], "{what}");
+            // The middle one shows beside the top one, never the bottom one through them.
+            let whole = |c: [u8; 4]| img.data.chunks(4).filter(|p| **p == c).count();
+            let (red, green) = (whole([255, 0, 0, 255]), whole([0, 255, 0, 255]));
+            assert!(red > 500 && green > 20, "{what}: {red} red, {green} green");
+        }
+    }
+}
+
 #[test]
 fn coplanar_layers_keep_stacking_order() {
     let Some(gpu) = gpu() else { return };

@@ -49,6 +49,49 @@ impl LayerEdit {
         }
     }
 
+    /// The properties the drag changes, with their values in `of` (`start` or `now`).
+    fn changed(&self, stage: &Stage, of: &Transform) -> Vec<(&'static str, Value)> {
+        let (from, to) = (&self.start, &self.now);
+        let v3 = |v: DVec3| Value::Vec3([v.x, v.y, v.z]);
+        let mut out = Vec::new();
+        if to.position != from.position {
+            position_edits(stage, &self.path, of.position, &mut |attr, v| {
+                out.push((attr, v));
+            });
+        }
+        let vectors = [
+            (
+                "transform:anchor_point",
+                from.anchor_point,
+                to.anchor_point,
+                of.anchor_point,
+            ),
+            ("transform:scale", from.scale, to.scale, of.scale),
+            (
+                "transform:orientation",
+                from.orientation,
+                to.orientation,
+                of.orientation,
+            ),
+        ];
+        for (attr, from, to, of) in vectors {
+            if from != to {
+                out.push((attr, v3(of)));
+            }
+        }
+        let turns = [
+            "transform:rotation_x",
+            "transform:rotation_y",
+            "transform:rotation",
+        ];
+        for (i, attr) in turns.into_iter().enumerate() {
+            if from.rotation[i] != to.rotation[i] {
+                out.push((attr, Value::Float(of.rotation[i])));
+            }
+        }
+        out
+    }
+
     /// A comp-space vector in parent space.
     fn to_parent(&self, d: DVec2) -> DVec3 {
         self.parent
@@ -802,38 +845,34 @@ impl TransformDrag {
             .collect()
     }
 
+    /// What the drag gives each property it changes, at comp time `time`.
+    pub fn values(&self, stage: &Stage, time: Time) -> Vec<(&LayerEdit, &'static str, Value)> {
+        let of = |e: &'_ LayerEdit| -> Vec<(&'static str, Value)> {
+            let t = query::to_key_time(stage, &e.path, time);
+            let (from, to) = (e.changed(stage, &e.start), e.changed(stage, &e.now));
+            let both = from.into_iter().zip(to);
+            both.map(|((attr, from), (_, to))| {
+                let v = crate::common::dragged_value(stage, &e.path, attr, t, &from, to);
+                (attr, v)
+            })
+            .collect()
+        };
+        let edits = self.edits.iter();
+        edits
+            .flat_map(|e| of(e).into_iter().map(move |(attr, v)| (e, attr, v)))
+            .collect()
+    }
+
     pub fn commit(&self, stage: &Stage, time: Time) -> Vec<serde_json::Value> {
         let mut out = Vec::new();
         for e in &self.edits {
             if let Some(d) = self.mask_shift(e) {
                 mask_edits(stage, &e.path, d, &mut out);
             }
+        }
+        for (e, attr, v) in self.values(stage, time) {
             let t = query::to_key_time(stage, &e.path, time);
-            let mut push = |attr: &str, v: Value| {
-                out.push(json!({"path": e.path, "attr": attr, "time": t, "value": v}));
-            };
-            let v3 = |v: DVec3| Value::Vec3([v.x, v.y, v.z]);
-            if e.now.position != e.start.position {
-                position_edits(stage, &e.path, e.now.position, &mut push);
-            }
-            if e.now.anchor_point != e.start.anchor_point {
-                push("transform:anchor_point", v3(e.now.anchor_point));
-            }
-            if e.now.scale != e.start.scale {
-                push("transform:scale", v3(e.now.scale));
-            }
-            if e.now.rotation.x != e.start.rotation.x {
-                push("transform:rotation_x", Value::Float(e.now.rotation.x));
-            }
-            if e.now.rotation.y != e.start.rotation.y {
-                push("transform:rotation_y", Value::Float(e.now.rotation.y));
-            }
-            if e.now.rotation.z != e.start.rotation.z {
-                push("transform:rotation", Value::Float(e.now.rotation.z));
-            }
-            if e.now.orientation != e.start.orientation {
-                push("transform:orientation", v3(e.now.orientation));
-            }
+            out.push(json!({"path": e.path, "attr": attr, "time": t, "value": v}));
         }
         out
     }
@@ -879,7 +918,7 @@ pub(super) fn position_edits(
     stage: &Stage,
     layer: &PrimPath,
     p: DVec3,
-    push: &mut impl FnMut(&str, Value),
+    push: &mut impl FnMut(&'static str, Value),
 ) {
     let separate = stage
         .prim(layer)
@@ -926,10 +965,12 @@ pub(crate) fn nudge_layers(
     let d = DVec2::new(dx / mag, dy / mag);
     let mut drag = TransformDrag::new(cx.stage, &comp, &layers, Kind::Move { start: DVec2::ZERO });
     drag.update(d, false, None);
-    let edits = drag.commit(cx.stage, time);
+    let keys = session.lock().selected_keys.clone();
+    let edits = crate::common::with_selected_keys(cx.stage, &keys, drag.commit(cx.stage, time));
     if edits.is_empty() {
         return false;
     }
+    crate::common::keep_selected(cx.stage, session, &edits);
     cx.invoke_with("attr.set_many", json!({ "edits": edits }));
     true
 }

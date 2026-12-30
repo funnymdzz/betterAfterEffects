@@ -199,7 +199,7 @@ Particle World 和 Particle Systems II 共用 GPU 粒子引擎。出生率的时
 
 ### 3D 摄像机跟踪器
 
-[#767](https://github.com/FELIXDAD/betterAfterEffects/pull/767) 在后台跟踪素材特征，解算逐帧摄像机和焦距。[#772](https://github.com/FELIXDAD/betterAfterEffects/pull/772) 在查看器中显示跟踪点，支持框选、设置地平面和原点，以及从选点创建图层和摄像机。一次撤销可移除该次创建的图层和关键帧。两项功能排在 0.1.0 发布后评审。
+[#767](https://github.com/FELIXDAD/BetterEffects/pull/767) 在后台跟踪素材特征，解算逐帧摄像机和焦距。[#772](https://github.com/FELIXDAD/BetterEffects/pull/772) 在查看器中显示跟踪点，支持框选、设置地平面和原点，以及从选点创建图层和摄像机。一次撤销可移除该次创建的图层和关键帧。两项功能排在 0.1.0 发布后评审。
 
 工程里这样存（0.2.4 起，代码在 `bae-anim` 的 `camera_points.rs`）：
 

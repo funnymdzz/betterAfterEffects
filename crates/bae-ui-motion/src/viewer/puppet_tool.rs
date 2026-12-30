@@ -563,13 +563,21 @@ pub(crate) fn frame(
         owns: state.drag.is_some() || state.turn.is_some() || state.record.is_some(),
         cursor: None,
     };
-    let Some(kind) = pin_type(tool) else {
+    let kind = pin_type(tool);
+    let selecting = kind.is_none() && tool == Tool::Selection;
+    if kind.is_none() && !selecting {
         state.drag = None;
         state.turn = None;
         state.record = None;
+        state.marquee = None;
         return out;
-    };
-    out.owns = true;
+    }
+    if kind.is_some() {
+        out.owns = true;
+    } else {
+        state.record = None;
+        state.marquee = None;
+    }
     let near = |p: Pos2| {
         handles
             .iter()
@@ -578,7 +586,7 @@ pub(crate) fn frame(
     };
     let pressed = ui.input(|i| i.pointer.primary_pressed()) && resp.hovered();
     let origin = ui.input(|i| i.pointer.press_origin());
-    let marquee = ui.input(|i| i.modifiers.alt && !i.modifiers.command);
+    let marquee = kind.is_some() && ui.input(|i| i.modifiers.alt && !i.modifiers.command);
     // Alt/Option: a marquee from anywhere (AE).
     if pressed
         && marquee
@@ -603,6 +611,7 @@ pub(crate) fn frame(
                 start: scale,
                 from: d.length().max(1.0),
             });
+            out.owns = true;
         } else if (d.length() - RING).abs() <= 4.0 {
             state.turn = Some(Turn {
                 pin: h.pin.clone(),
@@ -611,10 +620,12 @@ pub(crate) fn frame(
                 start: rotation,
                 from: d.y.atan2(d.x),
             });
+            out.owns = true;
         }
     }
     // Cmd/Ctrl-drag a pin: record its motion (AE).
-    if state.drag.is_none()
+    if kind.is_some()
+        && state.drag.is_none()
         && state.turn.is_none()
         && state.record.is_none()
         && pressed
@@ -648,6 +659,7 @@ pub(crate) fn frame(
     {
         let shift = ui.input(|i| i.modifiers.shift);
         if let Some(h) = near(p) {
+            out.owns = true;
             let on = picked.contains(&h.pin);
             if shift && on {
                 picked.retain(|s| *s != h.pin);
@@ -659,39 +671,41 @@ pub(crate) fn frame(
             if picked.contains(&h.pin) {
                 state.drag = Some(Drag::new(view.to_comp(p), h, &handles, &picked));
             }
-        } else if let Some((layer, at, rest)) = target(cx, comp, view, p, kind, selected) {
-            // A new pin where the click is on the layer.
-            session.lock().selected_layers = vec![layer.clone()];
-            picked.clear();
-            let o = {
-                let tools = crate::tools::shared(cx.resources);
-                tools.lock().options.clone()
-            };
-            let extent = match kind {
-                "overlap" => o.puppet_overlap_extent,
-                _ => o.puppet_starch_extent,
-            };
-            cx.invoke_with(
-                "puppet.add_pin",
-                serde_json::json!({
-                    "layer": layer,
-                    "pin_type": kind,
-                    "at": [at.x, at.y],
-                    "rest": [rest.x, rest.y],
-                    "time": query::to_key_time(cx.stage, &layer, now),
-                    "expansion": o.puppet_expansion,
-                    "density": o.puppet_density,
-                    "in_front": o.puppet_in_front,
-                    "amount": o.puppet_starch_amount,
-                    "extent": extent,
-                }),
-            );
-        } else {
-            // Off the layer: a click deselects, a drag selects the pins in
-            // its marquee (AE; Shift adds).
-            state.marquee = Some((p, picked.clone()));
-            if !shift {
+        } else if let Some(kind) = kind {
+            if let Some((layer, at, rest)) = target(cx, comp, view, p, kind, selected) {
+                // A new pin where the click is on the layer.
+                session.lock().selected_layers = vec![layer.clone()];
                 picked.clear();
+                let o = {
+                    let tools = crate::tools::shared(cx.resources);
+                    tools.lock().options.clone()
+                };
+                let extent = match kind {
+                    "overlap" => o.puppet_overlap_extent,
+                    _ => o.puppet_starch_extent,
+                };
+                cx.invoke_with(
+                    "puppet.add_pin",
+                    serde_json::json!({
+                        "layer": layer,
+                        "pin_type": kind,
+                        "at": [at.x, at.y],
+                        "rest": [rest.x, rest.y],
+                        "time": query::to_key_time(cx.stage, &layer, now),
+                        "expansion": o.puppet_expansion,
+                        "density": o.puppet_density,
+                        "in_front": o.puppet_in_front,
+                        "amount": o.puppet_starch_amount,
+                        "extent": extent,
+                    }),
+                );
+            } else {
+                // Off the layer: a click deselects, a drag selects the pins in
+                // its marquee (AE; Shift adds).
+                state.marquee = Some((p, picked.clone()));
+                if !shift {
+                    picked.clear();
+                }
             }
         }
     }

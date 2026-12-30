@@ -9,7 +9,7 @@ use egui::Ui;
 
 use crate::catalog::{self, Node};
 use crate::common;
-use crate::timeline::{catalog_node, catalog_nodes};
+use crate::timeline::{catalog_node, catalog_nodes, room_for_marks};
 
 /// One line of a context menu.
 #[derive(Clone, Copy, Debug)]
@@ -371,11 +371,7 @@ fn native_node(
             }
         }
         Node::Submenu(_) => {}
-        Node::Effects => {
-            for c in catalog::effect_categories() {
-                out.push(Item::tagged(tr(c), false, *c));
-            }
-        }
+        Node::Effects => out.extend(crate::effects::native_layer_menu(cx, enabled)),
     }
 }
 
@@ -396,11 +392,25 @@ fn native_catalog_item(
     } else {
         serde_json::from_str(it.params).ok()
     };
-    out.push(bae_ui::native_menu::Item::command(
+    let item = bae_ui::native_menu::Item::command(
         tr(crate::timeline::menus::menu_title(it.title)),
         enabled && item_runs(cx, it, menu),
         catalog_invocation(it, params),
-    ));
+    );
+    out.push(match crate::menus::is_checked(cx.stage, cx.resources, it) {
+        Some(on) => item.checked(on),
+        None => item,
+    });
+}
+
+/// What of the catalog `entry` puts into its menu.
+fn from_catalog(entry: &Entry) -> &'static [Node] {
+    match *entry {
+        Menu(path) => find(path).map_or(&[], std::slice::from_ref),
+        Items(path) => children(path),
+        Only(_, entry) => from_catalog(entry),
+        _ => &[],
+    }
 }
 
 fn show_entries(
@@ -412,6 +422,7 @@ fn show_entries(
     kind: u8,
 ) -> Option<&'static str> {
     let mut chosen = None;
+    room_for_marks(ui, cx, entries.iter().flat_map(from_catalog));
     for e in entries {
         match *e {
             Only(kinds, entry) => {

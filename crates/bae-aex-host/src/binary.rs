@@ -342,71 +342,112 @@ pub fn mac_resources<'a>(file: &'a [u8], ty: &[u8; 4]) -> Result<Vec<(i16, &'a [
     Ok(out)
 }
 
-/// The resources whose type is the name `ty` (any case) in a Windows DLL:
-/// id and data.
-pub fn pe_resources<'a>(dll: &'a [u8], ty: &str) -> Result<Vec<(u32, &'a [u8])>> {
-    let le32 = |at: usize| -> Result<usize> {
-        let b: [u8; 4] = dll
-            .get(at..at + 4)
-            .ok_or(bad("DLL ends early"))?
-            .try_into()
-            .unwrap();
-        Ok(u32::from_le_bytes(b) as usize)
-    };
-    let le16 = |at: usize| -> Result<usize> {
-        let b: [u8; 2] = dll
-            .get(at..at + 2)
-            .ok_or(bad("DLL ends early"))?
-            .try_into()
-            .unwrap();
-        Ok(usize::from(u16::from_le_bytes(b)))
-    };
-    if dll.get(..2) != Some(b"MZ") {
-        return Err(bad("not a DLL"));
-    }
-    let pe = le32(0x3c)?;
-    if dll.get(pe..pe + 4) != Some(b"PE\0\0") {
-        return Err(bad("not a PE file"));
-    }
-    let sections = le16(pe + 6)?;
-    let optional = pe + 24;
-    let optional_len = le16(pe + 20)?;
-    // PE32+ (64-bit) data directories start 112 bytes in, PE32's 96.
-    let dirs = optional
-        + match le16(optional)? {
+/// A Windows program or library (a PE file), to read what is in it.
+struct Dll<'a> {
+    bytes: &'a [u8],
+    /// Where its data directories are.
+    directories: usize,
+    /// Its section headers: where, and how many.
+    sections: (usize, usize),
+}
+
+impl<'a> Dll<'a> {
+    fn of(bytes: &'a [u8]) -> Result<Self> {
+        let mut dll = Dll {
+            bytes,
+            directories: 0,
+            sections: (0, 0),
+        };
+        if bytes.get(..2) != Some(b"MZ") {
+            return Err(bad("not a DLL"));
+        }
+        let pe = dll.u32(0x3c)?;
+        if bytes.get(pe..pe + 4) != Some(b"PE\0\0") {
+            return Err(bad("not a PE file"));
+        }
+        let optional = pe + 24;
+        // PE32+ (64-bit) data directories start 112 bytes in, PE32's 96.
+        let in_optional = match dll.u16(optional)? {
             0x20b => 112,
             _ => 96,
         };
-    let rsrc_rva = le32(dirs + 2 * 8)?;
-    if rsrc_rva == 0 {
-        return Ok(Vec::new());
+        dll.directories = optional + in_optional;
+        dll.sections = (optional + dll.u16(pe + 20)?, dll.u16(pe + 6)?);
+        Ok(dll)
     }
-    let table = optional + optional_len;
-    let to_file = |rva: usize| -> Result<usize> {
+
+    fn u32(&self, at: usize) -> Result<usize> {
+        let b = self.bytes.get(at..at + 4).ok_or(bad("DLL ends early"))?;
+        Ok(u32::from_le_bytes(b.try_into().unwrap()) as usize)
+    }
+
+    fn u16(&self, at: usize) -> Result<usize> {
+        let b = self.bytes.get(at..at + 2).ok_or(bad("DLL ends early"))?;
+        Ok(usize::from(u16::from_le_bytes(b.try_into().unwrap())))
+    }
+
+    /// Where data directory `n` is once it is loaded; none.
+    fn directory(&self, n: usize) -> Result<Option<usize>> {
+        Ok(Some(self.u32(self.directories + 8 * n)?).filter(|rva| *rva != 0))
+    }
+
+    /// Where in the file that is which is at `rva` once it is loaded.
+    fn in_file(&self, rva: usize) -> Result<usize> {
+        let (table, sections) = self.sections;
         for s in 0..sections {
             let h = table + 40 * s;
             let (size, addr, raw) = (
-                le32(h + 8)?.max(le32(h + 16)?),
-                le32(h + 12)?,
-                le32(h + 20)?,
+                self.u32(h + 8)?.max(self.u32(h + 16)?),
+                self.u32(h + 12)?,
+                self.u32(h + 20)?,
             );
             if (addr..addr + size).contains(&rva) {
                 return Ok(raw + rva - addr);
             }
         }
-        Err(bad("resource outside every section"))
+        Err(bad("data outside every section"))
+    }
+}
+
+/// The names of the DLLs that the Windows DLL `bytes` needs to be loaded (not of those it
+/// loads itself later).
+pub fn pe_imports(bytes: &[u8]) -> Result<Vec<String>> {
+    let dll = Dll::of(bytes)?;
+    let Some(table) = dll.directory(1)? else {
+        return Ok(Vec::new());
     };
-    let root = to_file(rsrc_rva)?;
+    let table = dll.in_file(table)?;
+    let mut names = Vec::new();
+    // (Twenty bytes for each; one of zeros ends them.)
+    for at in (table..).step_by(20) {
+        let name = dll.u32(at + 12)?;
+        if name == 0 {
+            break;
+        }
+        let name = bytes.get(dll.in_file(name)?..);
+        names.push(c_string(name.ok_or(bad("DLL ends early"))?));
+    }
+    Ok(names)
+}
+
+/// The resources whose type is the name `ty` (any case) in a Windows DLL:
+/// id and data.
+pub fn pe_resources<'a>(bytes: &'a [u8], ty: &str) -> Result<Vec<(u32, &'a [u8])>> {
+    let dll = Dll::of(bytes)?;
+    let Some(root) = dll.directory(2)? else {
+        return Ok(Vec::new());
+    };
+    let root = dll.in_file(root)?;
     let entries = |dir: usize| -> Result<Vec<(usize, usize)>> {
-        let n = le16(dir + 12)? + le16(dir + 14)?;
+        let n = dll.u16(dir + 12)? + dll.u16(dir + 14)?;
         (0..n)
-            .map(|i| Ok((le32(dir + 16 + 8 * i)?, le32(dir + 20 + 8 * i)?)))
+            .map(|i| Ok((dll.u32(dir + 16 + 8 * i)?, dll.u32(dir + 20 + 8 * i)?)))
             .collect()
     };
     let name = |at: usize| -> Result<String> {
-        let n = le16(root + at)?;
+        let n = dll.u16(root + at)?;
         let units = (0..n)
-            .map(|i| le16(root + at + 2 + 2 * i).map(|u| u as u16))
+            .map(|i| dll.u16(root + at + 2 + 2 * i).map(|u| u as u16))
             .collect::<Result<Vec<_>>>()?;
         Ok(String::from_utf16_lossy(&units))
     };
@@ -415,10 +456,11 @@ pub fn pe_resources<'a>(dll: &'a [u8], ty: &str) -> Result<Vec<(u32, &'a [u8])>>
     for (type_name, sub) in entries(root)? {
         // Resource type names are matched ignoring case: rc.exe stores
         // "PiPL" as "PIPL".
-        if type_name & DIR == 0
-            || sub & DIR == 0
-            || !name(type_name & !DIR)?.eq_ignore_ascii_case(ty)
-        {
+        let it_is = match type_name & DIR {
+            0 => ty.strip_prefix('#').and_then(|n| n.parse().ok()) == Some(type_name),
+            _ => name(type_name & !DIR)?.eq_ignore_ascii_case(ty),
+        };
+        if sub & DIR == 0 || !it_is {
             continue;
         }
         for (id, langs) in entries(root + (sub & !DIR))? {
@@ -426,12 +468,12 @@ pub fn pe_resources<'a>(dll: &'a [u8], ty: &str) -> Result<Vec<(u32, &'a [u8])>>
                 continue;
             }
             for (_, leaf) in entries(root + (langs & !DIR))? {
-                let at = to_file(le32(root + leaf)?)?;
-                let len = le32(root + leaf + 4)?;
-                let bytes = dll
+                let at = dll.in_file(dll.u32(root + leaf)?)?;
+                let len = dll.u32(root + leaf + 4)?;
+                let data = bytes
                     .get(at..at + len)
                     .ok_or(bad("resource data out of the file"))?;
-                out.push(((id & !DIR) as u32, bytes));
+                out.push(((id & !DIR) as u32, data));
             }
         }
     }
@@ -446,6 +488,8 @@ pub struct PluginFile {
     pub library: PathBuf,
     /// One per PiPL.
     pub effects: Vec<PluginDescriptor>,
+    /// The file says that Adobe made it ([`made_by_adobe`]).
+    pub by_adobe: bool,
 }
 
 /// `CFBundleExecutable` of an XML Info.plist.
@@ -461,7 +505,9 @@ pub fn read_plugin(path: &Path) -> std::result::Result<PluginFile, String> {
     let fail = |e: &dyn std::fmt::Display| format!("{}: {e}", path.display());
     let mut effects = Vec::new();
     let library = library(path).ok_or_else(|| fail(&"no bundle name"))?;
+    let by_adobe;
     if path.is_dir() {
+        by_adobe = made_by_adobe(path);
         // A bundle without resource files has no PiPL.
         let resources = std::fs::read_dir(path.join("Contents/Resources"))
             .into_iter()
@@ -480,8 +526,43 @@ pub fn read_plugin(path: &Path) -> std::result::Result<PluginFile, String> {
         for (_, pipl) in pe_resources(&bytes, "PiPL").map_err(|e| fail(&e))? {
             effects.push(read_pipl(pipl, Order::Little).map_err(|e| fail(&e))?);
         }
+        by_adobe = dll_by_adobe(&bytes);
     }
-    Ok(PluginFile { library, effects })
+    Ok(PluginFile {
+        library,
+        effects,
+        by_adobe,
+    })
+}
+
+/// Whether plug-in `path` is one of Adobe's, as its file says. A name that begins with `ADBE`
+/// does not: others' plug-ins have such names from the SDK's samples they began as.
+pub fn made_by_adobe(path: &Path) -> bool {
+    match path.is_dir() {
+        true => {
+            let plist = std::fs::read(path.join("Contents/Info.plist")).unwrap_or_default();
+            plist.windows(10).any(|w| w == b"com.adobe.")
+        }
+        false => std::fs::read(path).is_ok_and(|dll| dll_by_adobe(&dll)),
+    }
+}
+
+/// Whether the version resource of a Windows DLL names Adobe as the company.
+fn dll_by_adobe(dll: &[u8]) -> bool {
+    /// The type of version resources (RT_VERSION).
+    const VERSION: &str = "#16";
+    // It has names and values in UTF-16, one after another.
+    let wide = |text: &str| -> Vec<u8> { text.encode_utf16().flat_map(u16::to_le_bytes).collect() };
+    let (name, adobe) = (wide("CompanyName"), wide("Adobe"));
+    let says = |version: &[u8]| {
+        let at = version.windows(name.len()).position(|w| w == name)?;
+        // (After the end of the name and what fills it up to four bytes.)
+        let value = &version[at + name.len()..];
+        let value = &value[value.iter().position(|b| *b != 0)?..];
+        value.starts_with(&adobe).then_some(())
+    };
+    let versions = pe_resources(dll, VERSION).unwrap_or_default();
+    versions.iter().any(|(_, version)| says(version).is_some())
 }
 
 /// The code of plug-in `path`: the executable a macOS bundle's Info.plist names
@@ -727,6 +808,58 @@ pub(crate) mod tests {
             (d.declared_flags.flags, d.declared_flags.flags2),
             (0x0200_0000, 0x1400)
         );
+    }
+
+    /// The test plug-in is laid out as a linker does it, and what it needs is read from it.
+    #[test]
+    fn a_dll_says_which_others_it_needs() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("Vendor/Needs.aex");
+        let needs = ["MSVCP140.dll", "beside.dll"];
+        crate::testing::effect_aex(&path, "Vendor Needs", "Needs", 3, &needs);
+        let read = read_plugin(&path).unwrap();
+        let effect = &read.effects[0];
+        assert_eq!(effect.match_name.as_str(), "Vendor Needs");
+        assert_eq!((effect.name.as_str(), effect.version.major), ("Needs", 3));
+        assert_eq!(effect.entry_points[0].symbol, "EffectMain");
+        let bytes = std::fs::read(&path).unwrap();
+        assert_eq!(pe_imports(&bytes).unwrap(), needs);
+        let glow = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/glow.aex");
+        assert!(
+            pe_imports(&std::fs::read(glow).unwrap())
+                .unwrap()
+                .is_empty()
+        );
+        assert!(pe_imports(&bytes[..600]).is_err() && pe_imports(b"MZ").is_err());
+    }
+
+    /// Not the name says whose an effect is (others' have Adobe's from the samples they began
+    /// as), nor another company's word that it is for Adobe's programs.
+    #[test]
+    fn a_plug_in_says_who_made_it() {
+        let pipl = crate::testing::pipl_props_windows(&[
+            (b"kind", b"TKFe".to_vec()),
+            (b"8664", b"EffectMain\0".to_vec()),
+            (b"eMNA", pascal_bytes("ADBE Checkout")),
+        ]);
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("Checkout.aex");
+        for (company, adobe) in [
+            (Some("Adobe"), true),
+            (Some("Adobe Systems Incorporated"), true),
+            (Some("Plug-ins for Adobe"), false),
+            (Some(""), false),
+            (None, false),
+        ] {
+            let version = company.map(|c| ("#16", crate::testing::version_resource(c)));
+            let resources = [("PIPL", pipl.clone())].into_iter().chain(version);
+            let dll = crate::testing::dll(&resources.collect::<Vec<_>>());
+            std::fs::write(&path, dll).unwrap();
+            let file = read_plugin(&path).unwrap();
+            assert_eq!(file.effects[0].match_name.as_str(), "ADBE Checkout");
+            assert_eq!(file.by_adobe, adobe, "{company:?}");
+            assert_eq!(made_by_adobe(&path), adobe, "{company:?}");
+        }
     }
 
     #[test]

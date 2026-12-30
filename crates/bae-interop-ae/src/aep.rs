@@ -25,6 +25,7 @@
 use bae_model::ColdSort as _;
 use std::collections::{HashMap, HashSet};
 
+use bae_model::art_layer::ArtLayer;
 use bae_model::gradient::{GradientColors, MIDPOINT_RANGE};
 use bae_model::{
     AttrSpec, BezierPath, Ease, Expression, FrameRate, Interpolation, Keyframe, KeyframeFlags,
@@ -38,26 +39,41 @@ mod write;
 /// The number of the animation a layer of a 3D model plays (1 is the first),
 /// in the interchange.
 pub(crate) const MODEL_ANIMATION: &str = "ae:modelAnimation";
+/// What a layer of a 3D model does with shadows, lights and reflections in AE
+/// ([`MODEL_SWITCHES`]), where that is not as AE adds one: all on.
+const MODEL_OPTIONS: &str = "ae:modelOptions";
+/// Those switches in the layer's Compositing Options, and what one is that AE's
+/// file does not name (AE 26.2.1).
+const MODEL_SWITCHES: [(&str, f64); 4] = [
+    ("ADBE Casts Shadows", 0.),
+    ("ADBE Accepts Shadows", 1.),
+    ("ADBE Accepts Lights", 1.),
+    ("ADBE Appears in Reflections", 1.),
+];
 
 pub(crate) use write::is_model;
 pub use write::{
-    EffectDefs, NotWritable, Unwritable, encode, encode_edits, missing_ae_params, unread,
-    unwritable, with_ids, without_unwritable,
+    EffectDefs, NotWritable, Unwritable, encode, encode_edits, missing_ae_params,
+    only_first_frames, unread, unwritable, unwritable_as_before, with_ids, without_unwritable,
 };
 pub(crate) mod arbitrary_map;
 mod color;
+mod default_camera;
 mod ffx;
+mod ffx_write;
 mod font_records;
 mod footage_colors;
 mod found;
 mod legacy;
 mod liquify;
 pub(crate) mod lumetri;
+mod open_comps;
 mod paint;
 mod pard;
 mod path_names;
 pub(crate) mod profiles;
 mod puppet;
+pub mod roto;
 mod settings;
 mod shown;
 mod trackers;
@@ -68,11 +84,14 @@ use crate::import::{sanitize, unique_name};
 use crate::mapping::mesh;
 use crate::names;
 pub use ffx::{
-    Ffx, FfxContent, FfxEffect, FfxProperty, FfxStyle, PER_CHAR_3D, PRESET_LAYER, is_ffx, read_ffx,
+    Ffx, FfxContent, FfxEffect, FfxProperty, FfxStyle, PER_CHAR_3D, PRESET_LAYER, ffx_effect,
+    is_ffx, read_ffx,
 };
+pub use ffx_write::{FfxPart, write_ffx};
 pub use font_records::{FontRecord, FontRecords, plainly_named_texts, with_font_records};
 pub use found::FoundFootage;
 pub use lumetri::place_luts;
+pub use open_comps::{OpenComps, comp_in_file, open_comps, with_open_comps};
 pub use pard::is_pseudo;
 pub use update::{mended, patch, save_aep};
 pub use verify::{Missing, ReadBack, missing};
@@ -166,7 +185,7 @@ pub(crate) const LAYER_STYLES: &str = "ADBE Layer Styles";
 
 /// The report's words for what is not read yet (translated by the UI).
 const NOT_READ_YET: &str =
-    "not read from .aep files yet: export the project with the BAE script to bring it over";
+    "BAE cannot read this from .aep files yet; it may look different from After Effects";
 
 // ---------------------------------------------------------------- RIFX
 
@@ -342,7 +361,7 @@ fn time(seconds: f64) -> Value {
     ))
 }
 
-/// Marks a property whose Constrain Proportions chain (Scale, Size) is off:
+/// Marks a property whose Constrain Proportions chain (Scale, Size, Mask Feather) is off:
 /// `<property>#unlinked` (the importer maps it to `<attr>_unlinked`).
 pub(crate) const UNLINKED: &str = "#unlinked";
 
@@ -394,6 +413,14 @@ struct Item<'a> {
     size: Option<(u32, u32)>,
 }
 
+impl Item<'_> {
+    /// Whether it is the file of a 3D model.
+    fn is_model(&self) -> bool {
+        let file = self.footage.as_ref().and_then(|f| f.file.as_ref());
+        file.is_some_and(|f| is_model(f.path.rsplit(['/', '\\']).next().unwrap_or_default()))
+    }
+}
+
 #[derive(Debug, Clone)]
 struct Footage {
     solid: Option<[f64; 4]>,
@@ -413,6 +440,8 @@ struct Footage {
     /// (a group's two records count), its name, and whether it keeps the
     /// canvas's size (else its own, cropped).
     psd_layer: Option<(u32, String, bool)>,
+    /// One layer of an Illustrator or PDF file.
+    art_layer: Option<ArtLayer>,
     /// AE's record of a source BAE has none for ([`KEPT_SOURCE`]).
     kept: Option<Value>,
     /// Interpret Footage: the alpha where it is not what AE takes such a file
@@ -449,8 +478,8 @@ fn alpha_mode(sspc: &Fields<'_>, file: &str) -> Option<(&'static str, [f64; 3])>
 }
 
 /// The attribute that keeps AE's own record (`Pin `, deflated) of footage
-/// from a source BAE cannot name: a sequence in alphabetical order (BAE shows
-/// its first frame), a linked composition of another app.
+/// from a source BAE cannot name: the frames of a sequence in alphabetical order (BAE
+/// takes those that are in its folder), a linked composition of another app.
 const KEPT_SOURCE: &str = "ae:footage_source";
 
 #[derive(Debug, Clone)]
@@ -531,10 +560,11 @@ fn footage_file(pin: &Chunk<'_>, sspc: &Fields<'_>) -> Option<FootageFile> {
         let separator = if path.contains('\\') { '\\' } else { '/' };
         let folder = path.trim_end_matches(['/', '\\']);
         let name = std::str::from_utf8(names.data).ok()?;
+        let extension = name.rsplit_once('.').map_or("", |(_, ext)| ext);
         return Some(FootageFile {
             path: format!("{folder}{separator}{name}"),
             relative: relative.map(|folder| format!("{folder}/{name}")),
-            sequence: None,
+            sequence: Some((0, format!("*.{extension}"))),
             last: 0,
             part: false,
             alphabetical: true,
@@ -594,6 +624,7 @@ fn footage(item: &Chunk<'_>) -> Option<Footage> {
             fps: None,
             audio: false,
             psd_layer: None,
+            art_layer: None,
             kept: None,
             alpha: None,
             inverted: false,
@@ -621,14 +652,33 @@ fn footage(item: &Chunk<'_>) -> Option<Footage> {
             let index = u32::try_from(o.i32(14)?).ok()?;
             Some((index, o.cstr(344, 256), sspc.u8(199) == Some(1)))
         });
+    // One layer of an Illustrator or PDF file (AE 26.2.1, tests/aep/art_layers): its
+    // place at `sspc` 192 (-1: the whole file), its name at 68 of the importer's options,
+    // how many the file has at 48. One of its own size (`sspc` 199) shows what is within
+    // the sides at 16 (16.16), and of a file with more pages than one the second.
+    let art_layer = opti
+        .as_ref()
+        .filter(|o| o.0.get(..4) == Some(b"TEXT"))
+        .and_then(|o| {
+            let own_size = sspc.u8(199) == Some(0);
+            let side = |at| o.i32(at).map(|v| f64::from(v) / 65536.0);
+            let area = || Some([side(16)?, side(20)?, side(24)?, side(28)?]);
+            Some(ArtLayer {
+                index: u32::try_from(sspc.i32(192)?).ok()?,
+                name: o.cstr(68, 514),
+                of: o.u32(48),
+                area: own_size.then(area).flatten(),
+                page: u32::from(own_size),
+            })
+        });
     // No source tag and no file: a placeholder (its name is in `opti`).
     let placeholder = kind.iter().all(|b| *b == 0) && file.is_none();
     let alphabetical = file.as_ref().is_some_and(|f| f.alphabetical);
     let kept = (alphabetical || file.is_none() && !placeholder)
-        .then(|| pard::deflate(pin.data).map(Value::Bytes))
+        .then(|| pard::deflate(pin.data).map(|b| Value::Bytes(b.into())))
         .flatten();
     // Movies: frames / rate, and the rate as 16.16 (stills: 0).
-    let duration = sspc.ratio(38, 42).filter(|d| *d > 0.0 && !alphabetical);
+    let duration = sspc.ratio(38, 42).filter(|d| *d > 0.0);
     let fps = sspc
         .u32(58)
         .map(|f| f64::from(f) / 65536.0)
@@ -664,6 +714,7 @@ fn footage(item: &Chunk<'_>) -> Option<Footage> {
         file_fps: fps.filter(|_| shown.is_some()),
         audio: sspc.f64(160).is_some_and(|rate| rate > 0.0),
         psd_layer,
+        art_layer,
         kept,
     })
 }
@@ -700,6 +751,11 @@ fn footage_name(item: &Chunk<'_>, f: &Footage) -> String {
             return o.cstr(10, 256);
         }
     }
+    // One in alphabetical order goes by its folder.
+    let ordered = f.file.as_ref().filter(|f| f.alphabetical);
+    if let Some(folder) = ordered.and_then(|f| bae_model::asset::folder_name(&f.path)) {
+        return folder.to_owned();
+    }
     if let Some(FootageFile {
         sequence: Some((first, pattern)),
         last,
@@ -717,9 +773,10 @@ fn footage_name(item: &Chunk<'_>, f: &Footage) -> String {
         .and_then(|f| f.path.rsplit(['/', '\\']).next())
         .filter(|n| !n.is_empty())
         .unwrap_or("Footage");
-    // One layer of a PSD: "layer/file.psd", as AE names it.
-    match &f.psd_layer {
-        Some((_, layer, _)) if !layer.is_empty() => format!("{layer}/{file}"),
+    // One layer of a file: "layer/file.psd", as AE names it.
+    let of_psd = f.psd_layer.as_ref().map(|(_, layer, _)| layer);
+    match of_psd.or(f.art_layer.as_ref().map(|l| &l.name)) {
+        Some(layer) if !layer.is_empty() => format!("{layer}/{file}"),
         _ => file.to_owned(),
     }
 }
@@ -1127,6 +1184,9 @@ impl<'a> Reader<'a> {
                                 set(&mut t.spec, "psd:layer_name", Value::String(name.clone()));
                             }
                         }
+                        for (k, v) in f.art_layer.iter().flat_map(ArtLayer::attributes) {
+                            set(&mut t.spec, k, v);
+                        }
                         if let Some((first, pattern)) = sequence {
                             set(
                                 &mut t.spec,
@@ -1180,6 +1240,16 @@ impl<'a> Reader<'a> {
                         }
                         for (name, setting) in &f.settings {
                             set(&mut t.spec, name, setting.clone());
+                        }
+                        // The Footage panel's in and out point, where they are set.
+                        let points = it.chunk.child(b"ftgi").map(|c| Fields(c.data));
+                        let point = |at| points.as_ref()?.ratio(at, at + 4);
+                        let (first, end) = (point(0).unwrap_or(0.0), point(8).unwrap_or(-1.0));
+                        if first > 0.0 {
+                            set(&mut t.spec, "footage:in", time(first));
+                        }
+                        if end > first {
+                            set(&mut t.spec, "footage:out", time(end));
                         }
                     }
                 }
@@ -1401,6 +1471,8 @@ impl<'a> Reader<'a> {
             pixel_aspect,
         };
 
+        self.default_camera(chunk, &path, clock, comp, s);
+
         // Layers, topmost first; ids to prim names for parents and mattes.
         let lists: Vec<&Chunk<'_>> = chunk
             .children
@@ -1620,6 +1692,7 @@ impl<'a> Reader<'a> {
         if let Some(number) = animation.map(|b| u32::from_le_bytes(*b)).filter(|n| *n > 0) {
             set(s, "model:clip", Value::String(format!("#{number}")));
         }
+        let model = source.is_some_and(Item::is_model);
         let shape = (info.kind == "mesh").then(|| usize::from(info.light));
         if let Some(shape) = shape.and_then(|s| mesh::SHAPES.get(s)) {
             set(s, "mesh:shape", Value::Enum((*shape).into()));
@@ -1687,6 +1760,26 @@ impl<'a> Reader<'a> {
                 }
                 // A mesh layer's without a displacement map.
                 "ADBE Displacement Options" if hidden(c) => {}
+                mesh::COMPOSITING if model => {
+                    let own = items(c);
+                    let still = |p: &Chunk<'_>| {
+                        let raw = raw_prop(p);
+                        let still = raw.keys.is_none() && raw.expression.is_none();
+                        doubles(raw.cdat.filter(|_| still)?, 1).first().copied()
+                    };
+                    let switches = MODEL_SWITCHES.map(|(mn, unsaid)| {
+                        let said = own.iter().find(|(m, _)| m == mn);
+                        said.map_or(unsaid, |(_, p)| still(p).unwrap_or(1.))
+                    });
+                    if switches != [1.; 4] {
+                        set(s, MODEL_OPTIONS, Value::FloatList(switches.to_vec()));
+                    }
+                    // (Its shadow's color, and keys.)
+                    let known = |m: &str| MODEL_SWITCHES.iter().any(|(mn, _)| *mn == m);
+                    if own.iter().any(|(m, p)| !known(m) || still(p).is_none()) {
+                        unsupported(report, layer_path, Some(&mn), NOT_READ_YET);
+                    }
+                }
                 // Every 3D model's: nothing to lose while it is as AE adds it.
                 mesh::COMPOSITING | "ADBE3D Material Parade" if all_on(c) => {}
                 // Anything else, when it holds a value.
@@ -1730,8 +1823,8 @@ impl<'a> Reader<'a> {
         // The anchor point of a layer with a source (a null's is a solid) is
         // stored as a fraction of the source's size (x of the width, y and z
         // of the height); text, shapes, cameras and lights have none and keep
-        // it in pixels.
-        let source_size = source.and_then(|src| {
+        // it in pixels, as 3D models do.
+        let source_size = source.filter(|_| !model).and_then(|src| {
             src.footage
                 .as_ref()
                 .map(|f| (f.width, f.height))
@@ -1851,16 +1944,14 @@ impl<'a> Reader<'a> {
                 children.push(container(trackers::FOLDER, trackers));
             }
         }
-        // Effects: points are a fraction of the size of the image they work on
-        // (the source's, or the comp's: text, shapes and collapsed layers).
+        // Effects: points are a fraction of the size of the image they work on (the
+        // source's, or the comp's: text, shapes, collapsed and adjustment layers).
         if let Some(parade) = list
             .list_child(b"tdgp")
             .and_then(|root| root.group_item("ADBE Effect Parade"))
         {
             let (w, h) = source_size
-                .filter(|_| {
-                    !bae_model::effect::effects_in_comp_space(info.kind, info.flags.collapse)
-                })
+                .filter(|_| !info.effects_in_comp_space())
                 .unwrap_or(comp_size);
             let fx = Effects {
                 types: &self.param_types,
@@ -2655,9 +2746,10 @@ impl Reader<'_> {
                 .map(|f| (f.width, f.height))
                 .or(src.size)
         });
-        let own = source
-            .filter(|_| !bae_model::effect::effects_in_comp_space(info.kind, info.flags.collapse));
-        Some([source, own.or(it.size)])
+        let own = source.filter(|_| !info.effects_in_comp_space());
+        let model = info.source.and_then(|id| self.item(id));
+        let model = model.is_some_and(Item::is_model);
+        Some([source.filter(|_| !model), own.or(it.size)])
     }
 
     /// A pre-comp layer's values for its comp's published properties
@@ -2707,7 +2799,12 @@ impl Reader<'_> {
                 .or_else(|| c.list_child(b"tdbs").and_then(|t| t.child(b"tdsb")))
                 .and_then(|f| Fields(f.data).u32(0))
                 .unwrap_or(0);
-            if flags & 1 == 0 {
+            // (AE 26.2.1 plays keys and expressions without the flag too.)
+            let moves = || {
+                let own = raw_prop(c.list_child(b"tdbs").unwrap_or(c));
+                own.keys.is_some() || own.expression.is_some()
+            };
+            if flags & 1 == 0 && !moves() {
                 continue;
             }
             let attr = format!("{}{}", bae_model::essential::OVERRIDE_PREFIX, ctrl.entry);
@@ -3060,11 +3157,7 @@ fn mask(
 ) -> (PrimTree, Option<u32>) {
     let mkif = Fields(info);
     let index = taken.len() + 1;
-    let display = c
-        .child(b"tdsn")
-        .and_then(|n| nested_utf8(n.data))
-        .filter(|n| !n.is_empty() && n != "-_0_/-")
-        .unwrap_or_else(|| format!("Mask {index}"));
+    let display = group_name(c).unwrap_or_else(|| format!("Mask {index}"));
     let name = unique_name(&sanitize(&display, "mask"), |n| {
         taken.iter().any(|t| t.name == n)
     });
@@ -3136,8 +3229,11 @@ fn mask_properties(
                 } else {
                     1.0
                 };
-                raw_prop(c)
-                    .into_attr(&mn, [scale; 3], clock, layer, report, path)
+                let raw = raw_prop(c);
+                if raw.unlinked {
+                    set(spec, &format!("{key}{UNLINKED}"), Value::Bool(true));
+                }
+                raw.into_attr(&mn, [scale; 3], clock, layer, report, path)
                     .map(|a| reshape(a, PARAM_POINT))
             }
             _ => {
@@ -3377,14 +3473,15 @@ fn gradient(xml: &str) -> Option<GradientColors> {
 }
 
 /// One path (`shap`): a header with the closed flag and the bounding box
-/// (a fraction of the layer's size, or pixels), and per vertex three points:
-/// the vertex, its out handle, the next vertex's in handle. A project keeps
-/// their places in the box (0 to 1), a preset (.ffx) the points themselves:
-/// their bounds are the box then (all 256 paths of the presets AE 26.2.1
-/// ships with).
+/// (a fraction of the layer's size `w` × `h`, or pixels), and per vertex three
+/// points: the vertex, its out handle, the next vertex's in handle. A project
+/// keeps their places in the box (0 to 1; bit 0 of the flags), a preset (.ffx)
+/// the points themselves, in pixels: their bounds are the box then (all 269
+/// paths of the presets AE 26.2.1 ships with).
 fn bezier(shap: &Chunk<'_>, (w, h): (f64, f64)) -> Option<BezierPath> {
     let head = Fields(shap.child(b"shph")?.data);
-    let closed = head.u8(3)? & 0x08 == 0;
+    let flags = head.u8(3)?;
+    let closed = flags & 0x08 == 0;
     let [left, top, right, bottom] = [4, 8, 12, 16].map(|o| head.f32(o).map_or(0.0, f64::from));
     let list = shap.list_child(b"list")?;
     let lhd3 = Fields(list.child(b"lhd3")?.data);
@@ -3407,11 +3504,11 @@ fn bezier(shap: &Chunk<'_>, (w, h): (f64, f64)) -> Option<BezierPath> {
         let near = |a: f64, b: f64| (a - b).abs() <= 1e-3;
         near(lo, from) && near(hi, to)
     };
-    let own = same(bounds(0), left, right) && same(bounds(1), top, bottom);
+    let own = flags & 1 == 0 && same(bounds(0), left, right) && same(bounds(1), top, bottom);
     let point = |i: usize| -> [f64; 2] {
         let [u, v] = stored(i);
         if own {
-            return [u * w, v * h];
+            return [u, v];
         }
         [
             (left + u * (right - left)) * w,
@@ -3428,15 +3525,21 @@ fn bezier(shap: &Chunk<'_>, (w, h): (f64, f64)) -> Option<BezierPath> {
         out_tangents[i] = rel(point(3 * i + 1), vertices[i]);
         in_tangents[next] = rel(point(3 * i + 2), vertices[next]);
     }
-    Some(BezierPath {
+    let mut path = BezierPath {
         vertices,
         in_tangents,
         out_tangents,
         closed,
-        feather: shap
-            .child(b"fth5")
-            .map_or_else(Vec::new, |f| feather_points(f.data)),
-    })
+        feather: Vec::new(),
+    };
+    if let Some(f) = shap.child(b"fth5") {
+        let mut points = feather_points(f.data);
+        for p in &mut points {
+            p.t = path.t_at_part(p.segment, p.t);
+        }
+        path.feather = points;
+    }
+    Some(path)
 }
 
 /// A mask's variable-width feather points (`fth5`), 32 bytes each: the
@@ -3520,7 +3623,9 @@ const PARAM_NO_VALUE: &[u8] = &[9, 13, 14, 15];
 /// parameter) -9999990, and numbers of any length. Negative numbers key as
 /// their 32 bits, as the plug-in runner keys AE's ids.
 fn param_key(mn: &str) -> Option<(i32, String)> {
-    let mut named = puppet::PARAMS.iter().chain(&paint::PARAMS);
+    let mut named = (puppet::PARAMS.iter())
+        .chain(&paint::PARAMS)
+        .chain(&roto::PARAMS);
     if let Some((_, id)) = named.find(|(name, _)| *name == mn) {
         return Some((*id, bae_model::effect::param_attr(*id as u32)));
     }
@@ -3566,14 +3671,11 @@ impl Effects<'_> {
     ) -> PrimTree {
         let default_name = sspc
             .child(b"fnam")
-            .and_then(|f| nested_utf8(f.data))
+            .map(|f| pard::text(f.data))
+            .filter(|name| !name.is_empty())
             .unwrap_or_else(|| match_name.to_owned());
         let group = sspc.list_child(b"tdgp");
-        let custom = group
-            .and_then(|g| g.child(b"tdsn"))
-            .and_then(|n| nested_utf8(n.data))
-            .filter(|n| !n.is_empty() && n != "-_0_/-");
-        let display = custom.unwrap_or(default_name);
+        let display = group.and_then(group_name).unwrap_or(default_name);
         let name = unique_name(&sanitize(&display, "effect"), |n| {
             taken.iter().any(|t| t == n)
         });
@@ -3598,7 +3700,7 @@ impl Effects<'_> {
         }
         // What the plug-in keeps besides its parameters: written back as it is.
         if let Some(state) = sspc.child(b"sdat").filter(|s| !s.data.is_empty()) {
-            let state = Value::Bytes(state.data.to_vec());
+            let state = Value::Bytes(state.data.to_vec().into());
             set(&mut spec, bae_model::effect::STATE_ATTR, state);
         }
         let enabled = group
@@ -3675,6 +3777,9 @@ impl Effects<'_> {
                     match self.keyed_custom(mn, tdbs, &blocks, path, report) {
                         Some((key, attr)) => {
                             spec.attrs.insert(key.into(), attr);
+                            if mn == mesh_warp::PARAM {
+                                set(spec, mesh_warp::MESHES, mesh_warp::meshes(&blocks));
+                            }
                         }
                         None => {
                             if let Some(data) = blocks.first() {
@@ -3692,6 +3797,10 @@ impl Effects<'_> {
                 self.compositing(c, spec, path, report);
             } else if mn == puppet::GROUP || mn == paint::GROUP {
                 // `puppet::read`, `paint::read` have it.
+            } else if mn == roto::STROKES {
+                if items(c).iter().any(|(_, k)| k.is_list(b"tdgp")) {
+                    unsupported(report, path, Some(&mn), NOT_READ_YET);
+                }
             } else if c.is_list(b"tdgp") {
                 self.params(c, spec, path, written, report);
             } else if c.is_list(b"tdbs") {
@@ -3716,7 +3825,7 @@ impl Effects<'_> {
         raw_prop(tdbs).keys?;
         if matches!(
             mn,
-            "ADBE MESH WARP-0004" | "Cryptomatte-0001" | "EXtractoR-0013" | "ADBE Pro Levels2-0002"
+            "Cryptomatte-0001" | "EXtractoR-0013" | "ADBE Pro Levels2-0002"
         ) {
             return None;
         }
@@ -3724,13 +3833,14 @@ impl Effects<'_> {
         let decode = |d: &[u8]| -> Option<Value> {
             match mn {
                 "ADBE Easy Levels-0002" if !d.starts_with(&LEVELS_DATA) => {
-                    Some(Value::Bytes(d.to_vec()))
+                    Some(Value::Bytes(d.to_vec().into()))
                 }
                 "ADBE Easy Levels2-0002" | "ADBE Easy Levels-0002" => {
                     levels(d).map(|b| Value::FloatList(b.into_iter().flatten().collect()))
                 }
                 "ADBE CurvesCustom-0001" => curve_points(d).map(Value::FloatList),
                 liquify::PARAM => liquify::grid(d, [self.size[0], self.size[1]]),
+                mesh_warp::PARAM => mesh_warp::grid(d),
                 "ADBE HUE SATURATION-0003" => (d.len() >= 180).then(|| {
                     Value::FloatList(
                         d[..180]
@@ -3741,7 +3851,7 @@ impl Effects<'_> {
                             .collect(),
                     )
                 }),
-                _ => Some(Value::Bytes(d.to_vec())),
+                _ => Some(Value::Bytes(d.to_vec().into())),
             }
         };
         let values: Vec<Option<Value>> = blocks.iter().map(|d| decode(d)).collect();
@@ -3776,10 +3886,10 @@ impl Effects<'_> {
                     unsupported(report, path, Some(mn), NOT_READ_YET);
                 }
             }
-            "ADBE MESH WARP-0004" => match mesh_warp::grid(data) {
+            mesh_warp::PARAM => match mesh_warp::grid(data) {
                 Some(grid) => {
-                    set(spec, "param:0004", Value::Bytes(grid));
-                    set(spec, mesh_warp::AS_READ, Value::Bytes(data.to_vec()));
+                    set(spec, "param:0004", grid);
+                    set(spec, mesh_warp::MESHES, mesh_warp::meshes(&[data]));
                 }
                 None => unsupported(report, path, Some(mn), NOT_READ_YET),
             },
@@ -3798,7 +3908,7 @@ impl Effects<'_> {
             // `shown::show`.
             // (Of the obsolete Levels only what starts as the new one's.)
             "ADBE Easy Levels-0002" if !data.starts_with(&LEVELS_DATA) => {
-                set(spec, "param:0002", Value::Bytes(data.to_vec()));
+                set(spec, "param:0002", Value::Bytes(data.to_vec().into()));
             }
             "ADBE Easy Levels2-0002" | "ADBE Easy Levels-0002" => match levels(data) {
                 Some(blocks) => set(
@@ -3828,7 +3938,7 @@ impl Effects<'_> {
             // Another effect's data (an AE plug-in's, such as Mocha AE's
             // tracks) as the plug-in flattened it, for the plug-in.
             _ => match param_key(mn) {
-                Some((_, key)) => set(spec, &key, Value::Bytes(data.to_vec())),
+                Some((_, key)) => set(spec, &key, Value::Bytes(data.to_vec().into())),
                 None => unsupported(report, path, Some(mn), NOT_READ_YET),
             },
         }
@@ -4233,7 +4343,7 @@ fn default_transform(
     }
     Some(match mn {
         "ADBE Anchor Point" => match (info.kind, source) {
-            ("solid" | "adjustment" | "footage" | "pre_comp", Some(src)) => {
+            ("solid" | "adjustment" | "footage" | "pre_comp", Some(src)) if !src.is_model() => {
                 let size = src
                     .footage
                     .as_ref()
@@ -4242,7 +4352,8 @@ fn default_transform(
                     .unwrap_or((0, 0));
                 center(size)
             }
-            // A null's default is its corner, unlike its solid's.
+            // A null's default is its corner, unlike its solid's; a 3D model's
+            // its own middle.
             _ => Value::Vec3([0.0; 3]),
         },
         "ADBE Position" => center(comp),
@@ -4375,6 +4486,16 @@ struct LayerInfo {
 }
 
 impl LayerInfo {
+    /// Whether its effects' points are a fraction of the comp's size, not its source's.
+    fn effects_in_comp_space(&self) -> bool {
+        let LayerFlags {
+            collapse,
+            adjustment,
+            ..
+        } = self.flags;
+        bae_model::effect::effects_in_comp_space(self.kind, collapse, adjustment)
+    }
+
     fn read(list: &Chunk<'_>, reader: &Reader<'_>) -> Self {
         let f = Fields(list.child(b"ldta").map_or(&[][..], |c| c.data));
         let flags = LayerFlags {
@@ -4683,8 +4804,10 @@ impl RawProp<'_> {
                 let e = |o: usize| item.f64(o).unwrap_or(0.0);
                 (
                     v,
-                    vec![ease(interp_in, e(16), e(24))],
-                    vec![ease(interp_out, e(32), e(40))],
+                    // (As in a point's key: at 16 is something else, here how many seconds
+                    // of the layer it is to the next one.)
+                    vec![ease(interp_in, e(24), e(32))],
+                    vec![ease(interp_out, e(40), e(48))],
                     None,
                     None,
                 )

@@ -10,6 +10,7 @@ use egui::Ui;
 use super::{CustomWorkspace, Workbench};
 use crate::a11y::Accessible as _;
 use crate::dialog::{self, Outcome};
+use crate::dock::{Dock, Layout, Node};
 use crate::i18n::tr;
 use crate::theme::color;
 use crate::workspace::WorkspacePreset;
@@ -33,6 +34,40 @@ impl Dialogs {
     pub(super) fn start_naming(&mut self) {
         self.new_title = Some(tr("Untitled Workspace").to_owned());
     }
+}
+
+/// Which panels stand where in `layout`, and the shares they have in hundredths. A viewer is
+/// the same one whatever it shows.
+fn arrangement(layout: &Layout) -> String {
+    fn of(node: &Node, out: &mut String) {
+        match node {
+            Node::Frame(frame) => {
+                let mut kinds: Vec<_> = frame.tabs.iter().map(|tab| tab.kind()).collect();
+                kinds.dedup();
+                out.push_str(&kinds.join(" "));
+            }
+            Node::Split {
+                axis,
+                children,
+                sizes,
+            } => {
+                let whole = sizes.iter().sum::<f32>().max(1e-6);
+                out.push_str(&format!("{axis:?}"));
+                for (child, size) in children.iter().zip(sizes) {
+                    out.push_str(&format!(" {:.0}(", 100.0 * size / whole));
+                    of(child, out);
+                    out.push(')');
+                }
+            }
+        }
+    }
+    let mut out = String::new();
+    of(&layout.root, &mut out);
+    for window in &layout.floating {
+        out.push_str(" window ");
+        of(&window.root, &mut out);
+    }
+    out
 }
 
 impl Workbench {
@@ -73,6 +108,13 @@ impl Workbench {
         if title.is_empty() {
             return None;
         }
+        let id = self.add_workspace(title, self.keymap_id(), self.dock.layout.clone());
+        self.switch_workspace(&id);
+        Some(id)
+    }
+
+    /// A new workspace of the user's; its id.
+    pub fn add_workspace(&mut self, title: &str, keymap: String, layout: Layout) -> String {
         let mut n = self.state.custom.len() + 1;
         let id = loop {
             let id = format!("{CUSTOM_PREFIX}{n}");
@@ -85,14 +127,39 @@ impl Workbench {
             id.clone(),
             CustomWorkspace {
                 title: title.to_owned(),
-                keymap: self.keymap_id(),
-                layout: self.dock.layout.clone(),
+                keymap,
+                layout,
             },
         );
         self.rebuild_workspaces();
         self.register_workspace_menu(&id, title);
-        self.switch_workspace(&id);
-        Some(id)
+        id
+    }
+
+    /// Whether the user has moved, opened or closed panels in the workspace `id` of the
+    /// user's since it was made. Which tab is in front is not a change.
+    pub fn is_workspace_changed(&self, id: &str) -> bool {
+        let Some(custom) = self.state.custom.get(id) else {
+            return false;
+        };
+        let now = match id == self.active {
+            true => Some(&self.dock.layout),
+            false => self.state.current.get(id),
+        };
+        // (As the dock takes it.)
+        let made = arrangement(&Dock::from_layout(custom.layout.clone()).layout);
+        let mut kept = now.into_iter().chain(self.state.saved.get(id));
+        kept.any(|layout| arrangement(layout) != made)
+    }
+
+    /// How large the place of the panels is, in points; zero before it was drawn.
+    pub fn panels_size(&self) -> egui::Vec2 {
+        self.panels_size
+    }
+
+    /// Whether there is a panel `id`, of BAE or an extension or script.
+    pub fn has_panel(&self, id: &str) -> bool {
+        self.kinds.contains(id)
     }
 
     pub(super) fn register_workspace_menu(&self, id: &str, title: &str) {

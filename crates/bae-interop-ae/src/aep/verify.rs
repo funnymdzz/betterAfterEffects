@@ -2,7 +2,7 @@
 //! before it replaces anything.
 
 use bae_model::ColdSort as _;
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 
 use bae_model::PrimTree;
 use bae_model::effect::ae_name;
@@ -137,15 +137,31 @@ fn layer(t: &PrimTree) -> Layer {
     let attrs = t.spec.attrs.iter().filter(transform);
     // And of the effects' parameters, but the ones that show what is in the
     // effect's own data.
-    let parameters = effects.iter().flat_map(|e| {
+    let parameters = |e: &PrimTree| -> usize {
         let mn = text(e, "match_name").unwrap_or_default();
         // Paint and Puppet have theirs in strokes and pins.
-        let own = mn != super::paint::EFFECT && mn != super::puppet::EFFECT;
-        e.spec.attrs.iter().filter(move |(name, _)| {
+        if mn == super::paint::EFFECT || mn == super::puppet::EFFECT {
+            return 0;
+        }
+        // Several of Lumetri's are one property in AE.
+        let mut together = BTreeMap::new();
+        let mut alone = 0;
+        for (name, a) in &e.spec.attrs {
             let id = bae_model::effect::param_id(name);
-            own && id.is_some_and(|id| !super::shown::is_shown(mn, id))
-        })
-    });
+            let Some(id) = id.filter(|id| !super::shown::is_shown(mn, *id)) else {
+                continue;
+            };
+            let data = super::lumetri::in_data(id).filter(|_| mn == super::lumetri::EFFECT);
+            match data {
+                Some(data) => {
+                    let most: &mut usize = together.entry(data).or_default();
+                    *most = (*most).max(a.keyframes.len());
+                }
+                None => alone += a.keyframes.len(),
+            }
+        }
+        alone + together.into_values().sum::<usize>()
+    };
     Layer {
         effects: effects
             .iter()
@@ -157,10 +173,8 @@ fn layer(t: &PrimTree) -> Layer {
             .map(|c| count(c, |t| usize::from(t.spec.attrs.contains_key("match_name"))))
             .sum(),
         animators: list(t, "animators").len(),
-        keyframes: attrs
-            .chain(parameters)
-            .map(|(_, a)| a.keyframes.len())
-            .sum(),
+        keyframes: attrs.map(|(_, a)| a.keyframes.len()).sum::<usize>()
+            + effects.iter().map(parameters).sum::<usize>(),
     }
 }
 

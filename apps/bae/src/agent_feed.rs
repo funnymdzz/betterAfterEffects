@@ -54,10 +54,29 @@ impl TakeOvers {
             })
             .map(|(_, path, attr)| TakenOver {
                 path: path.to_string(),
+                place: place(stage, path),
                 label: bae_ui_motion::attr_display_name(stage, path, attr),
             })
             .collect()
     }
+}
+
+/// Where a prim is, by the names people see; what is gone by its path's last part.
+fn place(stage: &Stage, path: &PrimPath) -> String {
+    bae_ui::names::place(stage, path).unwrap_or_else(|| path.name().to_owned())
+}
+
+/// What `attrs` of `path` are called, each name once.
+fn names_of(stage: &Stage, path: &PrimPath, attrs: &[String]) -> Vec<String> {
+    let mut names: Vec<String> = Vec::new();
+    // (The number scripts know it by is the model's own.)
+    for attr in attrs.iter().filter(|a| *a != bae_model::AE_ID) {
+        let name = bae_ui_motion::attr_display_name(stage, path, attr);
+        if !names.contains(&name) {
+            names.push(name);
+        }
+    }
+    names
 }
 
 /// `AgentFeed` over `bae-agent`.
@@ -126,6 +145,7 @@ impl AgentFeed for BaeAgentFeed {
                     .map(|k| Kept {
                         label: bae_ui_motion::attr_display_name(stage, &k.path, &k.attr),
                         path: k.path.to_string(),
+                        place: place(stage, &k.path),
                         attr: k.attr,
                     })
                     .collect(),
@@ -136,8 +156,9 @@ impl AgentFeed for BaeAgentFeed {
                     .into_iter()
                     .map(|prim| ProposedPrim {
                         path: prim.path.to_string(),
+                        place: place(stage, &prim.path),
                         created: prim.created,
-                        attrs: prim.attrs,
+                        attrs: names_of(stage, &prim.path, &prim.attrs),
                     })
                     .collect(),
             })
@@ -173,6 +194,16 @@ mod tests {
         assert_eq!(proposals[0].agent, "claude");
         assert_eq!(proposals[0].prims[0].path, "/Comp1");
         assert!(proposals[0].prims[0].created);
+        // By the names people see: no path, no attribute as it is stored.
+        let up = serde_json::json!({ "path": "/Comp1", "attr": "name",
+            "value": { "type": "string", "value": "Intro" } });
+        let set = registry.execute(&mut stage, &agent, "attr.set", up);
+        set.unwrap();
+        let prim = &feed.proposals(&stage)[0].prims[0];
+        assert_eq!(
+            (prim.place.as_str(), &prim.attrs[..]),
+            ("Intro", &["Name".to_owned()][..])
+        );
         assert!(feed.activity_since(0).is_empty());
     }
 }

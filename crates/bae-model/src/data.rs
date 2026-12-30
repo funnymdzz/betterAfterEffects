@@ -35,6 +35,8 @@ pub enum DataFormat {
 }
 
 impl DataFormat {
+    pub const ALL: [Self; 4] = [Self::Json, Self::Csv, Self::Tsv, Self::Mgjson];
+
     /// From a file extension (`json`, `csv`, `tsv`, `mgjson`), any case.
     pub fn from_extension(ext: &str) -> Option<Self> {
         Some(match ext.to_ascii_lowercase().as_str() {
@@ -46,7 +48,7 @@ impl DataFormat {
         })
     }
 
-    /// The `data:format` token.
+    /// The `data:format` token, and the files' extension.
     pub fn token(self) -> &'static str {
         match self {
             Self::Json => "json",

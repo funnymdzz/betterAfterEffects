@@ -28,6 +28,7 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
+use bae_model::ColdSort;
 use half::f16;
 use serde::{Deserialize, Serialize};
 
@@ -147,6 +148,8 @@ pub enum VideoCodec {
     Tiff(TiffCompression),
     /// JPEG image sequence (8 bit, no alpha) with this quality, 1–100.
     Jpeg(u8),
+    /// Targa image sequence (24 bits, or 32 with alpha), run-length coded or not.
+    Targa { rle: bool },
 }
 
 impl VideoCodec {
@@ -154,7 +157,7 @@ impl VideoCodec {
     pub fn is_image_sequence(self) -> bool {
         matches!(
             self,
-            Self::Png | Self::Exr(_) | Self::Tiff(_) | Self::Jpeg(_)
+            Self::Png | Self::Exr(_) | Self::Tiff(_) | Self::Jpeg(_) | Self::Targa { .. }
         )
     }
 
@@ -169,7 +172,7 @@ impl VideoCodec {
         match self {
             Self::H264 | Self::Jpeg(_) => false,
             Self::Hevc => cfg!(target_vendor = "apple"),
-            Self::Png | Self::Animation | Self::Exr(_) | Self::Tiff(_) => true,
+            Self::Png | Self::Animation | Self::Exr(_) | Self::Tiff(_) | Self::Targa { .. } => true,
             Self::ProRes(profile) => profile.supports_alpha(),
         }
     }
@@ -262,6 +265,12 @@ pub struct EncodeSettings {
     pub quality: Option<f32>,
     /// Average bit rate in bits per second; `None` = encoder default.
     pub bit_rate: Option<u64>,
+    /// H.264 / HEVC with a `bit_rate`: hold that rate all the time (AE's
+    /// Bitrate Encoding ▸ CBR) instead of on average (VBR, 1 pass). An
+    /// encoder that cannot says so in its [`Encoder::settings`] and keeps
+    /// the rate as near as it can.
+    #[serde(default)]
+    pub constant_bit_rate: bool,
     /// Maximum distance between keyframes; `None` = encoder default.
     pub keyframe_interval: Option<u32>,
     /// Number of the first file of an image sequence (AE default 0).
@@ -316,9 +325,11 @@ impl EncodeSettings {
     ) -> Self {
         let color = match codec {
             VideoCodec::Exr(_) => ColorInfo::linear_bt709(),
-            VideoCodec::Png | VideoCodec::Animation | VideoCodec::Tiff(_) | VideoCodec::Jpeg(_) => {
-                ColorInfo::srgb()
-            }
+            VideoCodec::Png
+            | VideoCodec::Animation
+            | VideoCodec::Tiff(_)
+            | VideoCodec::Jpeg(_)
+            | VideoCodec::Targa { .. } => ColorInfo::srgb(),
             // Same tags as AE's H.264 / QuickTime output (checked against AE
             // 2026 renders): BT.709 for HD and larger, SMPTE-C primaries with
             // the BT.601 matrix below 720 lines; BT.709 transfer either way.
@@ -350,6 +361,7 @@ impl EncodeSettings {
             color,
             quality: None,
             bit_rate: None,
+            constant_bit_rate: false,
             keyframe_interval: None,
             start_number: 0,
             start_timecode: None,
@@ -390,7 +402,9 @@ impl EncodeSettings {
         let depth_ok = match self.codec {
             VideoCodec::Png => matches!(self.bit_depth, 8 | 16),
             VideoCodec::Tiff(_) => matches!(self.bit_depth, 8 | 16 | 32),
-            VideoCodec::Animation | VideoCodec::Jpeg(_) => self.bit_depth == 8,
+            VideoCodec::Animation | VideoCodec::Jpeg(_) | VideoCodec::Targa { .. } => {
+                self.bit_depth == 8
+            }
             VideoCodec::Exr(_) => matches!(self.bit_depth, 16 | 32),
             VideoCodec::Hevc => matches!(self.bit_depth, 8 | 10),
             // The H.264 encoders write 8 bits whatever is asked.
@@ -422,11 +436,12 @@ impl EncodeSettings {
                 AAC_SAMPLE_RATES.contains(&audio.sample_rate)
             } else {
                 crate::pcm::Pcm::from_codec(&audio.codec).is_some()
-                    && (cfg!(target_os = "macos")
-                        || matches!(self.codec, VideoCodec::H264 | VideoCodec::Hevc))
                     && mov
                     && PCM_SAMPLE_RATES.contains(&audio.sample_rate)
-            }) || !(1..=2).contains(&audio.channels)
+            }) || (audio.codec == "aac"
+                && matches!(self.codec, VideoCodec::ProRes(_))
+                && cfg!(not(target_vendor = "apple")))
+                || !(1..=2).contains(&audio.channels)
                 || !matches!(
                     self.codec,
                     VideoCodec::H264 | VideoCodec::Hevc | VideoCodec::ProRes(_)
@@ -494,7 +509,8 @@ impl EncodeStats {
 
 /// Writes frames, in order, to a file or an image sequence.
 pub trait Encoder: Send {
-    /// The settings the encoder was created with.
+    /// The settings the encoder was created with; `constant_bit_rate` says
+    /// whether the encoder took it.
     fn settings(&self) -> &EncodeSettings;
 
     /// Appends the next frame. The frame must have the output size; any
@@ -603,7 +619,7 @@ impl MediaEncoders {
     /// A set from explicit formats.
     pub fn from_formats(formats: impl IntoIterator<Item = Arc<dyn EncoderFormat>>) -> Self {
         let mut formats: Vec<_> = formats.into_iter().collect();
-        formats.sort_by_key(|format| std::cmp::Reverse(format.priority()));
+        formats.cold_sort_by_key(|format| std::cmp::Reverse(format.priority()));
         MediaEncoders { formats }
     }
 
@@ -878,7 +894,10 @@ pub fn sequence_input_format(s: &EncodeSettings) -> (PixelFormat, AlphaMode) {
     let format = match (s.codec, s.bit_depth) {
         (VideoCodec::Png | VideoCodec::Tiff(_), 16) => PixelFormat::Rgba16,
         (VideoCodec::Tiff(_), 32) => PixelFormat::Rgba32Float,
-        (VideoCodec::Png | VideoCodec::Tiff(_) | VideoCodec::Jpeg(_), _) => PixelFormat::Rgba8,
+        (
+            VideoCodec::Png | VideoCodec::Tiff(_) | VideoCodec::Jpeg(_) | VideoCodec::Targa { .. },
+            _,
+        ) => PixelFormat::Rgba8,
         (VideoCodec::Exr(_), 16) => PixelFormat::Rgba16Float,
         _ => PixelFormat::Rgba32Float,
     };
@@ -1043,6 +1062,7 @@ impl SequenceWriter {
             VideoCodec::Exr(compression) => self.encode_exr(path, frame, compression, index)?,
             VideoCodec::Tiff(compression) => self.encode_tiff(path, frame, compression)?,
             VideoCodec::Jpeg(quality) => self.encode_jpeg(path, frame, quality)?,
+            VideoCodec::Targa { rle } => self.encode_targa(path, frame, rle)?,
             other => unreachable!("checked in ImageSequenceEncoder::new: {other:?}"),
         };
         let encoded = Instant::now();
@@ -1077,6 +1097,20 @@ impl SequenceWriter {
             )
             .map_err(|e| MediaError::decode(path, e))?;
         Ok(out)
+    }
+
+    fn encode_targa(
+        &self,
+        path: &Path,
+        frame: &CpuFrame,
+        rle: bool,
+    ) -> Result<Vec<u8>, MediaError> {
+        let frame = convert_frame_cow(frame, PixelFormat::Rgba8, self.settings.alpha);
+        let (Ok(w), Ok(h)) = (frame.width.try_into(), frame.height.try_into()) else {
+            return Err(MediaError::decode(path, "too large for a Targa file"));
+        };
+        let alpha = self.settings.has_alpha();
+        Ok(crate::still::tga::encode(&frame.data, [w, h], alpha, rle))
     }
 
     fn encode_png(&self, path: &Path, frame: &CpuFrame) -> Result<Vec<u8>, MediaError> {

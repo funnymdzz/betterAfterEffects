@@ -7,6 +7,10 @@ fn four_color_gradient(c: vec4<f32>, px: BaePixel) -> vec4<f32> {
     let weights = 1.0 / (distances * distances + radius * radius);
     let rgb = (weights.x * params.color_1.rgb + weights.y * params.color_2.rgb +
         weights.z * params.color_3.rgb + weights.w * params.color_4.rgb) / dot(weights, vec4<f32>(1));
-    let jitter = (bae_hash(0u, px.pos) - 0.5) * params.jitter / 255.0;
+    // AE 26.2.1 adds a random number to each channel, evenly from -n to n levels of 255 for a
+    // Jitter of 100 n (500 is the 100 % its control shows). One hash has three of them: its
+    // upper, middle and lower eight bits begin one each.
+    let random = fract(bae_hash(0u, px.pos) * vec3<f32>(1.0, 256.0, 65536.0));
+    let jitter = (random - 0.5) * params.jitter * (2.0 / 25500.0);
     return c.a * generated_blend(vec4<f32>(bae_unpremultiply(c).rgb, 1.0), rgb + jitter, params.opacity * 0.01, params.blending_mode);
 }

@@ -3,9 +3,10 @@
 
 use super::definitions::Definitions;
 use super::effects::EffectDefs;
-use super::{check, essential, layer_styles, string};
+use super::{check, essential, layer_styles, name, string};
 use crate::Interchange;
 use bae_model::PrimTree;
+use bae_model::effect::param_id;
 
 /// `doc` with all that [`super::unwritable`] lists left out: layers of a kind
 /// AE has not, effects BAE cannot write, single parameters where only they are
@@ -35,6 +36,57 @@ pub fn without_unwritable(doc: &Interchange, defs: &dyn EffectDefs) -> Interchan
         }
     }
     out
+}
+
+/// `now` with each effect whose changes BAE cannot write as it is in `before`, the project as
+/// its file has it: with that, and with all After Effects keeps in it (a Roto Brush's strokes),
+/// it stays there. And where each is (its comp and layer) and its name; `None`: there is none.
+pub fn unwritable_as_before(
+    before: &Interchange,
+    now: &Interchange,
+    defs: &dyn EffectDefs,
+) -> Option<(Interchange, Vec<(String, String)>)> {
+    fn child<'a>(of: Option<&'a [PrimTree]>, name: &str) -> Option<&'a [PrimTree]> {
+        let child = of?.iter().find(|t| t.name == name)?;
+        Some(&child.children)
+    }
+    let is = Definitions::new(now, defs);
+    let writable = |effect: &PrimTree| {
+        check::parameters_left_out(effect, &is.of(effect)).is_ok_and(|left| left.is_empty())
+    };
+    let mut out = now.clone();
+    let mut stayed = Vec::new();
+    let were = child(Some(&before.prims), "comps");
+    let comps = out.prims.iter_mut().filter(|t| t.name == "comps");
+    for comp in comps.flat_map(|t| &mut t.children) {
+        let were = child(child(were, &comp.name), "layers");
+        let comp_name = name(comp).to_owned();
+        let layers = comp.children.iter_mut().filter(|t| t.name == "layers");
+        for layer in layers.flat_map(|t| &mut t.children) {
+            let were = child(child(were, &layer.name), "effects");
+            let place = format!("{comp_name} › {}", name(layer));
+            let effects = layer.children.iter_mut().filter(|t| t.name == "effects");
+            for effect in effects.flat_map(|t| &mut t.children) {
+                let was = were.and_then(|all| all.iter().find(|t| t.name == effect.name));
+                let Some(was) = was.filter(|was| *was != effect && !writable(effect)) else {
+                    continue;
+                };
+                stayed.push((place.clone(), name(effect).to_owned()));
+                // Its name, its switch and its mask can go in all the same.
+                let mut settings = effect.clone();
+                let own = |k: &bae_model::AttrName| param_id(k).is_some();
+                settings.spec.attrs.retain(|k, _| !own(k));
+                let theirs = was.spec.attrs.iter().filter(|(k, _)| own(k));
+                (settings.spec.attrs).extend(theirs.map(|(k, a)| (k.clone(), a.clone())));
+                settings.children.clone_from(&was.children);
+                *effect = match writable(&settings) {
+                    true => settings,
+                    false => was.clone(),
+                };
+            }
+        }
+    }
+    (!stayed.is_empty()).then_some((out, stayed))
 }
 
 fn comp(t: &mut PrimTree, defs: &Definitions<'_>) {

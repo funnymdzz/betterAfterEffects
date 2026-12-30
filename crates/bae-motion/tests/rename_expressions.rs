@@ -1,6 +1,5 @@
-//! A rename through `attr.set` (the timeline, Effect Controls, the project
-//! panel, MCP and scripts all rename so) rewrites the expressions it breaks,
-//! as AE does: the cases are the ones measured in AE 26.2.1
+//! A rename rewrites the expressions it breaks, as AE does, whatever command
+//! makes it: the cases are the ones measured in AE 26.2.1
 //! (`app.project.autoFixExpressions`, what its rename runs) on comps built
 //! from scratch.
 
@@ -445,4 +444,286 @@ fn renames_of_one_transaction_know_the_edits_between_them() {
         assert_eq!(expressions(&one), expressions(&many), "seed {seed}");
     }
     assert!(rewritten > 20, "{rewritten} steps rewrote expressions");
+}
+
+/// A project where one layer's expressions name everything else in it.
+struct Named {
+    stage: Stage,
+    reg: CommandRegistry,
+    author: AuthorId,
+    comp: PrimPath,
+    inner: PrimPath,
+    plate: PrimPath,
+    /// The solid `plate` shows.
+    solid: PrimPath,
+    /// Another layer of it, under a name somebody gave it.
+    own: PrimPath,
+    cam: PrimPath,
+    file: PrimPath,
+    text: PrimPath,
+    mask: PrimPath,
+    slot: PrimPath,
+    knob: PrimPath,
+    refs: PrimPath,
+}
+
+/// The path of a file called `name`, which is there.
+fn there(name: &str) -> String {
+    let dir = std::env::temp_dir().join(format!("bae-rename-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join(name);
+    std::fs::write(&file, b"").unwrap();
+    file.to_string_lossy().into_owned()
+}
+
+/// What the expressions of `refs` say, `{}` for each name.
+const SAY: &[(&str, &str, &[&str])] = &[
+    ("transform:opacity", "comp({}).width / 40", &["Inner"]),
+    (
+        "transform:rotation",
+        "thisComp.layer({}).width + thisComp.layer({}).effect({})(1) + thisComp.layer({}).index",
+        &["Plate", "Plate", "Knob", "Own"],
+    ),
+    (
+        "transform:position",
+        "[thisComp.layer({}).cameraOption.zoom, comp({}).layer({}).index]",
+        &["Cam", "Main", "Hello"],
+    ),
+    (
+        "transform:scale",
+        "[thisComp.layer({}).index, footage({}).width]",
+        &["Inner", "shot.png"],
+    ),
+    (
+        "transform:anchor_point",
+        "[thisComp.layer({}).mask({}).maskOpacity, thisComp.layer({}).essentialProperty({})]",
+        &["Plate", "Hole", "Inner", "Slot"],
+    ),
+];
+
+impl Named {
+    fn new() -> Self {
+        let mut reg = CommandRegistry::with_builtins();
+        bae_motion::register_commands(&mut reg);
+        let author = AuthorId::new("user:test").unwrap();
+        let mut stage = Stage::new();
+        let none = p("/none");
+        let run = |stage: &mut Stage, id: &str, params: serde_json::Value| {
+            let out = reg.execute(stage, &author, id, params);
+            out.unwrap_or_else(|e| panic!("{id}: {e}")).output
+        };
+        let path = |out: &serde_json::Value, key: &str| p(out[key].as_str().unwrap());
+        let size = json!({"name": "Main", "width": 640, "height": 360, "fps": 25});
+        let comp = path(&run(&mut stage, "comp.create", size), "path");
+        let size = json!({"name": "Inner", "width": 100, "height": 100, "fps": 25});
+        let inner = path(&run(&mut stage, "comp.create", size), "path");
+        let layer = |stage: &mut Stage, comp: &PrimPath, kind: &str, more: serde_json::Value| {
+            let mut params = json!({"comp": comp, "kind": kind});
+            let more = more.as_object().unwrap().clone();
+            params.as_object_mut().unwrap().extend(more);
+            path(&run(stage, "layer.create", params), "path")
+        };
+        let card = layer(&mut stage, &inner, "solid", json!({"name": "Card"}));
+        let add = json!({"path": card, "attr": "transform:opacity"});
+        let slot = path(&run(&mut stage, "essential.add", add), "path");
+        let name = json!({"path": slot, "name": "Slot"});
+        run(&mut stage, "essential.rename", name);
+        let plate = layer(&mut stage, &comp, "solid", json!({"name": "Plate"}));
+        let source = stage.prim(&plate).unwrap().value("source").cloned();
+        let solid = source.unwrap().as_prim_ref().unwrap().clone();
+        let own = layer(&mut stage, &comp, "solid", json!({"source": solid}));
+        run(
+            &mut stage,
+            "layer.set_name",
+            json!({"layer": own, "name": "Own"}),
+        );
+        let cam = layer(&mut stage, &comp, "camera", json!({"name": "Cam"}));
+        layer(&mut stage, &comp, "pre_comp", json!({"source": inner}));
+        let text = layer(&mut stage, &comp, "text", json!({"text": "Hello"}));
+        let attrs =
+            json!({"width": {"type": "int", "value": 8}, "height": {"type": "int", "value": 8}});
+        let file = json!({"files": [{"path": there("shot.png"), "attrs": attrs}]});
+        let file = p(run(&mut stage, "item.import", file)["items"][0]
+            .as_str()
+            .unwrap());
+        let mask = json!({"layer": plate, "kind": "rect", "name": "Hole",
+            "position": [20.0, 20.0], "size": [9.0, 9.0]});
+        let mask = path(&run(&mut stage, "mask.create", mask), "mask");
+        let refs = layer(&mut stage, &comp, "null", json!({"name": "Refs"}));
+        let mut made = Named {
+            stage,
+            reg,
+            author,
+            comp,
+            inner,
+            plate,
+            solid,
+            own,
+            cam,
+            file,
+            text,
+            mask,
+            slot,
+            knob: none,
+            refs,
+        };
+        let (plate, author) = (made.plate.to_string(), made.author.clone());
+        let step = made.stage.transact(&author, "a slider", |tx| {
+            slider(tx, &plate, "Knob", "Knob");
+            Ok::<_, bae_model::ModelError>(())
+        });
+        step.unwrap();
+        made.knob = p(&format!("{plate}/effects/Knob"));
+        for (attr, _, names) in SAY {
+            let source = said(attr, names);
+            let params = json!({"path": made.refs, "attr": attr, "source": source});
+            made.run("attr.set_expression", params);
+        }
+        assert_eq!(made.broken(), Vec::<String>::new(), "as made");
+        made
+    }
+
+    fn run(&mut self, id: &str, params: serde_json::Value) {
+        let done = self.reg.execute(&mut self.stage, &self.author, id, params);
+        done.unwrap_or_else(|e| panic!("{id}: {e}"));
+    }
+
+    fn sources(&self) -> Vec<String> {
+        let view = self.stage.prim(&self.refs).unwrap();
+        let source = |attr: &str| view.attr(attr).unwrap().expression.clone().unwrap().source;
+        SAY.iter().map(|(attr, ..)| source(attr)).collect()
+    }
+
+    /// The expressions that fail.
+    fn broken(&self) -> Vec<String> {
+        let mut eval = bae_anim::Evaluator::new();
+        let failed = SAY.iter().filter_map(|(attr, ..)| {
+            let error = eval.expression_error(&self.stage, &self.refs, attr, bae_model::Time::ZERO);
+            error.map(|e| format!("{attr}: {e}"))
+        });
+        failed.collect()
+    }
+}
+
+/// `SAY` for `attr` with these names.
+fn said(attr: &str, names: &[&str]) -> String {
+    let (_, text, _) = SAY.iter().find(|(a, ..)| *a == attr).unwrap();
+    let mut names = names.iter();
+    let mut out = String::new();
+    for (i, part) in text.split("{}").enumerate() {
+        if i > 0 {
+            out.push_str(&format!("{:?}", names.next().unwrap()));
+        }
+        out.push_str(part);
+    }
+    out
+}
+
+/// Every command that gives something another name: the expressions that name it get the new
+/// one, no other is touched, none fails, and one undo takes it all back.
+#[test]
+fn every_command_that_renames_takes_the_expressions_along() {
+    type Edit = fn(&Named) -> (&'static str, serde_json::Value);
+    fn set(path: &PrimPath) -> (&'static str, serde_json::Value) {
+        let value = Value::String("New".into());
+        (
+            "attr.set",
+            json!({"path": path, "attr": "name", "value": value}),
+        )
+    }
+    let cases: &[(&str, &str, Edit)] = &[
+        ("the Project panel, a comp", "Inner", |n| set(&n.inner)),
+        ("the Project panel, a solid", "Plate", |n| set(&n.solid)),
+        ("the Project panel, a file", "shot.png", |n| set(&n.file)),
+        ("Composition Settings", "Inner", |n| {
+            ("comp.set_settings", json!({"comp": n.inner, "name": "New"}))
+        }),
+        ("the comp it is in", "Main", |n| {
+            ("comp.set_settings", json!({"comp": n.comp, "name": "New"}))
+        }),
+        ("Solid Settings", "Plate", |n| {
+            let all = json!({"target": n.plate, "name": "New", "affect_all": true});
+            ("solid.set_settings", all)
+        }),
+        ("Solid Settings, a solid of its own", "Plate", |n| {
+            (
+                "solid.set_settings",
+                json!({"target": n.plate, "name": "New"}),
+            )
+        }),
+        ("Camera Settings", "Cam", |n| {
+            (
+                "camera.set_settings",
+                json!({"layer": n.cam, "name": "New"}),
+            )
+        }),
+        ("Enter on a layer", "Plate", |n| {
+            ("layer.set_name", json!({"layer": n.plate, "name": "New"}))
+        }),
+        ("Enter on a layer with a name", "Own", |n| {
+            ("layer.set_name", json!({"layer": n.own, "name": "New"}))
+        }),
+        ("Enter on an effect", "Knob", |n| set(&n.knob)),
+        ("Enter on a mask", "Hole", |n| set(&n.mask)),
+        ("the Essential Graphics panel", "Slot", |n| {
+            ("essential.rename", json!({"path": n.slot, "name": "New"}))
+        }),
+        ("a text layer's text", "Hello", |n| {
+            ("text.set_text", json!({"layer": n.text, "text": "New"}))
+        }),
+        ("Replace Footage", "shot.png", |n| {
+            let file = json!({"path": there("New"), "attrs": {
+                "width": {"type": "int", "value": 8}, "height": {"type": "int", "value": 8}}});
+            ("item.replace_file", json!({"item": n.file, "file": file}))
+        }),
+        ("Replace Footage with a solid", "shot.png", |n| {
+            let solid = json!({"kind": "solid", "name": "New", "width": 8, "height": 8,
+                "replace": n.file});
+            ("item.new", solid)
+        }),
+        ("Pre-compose, attributes left", "Plate", |n| {
+            let params = json!({"layers": [n.plate], "mode": "leave", "name": "New"});
+            ("layer.precompose", params)
+        }),
+        ("another source", "Plate", |n| {
+            (
+                "layer.replace_source",
+                json!({"layers": [n.plate], "source": n.file}),
+            )
+        }),
+    ];
+    let mut wrong = Vec::new();
+    for (what, old, edit) in cases {
+        let mut n = Named::new();
+        let before = n.sources();
+        let (id, params) = edit(&n);
+        n.run(id, params);
+        let new = match *what {
+            "another source" => "shot.png",
+            _ => "New",
+        };
+        let expected: Vec<String> = SAY
+            .iter()
+            .map(|(attr, _, names)| {
+                let names: Vec<_> = (names.iter())
+                    .map(|name| if name == old { new } else { name })
+                    .collect();
+                said(attr, &names)
+            })
+            .collect();
+        if n.sources() != expected {
+            wrong.push(format!("{what} ({id}): {:#?}", n.sources()));
+        }
+        if !n.broken().is_empty() {
+            wrong.push(format!("{what} ({id}) breaks {:#?}", n.broken()));
+        }
+        let author = n.author.clone();
+        n.stage.undo(&author).unwrap();
+        if n.sources() != before || !n.broken().is_empty() {
+            wrong.push(format!("{what} ({id}), undone: {:#?}", n.sources()));
+        }
+    }
+    let dir = there("New");
+    std::fs::remove_dir_all(std::path::Path::new(&dir).parent().unwrap()).ok();
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }

@@ -396,24 +396,23 @@ pub fn marker_source(stage: &bae_model::Stage, layer: &PrimPath) -> Option<PrimP
 }
 
 /// Copies `source`'s markers (a comp's comp markers, a footage item's file
-/// markers) onto `layer` at the same source time (layer time); returns them.
+/// markers) onto `layer` (or another comp) at the same source time (layer time);
+/// returns them.
 pub(crate) fn copy_source_markers(
     tx: &mut Transaction<'_>,
     layer: &PrimPath,
     source: &PrimPath,
 ) -> Result<Vec<PrimPath>, CommandError> {
-    let copies: Vec<Vec<(String, Value)>> = markers_of(tx.stage(), source)
+    let to_layer = query::is_layer(tx.stage(), layer);
+    let copies: Vec<(PrimPath, Vec<(String, Value)>)> = markers_of(tx.stage(), source)
         .iter()
         .filter_map(|(m, _)| {
             let view = tx.stage().prim(m)?;
-            Some(
-                view.attr_names()
-                    .into_iter()
-                    // Protected regions are comp markers only.
-                    .filter(|a| *a != "protected_region")
-                    .filter_map(|a| Some((a.to_owned(), view.value(a)?.clone())))
-                    .collect(),
-            )
+            // Protected regions are comp markers only.
+            let attrs = view.attr_names().into_iter();
+            let attrs = attrs.filter(|a| !to_layer || *a != "protected_region");
+            let attrs = attrs.filter_map(|a| Some((a.to_owned(), view.value(a)?.clone())));
+            Some((m.clone(), attrs.collect()))
         })
         .collect();
     let mut paths = Vec::new();
@@ -422,8 +421,11 @@ pub(crate) fn copy_source_markers(
     }
     let folder = child(layer, MARKERS)?;
     ensure_folder(tx, &folder)?;
-    for attrs in copies {
-        let name = query::unique_child_name(tx.stage(), &folder, "Marker");
+    for (from, attrs) in copies {
+        let name = match to_layer {
+            true => query::unique_child_name(tx.stage(), &folder, "Marker"),
+            false => query::free_child_name(tx.stage(), &folder, from.name()),
+        };
         let path = child(&folder, &name)?;
         create(tx, &path, PrimType::MARKER, None)?;
         for (attr, value) in attrs {

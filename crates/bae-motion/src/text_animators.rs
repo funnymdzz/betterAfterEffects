@@ -36,7 +36,9 @@ pub fn animator_properties(property: &str) -> Option<Vec<(&'static str, Value)>>
         "position" => one("animator:position", Value::Vec3([0.0; 3])),
         "scale" => one("animator:scale", Value::Vec3([100.0; 3])),
         "skew" => Some(skew()),
-        "rotation" => one("animator:rotation", Value::Float(0.0)),
+        "rotation" | "rotation_z" => one("animator:rotation", Value::Float(0.0)),
+        "rotation_x" => one(TURNS[0], Value::Float(0.0)),
+        "rotation_y" => one(TURNS[1], Value::Float(0.0)),
         "opacity" => one("animator:opacity", Value::Float(100.0)),
         "all_transform" => {
             let mut all = vec![
@@ -99,6 +101,9 @@ pub fn animator_properties(property: &str) -> Option<Vec<(&'static str, Value)>>
     }
 }
 
+/// What Per-character 3D adds to an animator with Rotation.
+pub(crate) const TURNS: [&str; 2] = ["animator:rotation_x", "animator:rotation_y"];
+
 /// The animators of a text layer, in order.
 pub fn animators_of(stage: &bae_model::Stage, layer: &PrimPath) -> Vec<PrimPath> {
     layer
@@ -153,7 +158,8 @@ pub struct AnimateTextParams {
     /// animate (Animate Text > Variable Font Axes).
     #[serde(default)]
     pub axes: Vec<String>,
-    /// anchor_point, position, scale, skew, rotation, opacity, all_transform,
+    /// anchor_point, position, scale, skew, rotation (under Per-character 3D all three),
+    /// rotation_x, rotation_y, rotation_z (that one alone), opacity, all_transform,
     /// fill_rgb / fill_hue / fill_saturation / fill_brightness / fill_opacity,
     /// the same for stroke_, stroke_width, tracking, line_spacing or blur.
     pub property: String,
@@ -241,14 +247,15 @@ impl Command for AnimateText {
             crate::util::ensure_unlocked(tx.stage(), [a])?;
             // Per-character 3D: Rotation comes as X, Y and Z Rotation (AE).
             let mut props = props.clone();
-            if let Some(at) = props
-                .iter()
-                .position(|(attr, _)| attr == "animator:rotation")
+            if p.property != "rotation_z"
+                && let Some(at) = props
+                    .iter()
+                    .position(|(attr, _)| attr == "animator:rotation")
                 && query::owning_layer(tx.stage(), a)
                     .is_some_and(|l| crate::text_outlines::per_character_3d(tx.stage(), &l))
             {
-                props.insert(at, ("animator:rotation_y".into(), Value::Float(0.0)));
-                props.insert(at, ("animator:rotation_x".into(), Value::Float(0.0)));
+                let turns = TURNS.map(|attr| (attr.to_owned(), Value::Float(0.0)));
+                props.splice(at..at, turns);
             }
             for (attr, value) in &props {
                 // The animator's Add menu keeps a property it already has.

@@ -61,7 +61,8 @@ mod under;
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
-use bae_model::{PrimPath, Time};
+use bae_model::effect::layer_stage_id;
+use bae_model::{PrimPath, Time, Value};
 use glam::{DAffine2, DMat4, DVec2};
 use rustc_hash::{FxHashMap, FxHashSet, FxHasher};
 
@@ -83,7 +84,7 @@ pub use crate::mask::{Expansion, MaskEdge, MaskNode, MaskRaster};
 use crate::request::RenderRequest;
 use crate::source::{Ink, LayerSource, SourceRequest};
 pub use crate::three_d::Homography;
-use crate::three_d::{Plate, Segment, draw_order, points_bounds};
+use crate::three_d::{Plate, Segment, View, draw_order, points_bounds};
 
 /// Maximum nesting of comps (and of mattes of mattes).
 pub const MAX_DEPTH: usize = 64;
@@ -746,6 +747,9 @@ pub(crate) struct EffectSamples {
     pub paths: Vec<RenderMask>,
     pub history: Vec<(Time, RenderEffect)>,
     pub history_at: Vec<crate::effect::AtTime>,
+    pub moments: Vec<crate::effect::Moment>,
+    /// [`EffectParams::masks_move`].
+    pub masks_move: bool,
     pub ahead: Vec<Time>,
     /// How many of the node's layers, the last ones, it only starts coming
     /// frames with ([`Effect::starts_ahead`]).
@@ -880,6 +884,7 @@ pub fn scene_layers(
             adjustment: l.adjustment,
             three_d: l.matrix_3d.is_some(),
             kind: crate::effect::LayerKind::of(&l.content),
+            sound: l.sound,
             world: layer_world(l),
             effects: l
                 .effects
@@ -1082,6 +1087,10 @@ pub(crate) fn project_masks<'a>(map: &Homography, masks: impl Iterator<Item = &'
 fn hash_scene_layers(layers: &[crate::effect::SceneLayer], h: &mut FxHasher) {
     for l in layers {
         l.path.hash(h);
+        // A plug-in that never asked about the layers draws the same wherever a sound is.
+        if l.sound && l.facts.is_none() {
+            continue;
+        }
         (l.start_time, l.in_point, l.out_point).hash(h);
         l.time_scale.to_bits().hash(h);
         (l.adjustment, l.three_d, l.kind).hash(h);
@@ -1364,12 +1373,7 @@ pub trait CompFrames {
     }
 
     /// What property `attr` of `layer` is at comp time `time`, after its expression.
-    fn expressed(
-        &mut self,
-        _layer: &PrimPath,
-        _attr: &str,
-        _time: Time,
-    ) -> Option<bae_model::Value> {
+    fn expressed(&mut self, _layer: &PrimPath, _attr: &str, _time: Time) -> Option<Value> {
         None
     }
 
@@ -1391,6 +1395,11 @@ pub trait CompFrames {
 
     /// Whether a sampled control may vary with time.
     fn animated_controls(&self, _effect: &PrimPath, _ids: &[u32]) -> bool {
+        true
+    }
+
+    /// Whether anything of a mask may vary with time.
+    fn moves(&self, _mask: &PrimPath) -> bool {
         true
     }
 
@@ -1549,10 +1558,37 @@ fn alone(comp: &RenderComp, path: &PrimPath, source: bool) -> RenderComp {
         if source {
             layer.masks.clear();
             layer.effects.clear();
-            layer.effect_masks.clear();
+            layer.effect_limits.clear();
         }
     }
     out
+}
+
+/// Whether the picture of `from`, one of `layers`, with its effects takes `to` with its
+/// effects: it is that layer, or an effect of it is set to one that does.
+fn reads(layers: &[RenderLayer], from: &PrimPath, to: &PrimPath) -> bool {
+    let (mut found, mut next) = (vec![from], 0);
+    while let Some(&path) = found.get(next) {
+        if path == to {
+            return true;
+        }
+        next += 1;
+        let Some(layer) = layers.iter().find(|l| l.path == *path) else {
+            continue;
+        };
+        for effect in layer.effects.iter().filter(|e| e.enabled) {
+            for (id, value) in &effect.params {
+                let menu = layer_stage_id(*id);
+                if let Value::PrimRef(read) = value
+                    && effect.param(menu).and_then(Value::as_f64) == Some(3.0)
+                    && !found.contains(&read)
+                {
+                    found.push(read);
+                }
+            }
+        }
+    }
+    false
 }
 
 /// `comp` with layer `path` as an effect that is set to it reads it: on, without its
@@ -1563,7 +1599,7 @@ fn as_read(comp: &RenderComp, path: &PrimPath, source: bool) -> RenderComp {
         layer.active = true;
         layer.visible = true;
         layer.effects.clear();
-        layer.effect_masks.clear();
+        layer.effect_limits.clear();
         if source {
             layer.masks.clear();
         }
@@ -2176,6 +2212,12 @@ struct Builder<'a, 'f> {
     native_motion_blur: bool,
     /// Other frames of the comp (effects reading other times).
     frames: Option<&'f mut dyn CompFrames>,
+    /// Comps at the other times effects read, the last used one last ([`Self::then`]).
+    others: Vec<(OtherComp, Option<Arc<RenderComp>>)>,
+    /// The rendered comp.
+    root: *const RenderComp,
+    /// What [`Self::composited`] planned.
+    composites: FxHashMap<Composited, (NodeId, Told, Option<Arc<RenderComp>>)>,
     /// Layers whose effects are being planned (cycle detection of layer inputs).
     resolving: Vec<PrimPath>,
     time_dependent: bool,
@@ -2196,6 +2238,8 @@ struct Builder<'a, 'f> {
     /// Layer tables with properties, by comp prim and time.
     /// Scene tables by comp, time and how much they say.
     tables: FxHashMap<(PrimPath, Time, LayerDetail), Arc<[crate::effect::SceneLayer]>>,
+    /// [`hash_scene_layers`] of these, by where they are.
+    table_hashes: FxHashMap<*const crate::effect::SceneLayer, u64>,
     /// The same with what comps sound like.
     heard: FxHashMap<(PrimPath, Time, LayerDetail), Arc<[crate::effect::SceneLayer]>>,
     /// Of the rendered comp.
@@ -2217,6 +2261,39 @@ struct Builder<'a, 'f> {
     uncut: FxHashMap<NodeId, IRect>,
     /// Pre-comps with an alpha of 1 all over ([`Self::drawn_opaque`]).
     opaque_comps: FxHashSet<NodeId>,
+}
+
+/// A comp, the time, and the layer that goes on outside its in and out points
+/// ([`CompFrames::comp_beyond`]).
+type OtherComp = (PrimPath, Time, Option<PrimPath>);
+
+/// So many comps at other times are kept while a frame is planned. (An Echo reads the time of
+/// each echo once.)
+const OTHERS_KEPT: usize = 32;
+
+/// A composite, and all that makes it another one ([`Builder::composited`]).
+#[derive(PartialEq, Eq, Hash)]
+struct Composited {
+    /// Where the comp is: it stays there as long as this.
+    comp: *const RenderComp,
+    first_layer: usize,
+    rect: IRect,
+    scale: u64,
+    depth: usize,
+    cacheable: bool,
+    gentle: bool,
+    native_motion_blur: bool,
+    skip_effects_of: Option<PrimPath>,
+    resolving: Vec<PrimPath>,
+}
+
+/// What planning notes on the way ([`RenderGraph`]).
+#[derive(Clone, Copy, Default)]
+struct Told {
+    time_dependent: bool,
+    traced: bool,
+    incomplete: bool,
+    later: bool,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -2248,7 +2325,7 @@ fn plain(layer: &RenderLayer) -> RenderLayer {
         preserve_transparency: false,
         track_matte: None,
         effects: Vec::new(),
-        effect_masks: Vec::new(),
+        effect_limits: Vec::new(),
         layer_styles: None,
         ..layer.clone()
     }
@@ -2313,12 +2390,14 @@ fn with_hidden<'a>(
 }
 
 /// Whether a layer's effect input includes its placement in the composition.
-/// A collapsed pre-comp with effects is already placed (`crate::collapse`).
+/// A collapsed pre-comp with effects is already placed (`crate::collapse`), and
+/// what an adjustment layer's effects see is planned apart from its own pixels
+/// ([`Builder::adjustment`]).
 pub fn comp_space_effects(layer: &RenderLayer) -> bool {
     let vector = matches!(&layer.content, LayerContent::Custom(c)
         if c.provider == crate::input::VECTOR_FOOTAGE_PROVIDER);
     let kind = crate::effect::LayerKind::of(&layer.content);
-    bae_model::effect::effects_in_comp_space(kind.as_str(), vector && layer.continuous)
+    bae_model::effect::effects_in_comp_space(kind.as_str(), vector && layer.continuous, false)
 }
 
 /// The content of a layer, planned: its bounds (in layer texel units) and how
@@ -2376,11 +2455,15 @@ impl<'a, 'f> Builder<'a, 'f> {
             skip_effects_of: None,
             native_motion_blur: true,
             frames,
+            others: Vec::new(),
+            root: comp,
+            composites: FxHashMap::default(),
             resolving: Vec::new(),
             sampled: FxHashMap::default(),
             keyed: FxHashMap::default(),
             comps: FxHashMap::default(),
             tables: FxHashMap::default(),
+            table_hashes: FxHashMap::default(),
             heard: FxHashMap::default(),
             time_dependent: false,
             traced: false,
@@ -2457,7 +2540,7 @@ impl Builder<'_, '_> {
     /// `comp` with each plain 3D layer whose content its provider draws as
     /// several planes (Per-character 3D text) replaced by one layer per plane,
     /// in place; layers above `first_layer` stay where they are. `None` when
-    /// nothing splits. The planes of layers with effects, a track matte or layer
+    /// nothing splits. The planes of layers with masks, effects, a track matte or layer
     /// styles and of mattes are drawn into one picture first
     /// ([`Self::parts_in_the_comp`]), and so are those that change in the shutter's time.
     #[inline(never)]
@@ -2477,7 +2560,9 @@ impl Builder<'_, '_> {
             {
                 continue;
             }
-            if let Some(p) = self.planes(layer) {
+            if let Some(p) = self.planes(layer)
+                && MaskStack::new(&layer.masks).is_none()
+            {
                 planes.push((index, p));
             }
         }
@@ -2506,17 +2591,12 @@ impl Builder<'_, '_> {
     }
 
     /// The planes the content of `layer` is drawn as: the characters of Per-character 3D text.
-    /// Masked and extruded layers stay one flat plane.
+    /// Extruded layers stay one flat plane.
     fn planes(&mut self, layer: &RenderLayer) -> Option<Arc<[crate::source::ContentPlane]>> {
         let LayerContent::Custom(content) = &layer.content else {
             return None;
         };
-        let masked = |m: &RenderMask| m.mode != crate::blend::MaskMode::None;
-        if layer.matrix_3d.is_none()
-            || layer.adjustment
-            || layer.extrusion > 0.0
-            || layer.masks.iter().any(masked)
-        {
+        if layer.matrix_3d.is_none() || layer.adjustment || layer.extrusion > 0.0 {
             return None;
         }
         self.sources.planes(content).filter(|p| !p.is_empty())
@@ -2531,16 +2611,25 @@ impl Builder<'_, '_> {
             && layer.extrusion <= 0.0
     }
 
+    /// Whether the characters of Per-character 3D text `layer` are drawn as they are at each
+    /// of the shutter's times: they change, or the masks over them move with the layer.
+    fn exposed(&mut self, layer: &RenderLayer) -> bool {
+        let moves = self.native_motion_blur && !layer.motion_samples.is_empty();
+        self.changes(layer)
+            || moves && MaskStack::new(&layer.masks).is_some() && self.planes(layer).is_some()
+    }
+
     /// `layer` alone as it is at each of the shutter's times, each with its part of the
-    /// light ([`Self::changes`]).
+    /// light ([`Self::exposed`]).
     fn exposures(comp: &RenderComp, layer: &RenderLayer) -> Vec<RenderLayer> {
         let (contents, places) = (&layer.content_samples, &layer.motion_samples);
         let n = contents.len().max(places.len());
         let camera = comp.view_camera();
         let one = |k: usize| {
             let place = places.get(k * places.len() / n);
+            let content = contents.get(k * contents.len() / n);
             let mut out = RenderLayer {
-                content: contents[k * contents.len() / n].clone(),
+                content: content.unwrap_or(&layer.content).clone(),
                 content_samples: Arc::default(),
                 motion_samples: Arc::default(),
                 transform: place.map_or(layer.transform, |s| s.transform),
@@ -2621,11 +2710,15 @@ impl Builder<'_, '_> {
     /// in `comp`: what its effects, matte and layer styles get (AE runs them on the
     /// characters where they are in the composition).
     fn parts_in_the_comp(&mut self, comp: &RenderComp, layer: &RenderLayer) -> Option<RenderComp> {
-        let parts: Vec<RenderLayer> = if self.changes(layer) {
+        let parts: Vec<RenderLayer> = if self.exposed(layer) {
             self.while_open(comp, layer)
         } else {
             let planes = self.planes(layer)?;
-            let plain = plain(layer);
+            // (The masks go on all of them together, in `Self::vector_input`.)
+            let plain = RenderLayer {
+                masks: Vec::new(),
+                ..plain(layer)
+            };
             planes.iter().map(|part| plane(&plain, part)).collect()
         };
         let mut alone = comp.clone();
@@ -2693,6 +2786,87 @@ impl Builder<'_, '_> {
             self.plan_composite(comp, first_layer, rect, scale, depth, cacheable, drawn_only);
         (self.entire, self.reach, self.measured) = (entire, reach, measured);
         node
+    }
+
+    /// [`Self::composite_from`] of a comp that others in this frame may want as well, planned
+    /// once for all of them: without that a stack of adjustment layers whose effects read
+    /// another time plans what is below them twice as often for each layer more. `kept`: the
+    /// comp, where nothing else is sure to hold it.
+    #[allow(clippy::too_many_arguments)]
+    fn composited(
+        &mut self,
+        comp: &RenderComp,
+        kept: Option<&Arc<RenderComp>>,
+        first_layer: usize,
+        rect: IRect,
+        scale: f64,
+        depth: usize,
+        cacheable: bool,
+    ) -> Result<NodeId, RenderError> {
+        let stays = |b: &Self| {
+            let other = |(_, c): &(OtherComp, Option<Arc<RenderComp>>)| {
+                c.as_deref().is_some_and(|c| std::ptr::eq(c, comp))
+            };
+            kept.is_some_and(|k| std::ptr::eq(&**k, comp))
+                || std::ptr::eq(b.root, comp)
+                || b.others.iter().any(other)
+        };
+        // (What is planned up to an effect, or for a matte, ends elsewhere.)
+        if !stays(self) || self.until.is_some() || self.cut.is_some() {
+            return self.composite_from(comp, first_layer, rect, scale, depth, cacheable, false);
+        }
+        let of = Composited {
+            comp,
+            first_layer,
+            rect,
+            scale: scale.to_bits(),
+            depth,
+            cacheable,
+            gentle: self.gentle,
+            native_motion_blur: self.native_motion_blur,
+            skip_effects_of: self.skip_effects_of.clone(),
+            resolving: self.resolving.clone(),
+        };
+        let before = self.told();
+        let (node, told) = match self.composites.get(&of) {
+            Some((node, told, _)) => (*node, *told),
+            None => {
+                self.tell(Told::default());
+                let node =
+                    self.composite_from(comp, first_layer, rect, scale, depth, cacheable, false);
+                let told = self.told();
+                // (Planning it may have let the comp go.)
+                if let Ok(node) = node
+                    && stays(self)
+                {
+                    self.composites.insert(of, (node, told, kept.cloned()));
+                }
+                (node.inspect_err(|_| self.tell(before))?, told)
+            }
+        };
+        self.tell(Told {
+            time_dependent: before.time_dependent | told.time_dependent,
+            traced: before.traced | told.traced,
+            incomplete: before.incomplete | told.incomplete,
+            later: before.later | told.later,
+        });
+        Ok(node)
+    }
+
+    fn told(&self) -> Told {
+        Told {
+            time_dependent: self.time_dependent,
+            traced: self.traced,
+            incomplete: self.incomplete,
+            later: self.later,
+        }
+    }
+
+    fn tell(&mut self, told: Told) {
+        self.time_dependent = told.time_dependent;
+        self.traced = told.traced;
+        self.incomplete = told.incomplete;
+        self.later = told.later;
     }
 
     /// `plan` with [`Self::gentle`] set to `gentle`, unless it is off.
@@ -3322,7 +3496,8 @@ impl Builder<'_, '_> {
                 (plate, op.bounds)
             })
             .unzip();
-        let order = draw_order(&plates, &bounds, camera.eye(), camera.direction());
+        let advanced = (planned.iter()).any(|(i, _)| comp.layers[*i].material.advanced);
+        let order = draw_order(&plates, &bounds, &View::of(&camera, advanced));
         let clips = |fragment: &crate::three_d::Fragment| {
             let mut clips = fragment.clips.clone();
             if !clips.is_empty()
@@ -3870,6 +4045,30 @@ impl Builder<'_, '_> {
         }))
     }
 
+    /// `input`, the characters of Per-character 3D text where they are in the composition,
+    /// under the masks of `layer`: these stay in the layer's plane and cut what is seen
+    /// through them, however far before or behind it a character is (AE 26.2.1).
+    fn masked_where_seen(
+        &mut self,
+        comp: &RenderComp,
+        layer: &RenderLayer,
+        input: NodeId,
+        roi: IRect,
+        scale: f64,
+    ) -> NodeId {
+        let mut masks = layer.masks.clone();
+        project_masks(&vector_placement(comp, layer), masks.iter_mut());
+        let Some(stack) = MaskStack::new(&masks) else {
+            return input;
+        };
+        let content = roi.to_rect().transformed_bounds(&scale_affine(scale));
+        let mask = self.mask(layer, &stack, roi, scale, true, content, 1.0);
+        match self.masked(layer, OpInput::Image(input), mask, roi, scale, content) {
+            OpInput::Image(node) => node,
+            OpInput::Solid { .. } => input,
+        }
+    }
+
     /// Make the input of the first effect, including masks, sampled motion
     /// and camera projection. Keep opacity, the matte, blending and styles on
     /// the final draw. An empty draw still supplies a transparent canvas:
@@ -3884,7 +4083,13 @@ impl Builder<'_, '_> {
     ) -> Result<NodeId, RenderError> {
         let layer = &comp.layers[index];
         if let Some(parts) = self.parts_in_the_comp(comp, layer) {
-            return self.composite(&parts, roi, scale, depth + 1, true);
+            let input = self.composite(&parts, roi, scale, depth + 1, true)?;
+            // (Drawn as it is at several times, each of those has its masks already.)
+            return Ok(if self.exposed(layer) {
+                input
+            } else {
+                self.masked_where_seen(comp, layer, input, roi, scale)
+            });
         }
         let mut op = self.plan_layer(
             comp,
@@ -4358,7 +4563,7 @@ impl Builder<'_, '_> {
         let masked_later = masks.is_some()
             && vector_transform.is_none()
             && placed_masks.is_none()
-            && layer.effect_masks.is_empty();
+            && layer.effect_limits.is_empty();
         let masked_after = around.filter(|&last| {
             support.is_some() && masked_later && effects[..=last].iter().all(same_alpha)
         });
@@ -4410,6 +4615,7 @@ impl Builder<'_, '_> {
             let facts = self.comp_facts(&**effect, &comp.path);
             let params = EffectParams {
                 comp_layers: table.as_deref().unwrap_or(&[]),
+                comp_table: table.as_ref(),
                 parameter_keys: &keys,
                 document,
                 comp: facts.as_deref(),
@@ -4598,6 +4804,7 @@ impl Builder<'_, '_> {
             let facts = self.comp_facts(&**effect, &comp.path);
             let params = EffectParams {
                 comp_layers: table.as_deref().unwrap_or(&[]),
+                comp_table: table.as_ref(),
                 parameter_keys: &keys,
                 document,
                 comp: facts.as_deref(),
@@ -4661,7 +4868,7 @@ impl Builder<'_, '_> {
         // (One that starts or ends inside a texel leaves it partly transparent.)
         let whole = |size: f64| size % scale == 0.0;
         let masked_first = mask.is_some() && masked_after.is_none();
-        let bare = has_effects && !masked_first && layer.effect_masks.is_empty();
+        let bare = has_effects && !masked_first && layer.effect_limits.is_empty();
         let mut opaque = bare
             && match (&content, &layer.content) {
                 (Content::Source(s, _), LayerContent::Footage(f)) => {
@@ -4764,7 +4971,7 @@ impl Builder<'_, '_> {
                     let whole = matches!(&placement, Placement::Affine(t) if whole_texels(t, scale).is_some());
                     let gentle = whole && effects.iter().all(|(e, _)| e.is_gentle());
                     self.gently(gentle, |b| {
-                        b.composite(&nested, roi, scale, depth + 1, true)
+                        b.composited(&nested, Some(&nested), 0, roi, scale, depth + 1, true)
                     })?
                 }
             }),
@@ -4875,7 +5082,7 @@ impl Builder<'_, '_> {
             cut,
         });
         let frames = frame.along(&effects, self.software, |e| {
-            layer.effect_masks.iter().any(|(on, _)| on == e)
+            layer.effect_limits.iter().any(|l| l.effect == *e)
         });
         for (i, (effect, instance)) in effects.into_iter().enumerate() {
             let OpInput::Image(input_id) = input else {
@@ -5682,9 +5889,9 @@ impl Builder<'_, '_> {
     }
 
     /// What each effect of adjustment layer `layer` has to cover for the pixels
-    /// of `canvas`: `[i]` is the input of effect `i`, the last one `canvas`. And all that
-    /// effect `i` sees where that is less than the comp
-    /// ([`Effect::sees_only_what_it_draws`]).
+    /// of `canvas`: `[i]` is the input of effect `i`, the last one `canvas`. And all there is
+    /// for effect `i`, how much that is as it is told ([`Effect::goes_by_all`]), and whether
+    /// it sees no more than what is drawn of it ([`Effect::sees_only_what_it_draws`]).
     fn adjustment_regions(
         &mut self,
         comp: &RenderComp,
@@ -5692,7 +5899,7 @@ impl Builder<'_, '_> {
         effects: &[(Arc<dyn Effect>, RenderEffect)],
         canvas: IRect,
         scale: f64,
-    ) -> (EffectFrame, Vec<IRect>, Vec<Option<IRect>>) {
+    ) -> (EffectFrame, Vec<IRect>, Vec<(IRect, IRect, bool)>) {
         let comp_px = comp.rect();
         let domain = units(&comp_px, scale);
         let frame = EffectFrame {
@@ -5731,6 +5938,51 @@ impl Builder<'_, '_> {
             shutter: comp.shutter,
             motion_blur: !layer.motion_samples.is_empty(),
         };
+        // What each effect is told, but for its input.
+        let mut told = Vec::with_capacity(effects.len());
+        for (effect, instance) in effects {
+            let table = effect
+                .uses_comp_layers()
+                .then(|| self.scene_for(comp, effect.as_ref()));
+            let (keys, document) = self.effect_keys(&**effect, instance);
+            let facts = self.comp_facts(&**effect, &comp.path);
+            let params = EffectParams {
+                comp_layers: table.as_deref().unwrap_or(&[]),
+                comp_table: table.as_ref(),
+                parameter_keys: &keys,
+                document,
+                comp: facts.as_deref(),
+                input_all: Some(domain),
+                ..frame.params(instance)
+            };
+            let paths = effect_paths(&**effect, &params, comp, layer);
+            // Transform's motion blur reaches wherever its shutter samples go.
+            let samples = self.parameter_samples(&**effect, instance, &frame, &params);
+            told.push((table, keys, document, facts, paths, samples));
+        }
+        let params = |i: usize, all: IRect| {
+            let (table, keys, document, facts, paths, samples) = &told[i];
+            EffectParams {
+                comp_layers: table.as_deref().unwrap_or(&[]),
+                comp_table: table.as_ref(),
+                parameter_keys: keys,
+                document: *document,
+                comp: facts.as_deref(),
+                input_all: Some(all),
+                mask_paths: paths,
+                parameter_samples: samples,
+                ..frame.params(&effects[i].1)
+            }
+        };
+        // What there is for each of them: of the backdrop as much as the comp, and what one
+        // draws beyond that is there for the next (AE 26.2.1: tiles put around the picture
+        // and then moved). It is never less than the comp: a picture that was moved has
+        // transparent pixels beside it, not an edge.
+        let mut alls = vec![domain];
+        for (i, (effect, _)) in effects.iter().enumerate() {
+            let all = alls[i];
+            alls.push(all.union(&effect.output_bounds(&params(i, all), all)));
+        }
         // Needed regions, backwards from the canvas through the effects.
         let mut rois = vec![canvas; effects.len() + 1];
         let only = |i: usize| effects[i].0.sees_only_what_it_draws(&effects[i].1);
@@ -5738,37 +5990,74 @@ impl Builder<'_, '_> {
             true => self.adjusted_box(layer, domain, scale),
             false => domain,
         };
-        let mut sees = vec![None; effects.len()];
+        // Of what one draws beyond the comp only so much is made as the ones after it can show in
+        // the comp: tiles of ten times its size are not there for a picture that shakes.
+        let [wide_by, high_by] = [domain.width() as i32, domain.height() as i32];
+        let around = |part: i32| {
+            let [x, y] = [wide_by / part, high_by / part];
+            IRect::new(domain.x0 - x, domain.y0 - y, domain.x1 + x, domain.y1 + y)
+        };
+        if let Some(last) = alls.last_mut() {
+            *last = domain;
+        }
+        let there = alls.clone();
+        let mut told = alls.clone();
+        // What the effects after one need of it for the whole comp, whatever part is drawn now.
+        let mut reach = domain;
         for i in (0..effects.len()).rev() {
             let effect = &effects[i].0;
-            sees[i] = only(i).then_some(asked);
-            let all = sees[i].unwrap_or(domain);
-            let table = effect
-                .uses_comp_layers()
-                .then(|| self.scene_for(comp, effect.as_ref()));
-            let (keys, document) = self.effect_keys(&*effects[i].0, &effects[i].1);
-            let facts = self.comp_facts(&*effects[i].0, &comp.path);
-            let params = EffectParams {
-                comp_layers: table.as_deref().unwrap_or(&[]),
-                parameter_keys: &keys,
-                document,
-                comp: facts.as_deref(),
-                input_all: Some(all),
-                ..frame.params(&effects[i].1)
-            };
-            let paths = effect_paths(&*effects[i].0, &params, comp, layer);
-            let params = EffectParams {
-                mask_paths: &paths,
-                ..params
-            };
-            if effects[i].0.full_surface() {
-                rois[i + 1] = domain;
+            let all = alls[i];
+            let wide = all.intersect(&around(1));
+            let of = if effect.goes_by_all() { all } else { wide };
+            let needs = |output| effect.required_input(&params(i, of), output, wide);
+            let for_one = (all != domain).then(|| {
+                let [x, y] = [domain.x0 + wide_by / 2, domain.y0 + high_by / 2];
+                needs(IRect::new(x, y, x + 1, y + 1))
+            });
+            // What one draws may depend on how much of it is drawn at once, and the ones after
+            // it need another part in each frame of a picture that shakes: it is the same part
+            // in all of them then, a quarter of the comp more on each side. So it is with one
+            // that measures the picture: for a single pixel it wants the comp, no more, no less.
+            let steady = |all: IRect| domain.union(&around(4).intersect(&all));
+            let measures = for_one == Some(domain) && !effect.goes_by_all();
+            if (effect.full_surface() || measures) && alls[i + 1] != domain {
+                alls[i + 1] = steady(there[i + 1]);
+                if !effects[i + 1].0.goes_by_all() {
+                    told[i + 1] = alls[i + 1];
+                }
+                rois[i + 1] = alls[i + 1];
+            } else if effect.full_surface() {
+                rois[i + 1] = alls[i + 1];
             }
-            rois[i] = effects[i].0.required_input(&params, rois[i + 1], all);
-            if sees[i].is_none() && asked != domain {
-                asked = effects[i].0.required_input(&params, asked, domain);
+            if only(i) {
+                alls[i] = match asked == domain {
+                    true => domain.union(&reach.intersect(&all)),
+                    false => asked,
+                };
+            } else if all != domain {
+                let shown = effect
+                    .shown_input(&params(i, all), reach)
+                    .or_else(|| (for_one != Some(wide)).then(|| needs(reach)));
+                // One that wants all there is for a single pixel does not say how far it
+                // reaches.
+                alls[i] = match shown.filter(|_| !effect.full_surface() && !measures) {
+                    Some(shown) => domain.union(&shown.intersect(&wide)),
+                    None => steady(all),
+                };
+            }
+            if !effect.goes_by_all() {
+                told[i] = alls[i];
+            }
+            let params = params(i, told[i]);
+            rois[i] = effect.required_input(&params, rois[i + 1], alls[i]);
+            reach = effect.required_input(&params, reach, alls[i]);
+            if !only(i) && asked != domain {
+                asked = effect.required_input(&params, asked, alls[i]);
             }
         }
+        let sees = (0..effects.len())
+            .map(|i| (alls[i], told[i], only(i)))
+            .collect();
         (frame, rois, sees)
     }
 
@@ -5851,7 +6140,7 @@ impl Builder<'_, '_> {
                 let drawn = drawn.inflate(1).intersect(&domain);
                 let less = !self.entire && !self.measured && !drawn.is_empty();
                 let ink = less.then_some(drawn);
-                let inputs: Vec<IRect> = sees.iter().map(|s| s.unwrap_or(domain)).collect();
+                let inputs: Vec<IRect> = sees.iter().map(|(all, ..)| *all).collect();
                 let inputs = [&inputs[..]; 2];
                 let (ink, _) = self.cut_effects(
                     comp, layer, &effects, &frame, inputs, needed, ink, &mut rois,
@@ -5893,7 +6182,7 @@ impl Builder<'_, '_> {
             cacheable: false,
         });
         let mut over = base;
-        let mut opaque = opaque && layer.effect_masks.is_empty() && canvas.contains(&base_rect);
+        let mut opaque = opaque && layer.effect_limits.is_empty() && canvas.contains(&base_rect);
         let mut kept = KeptColors::new(&effects, &frame);
         if let Some(last) = kept.last.filter(|_| !opaque)
             && let Some(put_back) = {
@@ -5906,16 +6195,17 @@ impl Builder<'_, '_> {
             kept.masked(kept.colors.is_some());
         }
         let frames = frame.along(&effects, self.software, |e| {
-            layer.effect_masks.iter().any(|(on, _)| on == e)
+            layer.effect_limits.iter().any(|l| l.effect == *e)
         });
         for (i, (effect, instance)) in effects.into_iter().enumerate() {
-            if let Some(all) = sees[i] {
+            let (all, told, only) = sees[i];
+            if only {
                 over = self.cut_out(layer, over, all, scale);
                 opaque = opaque && all == domain;
             }
             let frame = EffectFrame {
                 input_opaque: opaque,
-                input_all: Some(sees[i].unwrap_or(domain)),
+                input_all: Some(told),
                 ..frames[i]
             };
             opaque = opaque && self.still_opaque(&*effect, &instance, &frame, over);
@@ -6205,7 +6495,7 @@ impl Builder<'_, '_> {
             effect: put_back.def().match_name.clone(),
             enabled: true,
             params: opaque
-                .then_some((1, bae_model::Value::Bool(true)))
+                .then_some((1, Value::Bool(true)))
                 .into_iter()
                 .collect(),
         };
@@ -6261,18 +6551,8 @@ impl Builder<'_, '_> {
             ..frame
         };
         let (parameter_keys, document) = self.effect_keys(&*effect, &instance);
-        // Effects may vary with time on their own (noise evolution, wiggle);
-        // the others render the same picture at every time their parameters
-        // and input stay the same (one cached image for all those frames).
-        let (varies, own) = effect.kept_by(&EffectParams {
-            parameter_keys: &parameter_keys,
-            document,
-            ..frame.params(&instance)
-        });
-        frame.hash_into(varies, &mut h);
-        own.hash(&mut h);
         instance.path.hash(&mut h);
-        crate::input::hash_value(&bae_model::Value::String(instance.effect.clone()), &mut h);
+        crate::input::hash_value(&Value::String(instance.effect.clone()), &mut h);
         for (id, value) in &instance.params {
             id.hash(&mut h);
             crate::input::hash_value(value, &mut h);
@@ -6305,7 +6585,7 @@ impl Builder<'_, '_> {
             .uses_comp_layers()
             .then(|| self.scene_for(comp, effect.as_ref()));
         if let Some(table) = &comp_layers {
-            hash_scene_layers(table, &mut h);
+            self.table_hash(table).hash(&mut h);
         }
         let comp_facts = self.comp_facts(&*effect, &comp.path);
         if let Some(facts) = &comp_facts {
@@ -6313,6 +6593,7 @@ impl Builder<'_, '_> {
         }
         let params = EffectParams {
             comp_layers: comp_layers.as_deref().unwrap_or(&[]),
+            comp_table: comp_layers.as_ref(),
             comp: comp_facts.as_deref(),
             ..params
         };
@@ -6357,6 +6638,7 @@ impl Builder<'_, '_> {
                 v.to_bits().hash(&mut h);
             }
             crate::input::hash_camera(&comp.camera, &mut h);
+            crate::input::hash_camera(&comp.default_camera, &mut h);
             if let Some(light) = &layer_light {
                 crate::input::hash_light(light, &mut h);
             }
@@ -6364,6 +6646,7 @@ impl Builder<'_, '_> {
                 projection,
                 light,
                 camera: comp.camera,
+                default_camera: comp.default_camera,
                 size: [comp.width, comp.height],
                 placement: layer.transform,
                 layer_light,
@@ -6412,6 +6695,13 @@ impl Builder<'_, '_> {
             ..params
         };
         let dependencies = effect.layer_dependencies(&with_scene);
+        // Effects may vary with time on their own (noise evolution, wiggle);
+        // the others render the same picture at every time their parameters
+        // and input stay the same (one cached image for all those frames).
+        // (A plug-in is asked, which has to be told all of this.)
+        let (varies, own) = effect.kept_by(&with_scene);
+        frame.hash_into(varies, &mut h);
+        own.hash(&mut h);
         let region = (dependencies.len() == 1 && effect.accepts_aligned_layer_roi())
             .then_some((frame.layer_bounds, rect));
         let mut aligned_layer_roi = false;
@@ -6532,7 +6822,7 @@ impl Builder<'_, '_> {
             } else {
                 self.time_dependent |= counts;
                 match self.frames.as_mut() {
-                    Some(frames) if scene.is_some() => match frames.comp_at(&comp.path, time)? {
+                    Some(_) if scene.is_some() => match self.then(&comp.path, time, None)? {
                         Some(then) => {
                             // (What a frame reads of other times is not told of the layers.)
                             let tells = asks_of_layers && !counts;
@@ -6579,8 +6869,13 @@ impl Builder<'_, '_> {
                 }
             }
         }
+        let moments = self.moments(comp, layer, &*effect, &params, &mut h)?;
+        let masks_move = !paths.is_empty()
+            && effect.uses_comp_layers()
+            && (self.frames.as_ref()).is_some_and(|f| paths.iter().any(|m| f.moves(&m.path)));
         let samples = (!paths.is_empty()
             || !history.is_empty()
+            || !moments.is_empty()
             || !parameter_samples.is_empty()
             || !tracks.is_empty()
             || !ahead.is_empty()
@@ -6591,6 +6886,8 @@ impl Builder<'_, '_> {
                     paths,
                     history,
                     history_at,
+                    moments,
+                    masks_move,
                     parameter_samples,
                     parameter_keys,
                     document,
@@ -6599,13 +6896,13 @@ impl Builder<'_, '_> {
                     starts: layers.len() - read,
                 })
             });
-        let limit = layer
-            .effect_masks
-            .iter()
-            .find(|(effect, _)| *effect == instance.path)
-            .map(|(_, mask)| RenderMask {
+        let limit = (layer.effect_limits.iter()).find(|limit| limit.effect == instance.path);
+        let opacity = limit.map_or(1.0, |limit| limit.opacity);
+        let limit = limit
+            .and_then(|limit| limit.mask.clone())
+            .map(|mask| RenderMask {
                 mode: crate::blend::MaskMode::Add,
-                ..mask.clone()
+                ..mask
             });
         let settings = h.finish();
         rect.hash(&mut h);
@@ -6647,45 +6944,56 @@ impl Builder<'_, '_> {
         });
         // Compositing Options > Masks: the effect's result inside the mask,
         // its input outside (AE 26.2.1, tests/aep t30).
-        let Some(mut limit) = limit else {
-            return Ok(node);
+        let inside = limit.and_then(|mut limit| {
+            let limit = std::slice::from_mut(&mut limit);
+            self.coverage(comp, layer, limit, frame.layer_bounds, scale)
+        });
+        let node = match inside {
+            Some(inside) => self.over_input(layer, input, node, MixCoverage::Alpha(inside)),
+            None => node,
         };
-        let Some(coverage) = self.coverage(
-            comp,
-            layer,
-            std::slice::from_mut(&mut limit),
-            frame.layer_bounds,
-            scale,
-        ) else {
+        // Effect Opacity: that much of the result, the input for the rest (AE 26.2.1,
+        // tests/aep effect_opacity).
+        if opacity >= 1.0 {
             return Ok(node);
-        };
-        let base_rect = self.nodes[input.index()].rect;
-        let mix_rect = IRect::new(
-            rect.x0.min(base_rect.x0),
-            rect.y0.min(base_rect.y0),
-            rect.x1.max(base_rect.x1),
-            rect.y1.max(base_rect.y1),
+        }
+        Ok(self.over_input(layer, input, node, MixCoverage::Weight(opacity)))
+    }
+
+    /// What an effect of `layer` made of `input`, as much of it as `coverage` says over it.
+    fn over_input(
+        &mut self,
+        layer: &RenderLayer,
+        input: NodeId,
+        node: NodeId,
+        coverage: MixCoverage,
+    ) -> NodeId {
+        let of = |id: NodeId| &self.nodes[id.index()];
+        let (base, over) = (of(input), of(node));
+        let rect = IRect::new(
+            over.rect.x0.min(base.rect.x0),
+            over.rect.y0.min(base.rect.y0),
+            over.rect.x1.max(base.rect.x1),
+            over.rect.y1.max(base.rect.y1),
         );
-        let key = hash_of(&(
-            "effect mask mix",
-            self.nodes[input.index()].key,
-            self.nodes[node.index()].key,
-            self.nodes[coverage.index()].key,
-            mix_rect,
-        ));
-        Ok(self.push(Node {
+        let covers = match coverage {
+            MixCoverage::Alpha(id) => (Some(of(id).key), 0),
+            MixCoverage::Weight(weight) => (None, weight.to_bits()),
+        };
+        let key = hash_of(&("effect mask mix", base.key, over.key, covers, rect));
+        self.push(Node {
+            pixel_scale: over.pixel_scale,
             kind: NodeKind::Mix(MixNode {
                 layer: layer.path.clone(),
                 base: input,
                 over: node,
                 alpha: None,
-                coverage: MixCoverage::Alpha(coverage),
+                coverage,
             }),
-            rect: mix_rect,
-            pixel_scale: scale,
+            rect,
             key,
             cacheable: false,
-        }))
+        })
     }
 
     /// How many pictures of a layer an effect may ask for at once: they show
@@ -6711,10 +7019,10 @@ impl Builder<'_, '_> {
         let Some(drawing) = self.drawing.clone().filter(|d| d.layer == layer.path) else {
             return Ok(None);
         };
-        let Some(frames) = self.frames.as_mut() else {
+        if self.frames.is_none() {
             return Ok(None);
-        };
-        let Some(then) = frames.comp_at(&comp.path, time)? else {
+        }
+        let Some(then) = self.then(&comp.path, time, None)? else {
             return Ok(Some(None));
         };
         let index = then.layers.iter().position(|l| l.path == layer.path);
@@ -6747,6 +7055,70 @@ impl Builder<'_, '_> {
         self.reach = reach;
         planned?;
         Ok(Some(until.and_then(|(_, gets)| gets)))
+    }
+
+    /// The comp `path` at `time`, which many effects of a frame may read: evaluated once.
+    /// `beyond`: with this layer going on outside its in and out points.
+    fn then(
+        &mut self,
+        path: &PrimPath,
+        time: Time,
+        beyond: Option<&PrimPath>,
+    ) -> Result<Option<Arc<RenderComp>>, RenderError> {
+        let Some(frames) = self.frames.as_mut() else {
+            return Ok(None);
+        };
+        let same =
+            |(of, _): &(OtherComp, _)| of.1 == time && of.0 == *path && of.2.as_ref() == beyond;
+        if let Some(at) = self.others.iter().rposition(same) {
+            self.others[at..].rotate_left(1);
+            return Ok(self.others.last().and_then(|(_, comp)| comp.clone()));
+        }
+        let comp = match beyond {
+            Some(layer) => frames.comp_beyond(path, time, layer)?,
+            None => frames.comp_at(path, time)?,
+        };
+        let comp = comp.map(Arc::new);
+        if self.others.len() == OTHERS_KEPT {
+            let (_, gone) = self.others.remove(0);
+            // (Another comp may come to be where it was.)
+            if let Some(gone) = gone {
+                (self.composites).retain(|of, _| !std::ptr::eq(of.comp, &*gone));
+            }
+        }
+        let of = (path.clone(), time, beyond.cloned());
+        self.others.push((of, comp.clone()));
+        Ok(comp)
+    }
+
+    /// `comp` at the time of `dep`, as an effect that reads that layer has it: its own layer
+    /// goes on outside its in and out points.
+    fn comp_for(
+        &mut self,
+        dep: &LayerDependency,
+        comp: &RenderComp,
+    ) -> Result<Option<Arc<RenderComp>>, RenderError> {
+        let time = dep.time;
+        let own = matches!(dep.stage, LayerStage::BeforeEffect { .. });
+        if !own {
+            return self.then(&comp.path, time, None);
+        }
+        // Within them it is as in the whole comp. That is taken where it is there already, and
+        // for an adjustment layer, which is all that is below it.
+        let layer = comp.layers.iter().find(|l| l.path == dep.layer);
+        let within = layer.is_some_and(|l| l.in_point <= time && time < l.out_point);
+        let whole = |(of, _): &(OtherComp, _)| of.1 == time && of.0 == comp.path && of.2.is_none();
+        if within && (layer.is_some_and(|l| l.adjustment) || self.others.iter().any(whole)) {
+            let then = self.then(&comp.path, time, None)?;
+            let shows = |then: &Arc<RenderComp>| {
+                let mut layers = then.layers.iter();
+                layers.any(|l| l.path == dep.layer && l.active)
+            };
+            if then.as_ref().is_some_and(shows) {
+                return Ok(then);
+            }
+        }
+        self.then(&comp.path, time, Some(&dep.layer))
     }
 
     /// The image `dep` asks for: the layer at that comp time (another frame
@@ -6796,9 +7168,9 @@ impl Builder<'_, '_> {
                 let mut layers = comp.layers.iter();
                 layers.any(|l| l.path == dep.layer && !l.active)
             };
-            let found = match self.frames.as_mut() {
-                Some(frames) if over => frames.comp_beyond(&comp.path, dep.time, &dep.layer)?,
-                _ => None,
+            let found = match over {
+                true => self.then(&comp.path, dep.time, Some(&dep.layer))?,
+                false => None,
             };
             match found {
                 Some(found) => {
@@ -6808,10 +7180,7 @@ impl Builder<'_, '_> {
                 None => comp,
             }
         } else {
-            let found = match self.frames.as_mut() {
-                Some(frames) => dep.comp_from(&mut **frames, &comp.path)?,
-                None => None,
-            };
+            let found = self.comp_for(dep, comp)?;
             let Some(found) = found else {
                 self.warn(format!(
                     "{}: other frames are not available here",
@@ -6849,9 +7218,28 @@ impl Builder<'_, '_> {
             };
             layer = &read;
         }
+        let null;
+        if by.is_some()
+            && let Some(content) = &layer.read_as
+        {
+            null = RenderLayer {
+                content: (**content).clone(),
+                ..layer.clone()
+            };
+            layer = &null;
+        }
+        // An adjustment layer set to itself is what is below it, whatever the menu says
+        // (AE 26.2.1).
+        let below = by == Some(&dep.layer)
+            && layer.adjustment
+            && matches!(
+                dep.stage,
+                LayerStage::Source | LayerStage::Masks | LayerStage::EffectsAndMasks
+            );
         // Resolve Essential Properties first. A matching crop then shares the
         // ordinary precomp node, even when a different layer requested it.
         if let Some((bounds, roi)) = region
+            && !below
             && dep.stage == LayerStage::Source
             && let LayerContent::Comp(nested) = &layer.content
             && scale == 1.0
@@ -6860,7 +7248,7 @@ impl Builder<'_, '_> {
             && bounds.contains(&roi)
             && !roi.is_empty()
         {
-            let id = self.composite(nested, roi, scale, depth + 1, true)?;
+            let id = self.composited(nested, Some(nested), 0, roi, scale, depth + 1, true)?;
             return Ok(Some((id, true)));
         }
         // (An adjustment layer is what is below it, while it is there.)
@@ -6871,8 +7259,24 @@ impl Builder<'_, '_> {
             return Ok(None);
         }
         let mut stage = dep.stage.clone();
+        if below {
+            let Some(first) = layer.effects.first() else {
+                return Ok(None);
+            };
+            stage = LayerStage::BeforeEffect {
+                effect: first.path.clone(),
+                native_motion_blur: true,
+            };
+        } else if stage == LayerStage::EffectsAndMasks && by.is_some() && layer.adjustment {
+            // Its effects are for what is below it (AE 26.2.1).
+            stage = LayerStage::Masks;
+        }
         let whole = matches!(stage, LayerStage::EffectsAndMasks | LayerStage::Rendered);
-        if whole && self.resolving.contains(&dep.layer) {
+        // The effect's own layer, or one that reads that back with its effects, comes
+        // without effects, from whichever of them the loop is looked at (AE 26.2.1).
+        let looped = stage == LayerStage::EffectsAndMasks
+            && by.is_some_and(|by| reads(&at.layers, &dep.layer, by));
+        if whole && (looped || self.resolving.contains(&dep.layer)) {
             self.warn(format!(
                 "{}: circular layer reference, using the layer with its masks",
                 dep.layer
@@ -6940,13 +7344,13 @@ impl Builder<'_, '_> {
             let rect = comp.rect();
             (
                 rect,
-                self.composite_from(
+                self.composited(
                     comp,
+                    None,
                     index + 1,
                     units(&rect, scale),
                     scale,
                     depth + 1,
-                    false,
                     false,
                 )?,
             )
@@ -6991,7 +7395,9 @@ impl Builder<'_, '_> {
                         b.effect_source(layer, &source, time, roi, scale)
                     })
                 }
-                Content::Comp(nested) => self.composite(&nested, roi, scale, depth + 1, true)?,
+                Content::Comp(nested) => {
+                    self.composited(&nested, Some(&nested), 0, roi, scale, depth + 1, true)?
+                }
             };
             (content_rect, node)
         };
@@ -7024,7 +7430,7 @@ impl Builder<'_, '_> {
             self.resolving.push(layer.path.clone());
             let mut kept = KeptColors::new(&effects, &frame);
             let frames = frame.along(&effects, self.software, |e| {
-                layer.effect_masks.iter().any(|(on, _)| on == e)
+                layer.effect_limits.iter().any(|l| l.effect == *e)
             });
             for ((effect, instance), frame) in effects.into_iter().zip(frames) {
                 let table = effect
@@ -7034,6 +7440,7 @@ impl Builder<'_, '_> {
                 let facts = self.comp_facts(&*effect, &comp.path);
                 let params = EffectParams {
                     comp_layers: table.as_deref().unwrap_or(&[]),
+                    comp_table: table.as_ref(),
                     parameter_keys: &keys,
                     document,
                     comp: facts.as_deref(),
@@ -7257,7 +7664,10 @@ impl Builder<'_, '_> {
                 Some(Content::Comp(nested.clone()))
             }
             LayerContent::Custom(custom) => match self.sources.custom(custom) {
-                Ok(source) => Some(Content::Source(source, layer.time)),
+                Ok(source) => {
+                    self.incomplete |= source.unfinished();
+                    Some(Content::Source(source, layer.time))
+                }
                 // Drawn again when it is ready (the frame is not kept).
                 Err(error) if error.is_warming_up() => {
                     self.incomplete = true;
@@ -7269,6 +7679,42 @@ impl Builder<'_, '_> {
                 }
             },
         })
+    }
+
+    /// The comp at the times the effect asks for ([`Effect::scene_times`]).
+    fn moments(
+        &mut self,
+        comp: &RenderComp,
+        layer: &RenderLayer,
+        effect: &dyn Effect,
+        params: &EffectParams<'_>,
+        h: &mut FxHasher,
+    ) -> Result<Vec<crate::effect::Moment>, RenderError> {
+        if !effect.uses_comp_layers() {
+            return Ok(Vec::new());
+        }
+        let mut moments = Vec::new();
+        for time in effect.scene_times(params) {
+            let Some(frames) = self.frames.as_mut() else {
+                break;
+            };
+            self.time_dependent = true;
+            let Some(then) = frames.comp_at(&comp.path, time)? else {
+                continue;
+            };
+            let own = then.layers.iter().find(|l| l.path == layer.path);
+            let masks = own.map_or(Vec::new(), |l| effect_paths(effect, params, &then, l));
+            let layers = self.scene_for(&then, effect);
+            time.hash(h);
+            hash_scene_layers(&layers, h);
+            masks.iter().for_each(|m| m.hash_into(h));
+            moments.push(crate::effect::Moment {
+                time,
+                layers,
+                masks,
+            });
+        }
+        Ok(moments)
     }
 
     /// An effect's own animated controls at the times it asks for
@@ -7348,6 +7794,16 @@ impl Builder<'_, '_> {
         let table: Arc<[_]> = layers.into();
         self.heard.insert(key, table.clone());
         table
+    }
+
+    /// What `table`, one of [`Self::scene_for`], says as a number: every effect that looks at
+    /// the comp asks for it. (The tables stay as long as the numbers.)
+    fn table_hash(&mut self, table: &Arc<[crate::effect::SceneLayer]>) -> u64 {
+        *(self.table_hashes.entry(table.as_ptr())).or_insert_with(|| {
+            let mut h = FxHasher::default();
+            hash_scene_layers(table, &mut h);
+            h.finish()
+        })
     }
 
     /// `comp`'s layers with their properties, for effects that read them.

@@ -304,6 +304,21 @@ impl Reader {
                 .collect()
         }
     }
+    /// How much later this stream begins than the first picture, in seconds (before it:
+    /// negative); 0 in a file without one.
+    pub fn after_picture(&self) -> f64 {
+        let begins = |s: &Stream| match s.start {
+            NOPTS => 0.0,
+            start => start as f64 * s.time_base.seconds(),
+        };
+        // SAFETY: the streams and their parameters are owned by the open input.
+        let picture = unsafe {
+            (0..(*self.fmt).count as usize)
+                .map(|i| &**(*self.fmt).streams.add(i))
+                .find(|s| s.time_base.valid() && s.params.as_ref().is_some_and(|p| p.kind == 0))
+        };
+        picture.map_or(0.0, |picture| begins(self.stream()) - begins(picture))
+    }
     fn start(&self) -> i64 {
         let t = self.stream().start;
         if t == NOPTS { 0 } else { t }
@@ -433,6 +448,18 @@ impl Image {
     pub fn frame(&self) -> &Frame {
         // SAFETY: the owner is borrowed until the last use of this reference.
         unsafe { &*self.frame }
+    }
+    /// The same picture once more.
+    pub fn again(&self) -> Result<Self, MediaError> {
+        // SAFETY: a new header with references of its own to the buffers of this one.
+        let frame = unsafe { (self.api.av_frame_clone)(self.frame) };
+        if frame.is_null() {
+            return Err(MediaError::Unsupported("frame allocation failed".into()));
+        }
+        Ok(Self {
+            api: self.api,
+            frame,
+        })
     }
     pub fn download(&mut self) -> Result<(), MediaError> {
         if matches!(self.frame().format, CUDA | VIDEOTOOLBOX) {

@@ -140,7 +140,7 @@ def functions(body):
                 size = size_expr(t[len("*mut "):])
                 if size and i < 8:
                     outs.append((i, mac, size))
-        fns.append((name, outs))
+        fns.append((name, outs, bool(m)))
     return fns
 
 
@@ -185,3 +185,20 @@ for name, version, struct, fns in suites:
     ids = ", ".join(str(index[(f[0], tuple(f[1]))]) for f in fns)
     print(f'    SuiteFns {{ name: b"{name}\\0", version: {version}, fns: &[{ids}] }},')
 print("];")
+print()
+print("/// What the bindings' functions take and give, suite by suite as in [`SUITES`].")
+print("#[cfg(test)]")
+print("pub(crate) fn shapes() -> Vec<Vec<crate::shape::Shape>> {")
+print("    use crate::shape::field;")
+print("    macro_rules! of { ($suite:ident $($f:ident)*) => { vec![$(field(|s: &ae::$suite| s.$f)),*] }; }")
+print("    vec![")
+for _, _, struct, fns in suites:
+    # (One that is no function ends what can be compared.)
+    there = []
+    for name, _, function in fns:
+        if not function:
+            break
+        there.append(name)
+    print(f"        of!({struct} {' '.join(there)}),")
+print("    ]")
+print("}")

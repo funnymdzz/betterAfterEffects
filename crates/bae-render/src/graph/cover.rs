@@ -133,7 +133,7 @@ impl Builder<'_, '_> {
             least: 0,
         };
         // In other light than the buffers' every blend reads what is below.
-        if self.blend_gamma.is_some() || region.is_empty() {
+        if self.blend_gamma.is_some() || region.is_empty() || self.whole_layers {
             return cover;
         }
         for (index, layer) in comp.layers.iter().enumerate().skip(first) {
@@ -282,21 +282,55 @@ impl Builder<'_, '_> {
         region: IRect,
         scale: f64,
     ) -> bool {
-        if self.blend_gamma.is_some() || region.is_empty() {
-            return false;
+        self.ground(comp, first, region, scale, 0).is_some()
+    }
+
+    /// The same: `None` where no layer does, else whether anything is drawn over it.
+    fn ground(
+        &mut self,
+        comp: &RenderComp,
+        first: usize,
+        region: IRect,
+        scale: f64,
+        depth: usize,
+    ) -> Option<bool> {
+        if self.blend_gamma.is_some() || region.is_empty() || depth > DEEPEST {
+            return None;
         }
+        let mut over = false;
         for layer in comp.layers.iter().skip(first).filter(|l| shows(l)) {
-            if layer.adjustment || layer.blend_mode != BlendMode::Normal {
-                return false;
-            }
-            if fills(layer)
+            if layer.adjustment {
+                // What it is given is opaque wherever it is.
+                let whole = region == units(&comp.rect(), scale);
+                (whole && self.draws_opaque(layer).is_some()).then_some(())?;
+            } else if matches!(layer.content, LayerContent::None) {
+                continue;
+            } else if !layer.blend_mode.source_over_empty() {
+                return None;
+            } else if fills(layer)
                 && let Some(at) = self.placed(layer, scale)
-                && self.opaque_part(layer, &at, region, scale, 0) == Some(region)
+                && self.opaque_part(layer, &at, region, scale, depth) == Some(region)
             {
-                return true;
+                return Some(over);
+            }
+            over = true;
+        }
+        None
+    }
+
+    /// Whether the effects of `layer` draw anything; `None` when they may not leave an opaque
+    /// picture opaque. (Those BAE does not have are left out: [`Builder::plan_effects`].)
+    fn draws_opaque(&self, layer: &RenderLayer) -> Option<bool> {
+        let mut drawn = false;
+        for e in layer.effects.iter().filter(|e| e.enabled) {
+            if let Some(fx) = self.effects.get(&e.effect)
+                && fx.renders_pixels()
+            {
+                fx.keeps_opaque(e).then_some(())?;
+                drawn = true;
             }
         }
-        false
+        Some(drawn)
     }
 
     /// Where `layer` lies, if it is a plain picture that is not turned and its
@@ -314,14 +348,7 @@ impl Builder<'_, '_> {
         {
             return None;
         }
-        let mut drawn = false;
-        for e in layer.effects.iter().filter(|e| e.enabled) {
-            let fx = self.effects.get(&e.effect)?;
-            if fx.renders_pixels() {
-                fx.keeps_opaque(e).then_some(())?;
-                drawn = true;
-            }
-        }
+        let mut drawn = self.draws_opaque(layer)?;
         let (size, opaque) = match &layer.content {
             LayerContent::Solid {
                 color,
@@ -400,12 +427,10 @@ impl Builder<'_, '_> {
             return None;
         }
         if let LayerContent::Comp(inner) = &layer.content {
-            let top = (inner.layers.iter())
-                .find(|l| shows(l) && !matches!(l.content, LayerContent::None))
-                .filter(|top| !top.adjustment && fills(top) && depth < DEEPEST)?;
             let all = units(&inner.rect(), scale);
-            let at = self.placed(top, scale)?;
-            if self.opaque_part(top, &at, all, scale, depth + 1)? != all {
+            let over = self.ground(inner, 0, all, scale, depth + 1)?;
+            // In 16 and 32 bpc it can end a bit below 1 where more is drawn over it.
+            if over && (!self.clamp || self.sixteen_bpc) {
                 return None;
             }
         }
@@ -453,7 +478,7 @@ fn fills(layer: &RenderLayer) -> bool {
         && layer.blend_mode == BlendMode::Normal
         && !layer.preserve_transparency
         && layer.track_matte.is_none()
-        && layer.effect_masks.is_empty()
+        && layer.effect_limits.is_empty()
         && MaskStack::new(&layer.masks).is_none()
 }
 
@@ -636,6 +661,9 @@ mod tests {
             if round % 3 == 0 {
                 let mut inner = stack("b");
                 inner.path = p("/comps/inner");
+                if round % 2 == 0 {
+                    inner.layers.push(solid("ground", [200, 100]));
+                }
                 comp.layers[2].content = LayerContent::Comp(Arc::new(inner));
             }
             let request = RenderRequest {
@@ -689,11 +717,13 @@ mod tests {
 
     #[test]
     fn a_layer_that_may_show_what_is_below_covers_nothing() {
-        let effect = RenderEffect {
-            path: p("/comps/main/layers/cover/effects/e"),
-            effect: "Unknown".into(),
-            enabled: true,
-            params: Vec::new(),
+        let effect = |name: &str| {
+            vec![RenderEffect {
+                path: p("/comps/main/layers/cover/effects/e"),
+                effect: name.into(),
+                enabled: true,
+                params: Vec::new(),
+            }]
         };
         type Change = Box<dyn Fn(&mut RenderLayer)>;
         let changes: [(&str, Change); 11] = [
@@ -717,10 +747,7 @@ mod tests {
                     });
                 }),
             ),
-            (
-                "effect",
-                Box::new(move |l| l.effects = vec![effect.clone()]),
-            ),
+            ("effect", Box::new(move |l| l.effects = effect("loses"))),
             (
                 "turned",
                 Box::new(|l| {
@@ -748,8 +775,9 @@ mod tests {
         }
     }
 
+    /// Most pre-comps have their ground at the bottom.
     #[test]
-    fn a_precomp_covers_when_its_top_layer_does() {
+    fn a_precomp_covers_when_one_of_its_layers_does() {
         let precomp = |layers: Vec<RenderLayer>| {
             let mut inner = comp(layers);
             inner.path = p("/comps/inner");
@@ -761,17 +789,56 @@ mod tests {
         let below = || solid("below", [50, 50]);
         let cover = || placed([200, 100], 1.0, (0.0, 0.0));
         let full = RenderRequest::full();
-        assert_eq!(
-            drawn(&comp(vec![precomp(vec![cover()]), below()]), &full),
-            ["pre"]
-        );
-        // What lies on it is drawn over it, and may not leave it fully opaque.
-        let mut hidden = solid("hidden", [20, 20]);
-        for shown in [false, true] {
-            hidden.visible = shown;
-            let layers = vec![precomp(vec![hidden.clone(), cover()]), below()];
-            assert_eq!(drawn(&comp(layers), &full).len(), if shown { 2 } else { 1 });
+        let covers = |inner: Vec<RenderLayer>, request: &RenderRequest| {
+            let layers = drawn(&comp(vec![precomp(inner), below()]), request);
+            layers == ["pre"]
+        };
+        assert!(covers(vec![cover()], &full));
+        assert!(!covers(vec![solid("small", [20, 20])], &full));
+        type Change = fn(&mut RenderLayer);
+        fn with(layer: &mut RenderLayer, effect: &str) {
+            layer.adjustment = true;
+            layer.effects = vec![RenderEffect {
+                path: p("/comps/main/layers/over/effects/e"),
+                effect: effect.into(),
+                enabled: true,
+                params: Vec::new(),
+            }];
         }
+        let changes: [(&str, Change, bool); 10] = [
+            ("a layer", |_| {}, true),
+            ("a hidden one", |l| l.visible = false, true),
+            ("half of one", |l| l.opacity = 0.5, true),
+            ("in 3D", |l| l.matrix_3d = Some(Default::default()), true),
+            ("a mode", |l| l.blend_mode = BlendMode::SoftLight, true),
+            (
+                "a hole",
+                |l| l.blend_mode = BlendMode::SilhouetteAlpha,
+                false,
+            ),
+            ("dissolved", |l| l.blend_mode = BlendMode::Dissolve, false),
+            ("graded", |l| with(l, "keeps"), true),
+            ("an effect that is not there", |l| with(l, "Unknown"), true),
+            ("an effect that may cut", |l| with(l, "loses"), false),
+        ];
+        for (name, change, want) in changes {
+            let mut over = solid("over", [20, 20]);
+            change(&mut over);
+            let deeper = precomp(vec![over.clone(), cover()]);
+            for inner in [vec![over.clone(), cover()], vec![deeper]] {
+                assert_eq!(covers(inner, &full), want, "{name}");
+            }
+            // In 16 bpc nothing may be over it: that can take a bit of its alpha.
+            let deep = RenderRequest {
+                depth: crate::BitDepth::Bpc16,
+                ..full
+            };
+            let alone = !over.visible;
+            assert_eq!(covers(vec![over, cover()], &deep), alone, "{name}");
+        }
+        // Not where the ground is smaller than the comp.
+        let short = placed([200, 99], 1.0, (0.0, 0.0));
+        assert!(!covers(vec![short], &full));
     }
 
     /// A video without alpha.

@@ -60,7 +60,7 @@ Stage ──► CompEvaluator（AnimEvaluator = 03 的 bae-anim；MockEvaluator 
 渲染：
 
 - 图层栈按 AE 的 3D 组划分（`three_d::segments`，AE-CMP-406）：相邻的 3D 图层一组，2D 图层、调整图层、带效果/蒙版/轨道遮罩的 3D 预合成把组隔开；摄像机、灯光、空对象不隔开。各段按图层顺序合成。
-- 组内按摄像机深度排序（`three_d::depth_order`）：图层都是平面四边形，用 BSP 得到逐像素准确的前后顺序；互相穿插的图层沿交线切开（AE-CMP-405），切口抗锯齿、两侧覆盖率相加为 1；共面图层按图层顺序（上面的在前）。混合模式在组内照常起作用，能看到组下面的图层（AE-CMP-407 的「组画在下面的结果上」）。
+- 组内按摄像机深度排序（`three_d::depth_order`）：图层都是平面四边形，用 BSP 得到逐像素准确的前后顺序；互相穿插的图层沿交线切开（AE-CMP-405），切口抗锯齿、两侧覆盖率相加为 1；只有完全共面的图层才按图层顺序（上面的在前），平行的两层相差再小也按远近。混合模式在组内照常起作用，能看到组下面的图层（AE-CMP-407 的「组画在下面的结果上」）。
 - 3D 图层是一次 draw：顶点阶段输出齐次坐标（w = 摄像机深度，在近平面裁剪，摄像机后面的部分不画），片元阶段用逆射影映射回图层、用局部雅可比量边缘过渡，与 2D 的采样规则一致。正对摄像机的平面按仿射画，所以 z = 0 的 3D 图层与 2D 逐像素相同。
 - 还没有：景深、折叠变换（预合成里的 3D 图层并入外层组）。
 
@@ -91,7 +91,7 @@ Stage ──► CompEvaluator（AnimEvaluator = 03 的 bae-anim；MockEvaluator 
 - 混合模式：正常、相加、相乘、滤色、叠加（与 AE 26.2.1 逐像素对照，见 `tests/ae/README.md`）；其余回退为正常并警告。8/16 bpc 截断与 32 bpc 浮点两种语义。
 - 轨道遮罩（Alpha / 亮度 × 正常 / 反转）、保留基础透明度。
 - 纹理池、帧缓存（预算 + StageEvent 精确失效）、半分辨率等降采样、ROI。
-- `bae render <工程> --comp <路径> [--frame N | --frames A-B|all] [-o out_####.png] [--format png|tiff|exr|h264|hevc|prores|prores4444] [--compression 档位] [--bits 8|16|32] [--threads N] [--resolution half] [--depth 8|16|32] [--alpha straight|premultiplied|background] [--roi X,Y,W,H] [--json]`。导出是流水线（异步回读 + 每核一个编码线程），`--json` 给出各阶段耗时；进程内用 `bae_render::export_frames`（渲染队列也用它）。
+- `bae render <工程> --comp <路径> [--frame N | --frames A-B|all] [-o out_####.png] [--format png|tiff|exr|h264|hevc|prores-proxy|prores-lt|prores422|prores|prores4444|prores4444-xq] [--compression 档位] [--bits 8|16|32] [--threads N] [--resolution half] [--depth 8|16|32] [--alpha straight|premultiplied|background] [--roi X,Y,W,H] [--motion-blur current|checked|off] [--json]`。导出是流水线（异步回读 + 每核一个编码线程），`--json` 给出各阶段耗时；进程内用 `bae_render::export_frames`（渲染队列也用它）。
 - 基准 B1：`cargo xtask bench -p bae-render`，方法和结果见 `docs/perf.md`。
 
 之后又做了：蒙版、效果执行、调整图层、其余混合模式、3D 图层与摄像机、正交视图、运动模糊、灯光着色（见上）。还没做：视口纹理输出、线性混合、阴影、景深。

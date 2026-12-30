@@ -83,10 +83,10 @@ fn has_source(stage: &Stage, layer: &PrimPath) -> bool {
     )
 }
 
-/// `layer`'s Collapse Transformations switch was set; `in_comp`: its effects
-/// worked in the comp's pixels before. AE keeps the fractions, so the points'
-/// numbers change: [300, 120] of a 500 × 300 pre-comp in a 1920 × 1080 comp
-/// becomes [1152, 432].
+/// `layer`'s Collapse Transformations or Adjustment Layer switch was set;
+/// `in_comp`: its effects worked in the comp's pixels before. AE keeps the
+/// fractions, so the points' numbers change: [300, 120] of a 500 × 300 pre-comp
+/// in a 1920 × 1080 comp becomes [1152, 432].
 pub(crate) fn collapsed(
     tx: &mut Transaction<'_>,
     layer: &PrimPath,

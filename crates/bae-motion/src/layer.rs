@@ -183,7 +183,7 @@ pub struct CreateLayerParams {
     /// Solid pixel aspect ratio (default the comp's).
     #[serde(default)]
     pub pixel_aspect: Option<f64>,
-    /// Text layers: the text (default "Text").
+    /// Text layers: the text (default "Text"; an empty one makes an empty layer).
     #[serde(default)]
     pub text: Option<String>,
     /// Text layers: font size in pixels (default 72).
@@ -243,7 +243,7 @@ impl CreateLayerParams {
     }
 }
 
-pub(crate) fn source_size_and_duration(
+pub fn source_size_and_duration(
     stage: &Stage,
     source: &PrimPath,
 ) -> Option<([f64; 2], Option<Time>)> {
@@ -313,13 +313,9 @@ impl Command for CreateLayer {
         let name = match p.name.filter(|n| !n.trim().is_empty()) {
             Some(n) => n,
             None => match (kind, &p.source, &p.text) {
-                (LayerKind::Text, _, Some(t)) if !t.trim().is_empty() => t
-                    .lines()
-                    .next()
-                    .unwrap_or(crate::names::localized("Text"))
-                    .chars()
-                    .take(64)
-                    .collect(),
+                (LayerKind::Text, _, Some(t)) => {
+                    crate::text::layer_name(tx.stage(), &p.comp, None, t)
+                }
                 (_, Some(src), _) => query::display_name_of(tx.stage(), src),
                 _ => crate::names::next_numbered(
                     tx,
@@ -497,7 +493,7 @@ impl Command for CreateLayer {
                 set(tx, &path, "source", Value::PrimRef(asset))?;
             }
             LayerKind::Text => {
-                let text = p.text.clone().filter(|t| !t.is_empty()).unwrap_or(name);
+                let text = p.text.clone().unwrap_or(name);
                 let mut doc = crate::text::new_document(text, p.font_size.unwrap_or(72.0));
                 if let Some(c) = p.color {
                     doc.style.fill_color = c;
@@ -942,6 +938,18 @@ pub(crate) fn place(
     Ok(())
 }
 
+/// Moves a layer in its comp. The out point moves too, past the comp's end if
+/// need be (AE); a layer that ended with the comp gets an out point of its own.
+pub(crate) fn move_in_time(
+    tx: &mut Transaction<'_>,
+    layer: &PrimPath,
+    delta: Time,
+) -> Result<(), CommandError> {
+    let t = query::stored_timing(tx.stage(), layer);
+    let [start, from, to] = [t.start_time, t.in_point, t.out_point].map(|t| t + delta);
+    place(tx, layer, start, from, to)
+}
+
 fn source_of(stage: &Stage, layer: &PrimPath) -> Option<PrimPath> {
     stage
         .prim(layer)
@@ -979,7 +987,7 @@ pub(crate) fn duplicate_layer_at(
 
 /// Layers copied together: a copy whose parent or track matte was copied, too,
 /// gets that one's copy (AE; layers that effects name stay the originals).
-fn link_copies(
+pub(crate) fn link_copies(
     tx: &mut Transaction<'_>,
     originals: &[PrimPath],
     copies: &[PrimPath],
@@ -1140,16 +1148,7 @@ impl Command for PasteLayers {
         {
             let delta = at - first;
             for l in &paths {
-                let t = query::layer_timing(tx.stage(), l);
-                let has_out = tx
-                    .stage()
-                    .prim(l)
-                    .is_some_and(|v| v.value("out_point").is_some());
-                set(tx, l, "start_time", Value::Time(t.start_time + delta))?;
-                set(tx, l, "in_point", Value::Time(t.in_point + delta))?;
-                if has_out {
-                    set(tx, l, "out_point", Value::Time(t.out_point + delta))?;
-                }
+                move_in_time(tx, l, delta)?;
             }
         }
         Ok(LayersOutput { paths })
@@ -1491,13 +1490,8 @@ impl Command for ShiftLayers {
         if p.delta == Time::ZERO {
             return Ok(());
         }
-        // The out point moves too, past the comp's end if need be (AE); a
-        // layer that ended with the comp gets an out point of its own.
         for l in &p.layers {
-            let t = query::layer_timing(tx.stage(), l);
-            set(tx, l, "start_time", Value::Time(t.start_time + p.delta))?;
-            set(tx, l, "in_point", Value::Time(t.in_point + p.delta))?;
-            set(tx, l, "out_point", Value::Time(t.out_point + p.delta))?;
+            move_in_time(tx, l, p.delta)?;
         }
         Ok(())
     }
@@ -1565,16 +1559,7 @@ impl Command for SequenceLayers {
             let (start, _) = span(tx, next);
             let delta = end - overlap - start;
             if delta != Time::ZERO {
-                let t = query::layer_timing(tx.stage(), next);
-                let has_out = tx
-                    .stage()
-                    .prim(next)
-                    .is_some_and(|v| v.value("out_point").is_some());
-                set(tx, next, "start_time", Value::Time(t.start_time + delta))?;
-                set(tx, next, "in_point", Value::Time(t.in_point + delta))?;
-                if has_out {
-                    set(tx, next, "out_point", Value::Time(t.out_point + delta))?;
-                }
+                move_in_time(tx, next, delta)?;
             }
             if overlap == Time::ZERO || p.transition == SequenceTransition::Off {
                 continue;
@@ -1901,7 +1886,10 @@ impl Command for SetLayerAttr {
             if i < given || was.as_ref() != Some(&p.value) {
                 set(tx, l, &p.attr, p.value.clone())?;
             }
-            if p.attr == "collapse_transformation" {
+            if matches!(
+                p.attr.as_str(),
+                "collapse_transformation" | "adjustment_layer"
+            ) {
                 crate::source_size::collapsed(tx, l, in_comp)?;
             }
             if matches!(p.attr.as_str(), "enabled" | "audio_enabled") && on == Some(false) {

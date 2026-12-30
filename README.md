@@ -1,5 +1,5 @@
 <h1 align="center">
-  <img src="assets/icons/app/bae.svg" alt="" width="56" valign="middle"> BAE
+  <img src="https://cdn.jsdelivr.net/gh/FELIXDAD/BetterEffects@readme-pictures/bae.svg" alt="" width="56" valign="middle"> BAE
 </h1>
 
 <p align="center">
@@ -20,18 +20,20 @@
   几个人能一起改同一个项目，AI 也能动手帮忙。
 </p>
 
+<p align="center"><sub>BAE 是 BetterEffects 的简称。兼容 After Effects 工程。BAE 是独立的软件，与 Adobe 没有关系；After Effects 是 Adobe 的商标。</sub></p>
+
 <!-- 宣传片上线后，“看看它怎么工作”换成视频链接。 -->
-<h3 align="center"><a href="https://github.com/FELIXDAD/betterAfterEffects/releases/tag/v0.2.6"><ins>下载 BAE</ins></a> &nbsp;·&nbsp; <a href="#能做什么"><ins>看看它怎么工作 →</ins></a> &nbsp;·&nbsp; <a href="https://github.com/FELIXDAD/bae-promo-film"><ins>宣传片工程</ins></a></h3>
+<h3 align="center"><a href="https://github.com/FELIXDAD/BetterEffects/releases/tag/v0.2.11"><ins>下载 BAE</ins></a> &nbsp;·&nbsp; <a href="#能做什么"><ins>看看它怎么工作 →</ins></a> &nbsp;·&nbsp; <a href="docs/user/README.md"><ins>使用文档</ins></a> &nbsp;·&nbsp; <a href="https://github.com/FELIXDAD/bae-promo-film"><ins>宣传片工程</ins></a></h3>
 
 <p align="center">
-  <img src="docs/images/bae-hero.jpg" alt="BAE 的主界面：蓝色动效工程的合成、时间轴和属性面板；右下是 Claude 通过 MCP 搭这个工程时的真实调用记录" width="960">
+  <img src="https://cdn.jsdelivr.net/gh/FELIXDAD/BetterEffects@readme-pictures/bae-hero.jpg" alt="BAE 的主界面：蓝色动效工程的合成、时间轴和属性面板；右下是 Claude 通过 MCP 搭这个工程时的真实调用记录" width="960">
 </p>
 
 ## 跑分是 AE 的 11 倍
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/images/score-zh-dark.svg">
-  <img src="docs/images/score-zh-light.svg" alt="总分：BAE 0.2.4 是 302976，After Effects 26.2.1 是 28090。2D：3408 对 409；3D：4172 对 404；跟踪：1956 对 134" width="960">
+  <source media="(prefers-color-scheme: dark)" srcset="https://cdn.jsdelivr.net/gh/FELIXDAD/BetterEffects@readme-pictures/score-zh-dark.svg">
+  <img src="https://cdn.jsdelivr.net/gh/FELIXDAD/BetterEffects@readme-pictures/score-zh-light.svg" alt="总分：BAE 0.2.4 是 302976，After Effects 26.2.1 是 28090。2D：3408 对 409；3D：4172 对 404；跟踪：1956 对 134" width="960">
 </picture>
 
 <sub>按 PugetBench 公开的公式计算，场景是我们自己的，同一台 Mac mini M6，越高越好。[每一项和怎么算的](docs/performance.md#跑分)</sub>
@@ -39,13 +41,13 @@
 ## 同一个工程，AE 渲染用时是 BAE 的 4 到 14 倍
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/images/speed-zh-dark.svg">
-  <img src="docs/images/speed-zh-light.svg" alt="BAE 和 After Effects 渲染同一个工程用的秒数，八个场景：形状和文字 0.48 对 6.9，模糊加投影 0.51 对 6.4，预合成套四层 0.73 对 8.2，三维图层加灯光 0.99 对 10.2，影片调色 0.77 对 6.1，混合模式 2.4 对 16.2，模糊过的轨道遮罩 1.1 对 7.1，蓝宝石 S_Glow 2.0 对 8.8" width="960">
+  <source media="(prefers-color-scheme: dark)" srcset="https://cdn.jsdelivr.net/gh/FELIXDAD/BetterEffects@readme-pictures/speed-zh-dark.svg">
+  <img src="https://cdn.jsdelivr.net/gh/FELIXDAD/BetterEffects@readme-pictures/speed-zh-light.svg" alt="BAE 和 After Effects 渲染同一个工程用的秒数，八个场景：形状和文字 0.48 对 6.9，模糊加投影 0.51 对 6.4，预合成套四层 0.73 对 8.2，三维图层加灯光 0.99 对 10.2，影片调色 0.77 对 6.1，混合模式 2.4 对 16.2，模糊过的轨道遮罩 1.1 对 7.1，蓝宝石 S_Glow 2.0 对 8.8" width="960">
 </picture>
 
 同一台 Mac mini M6、同一个工程，从启动程序算到最后一帧写完，各渲三遍取中间那一遍；画面和 AE 平均差最多 0.44 级（满分 255）。BAE 0.2.4，2026-12-25 量的，换一台电脑数字会不同。
 
-<img src="docs/images/export-zh.webp" alt="两边同时导出同一个工程的录屏，60 倍速：BAE 0.2.4 用 1 分 13 秒，After Effects 26.2.1 用 20 分 30 秒" width="960">
+<img src="https://cdn.jsdelivr.net/gh/FELIXDAD/BetterEffects@readme-pictures/export-zh.webp" alt="两边同时导出同一个工程的录屏，60 倍速：BAE 0.2.4 用 1 分 13 秒，After Effects 26.2.1 用 20 分 30 秒" width="960">
 
 Adobe 的多帧渲染基准工程，放大到 4K 60 帧，1033 帧，在两边的窗口里点“渲染”，录屏加速 60 倍。右边是 0.2.4。[怎么录的](docs/performance.md#导出-adobe-的基准工程)
 
@@ -65,7 +67,7 @@ Adobe 的多帧渲染基准工程，放大到 4K 60 帧，1033 帧，在两边�
 
 </td>
 <td width="50%">
-<picture><source srcset="docs/images/feat-aep.webp" type="image/webp"><img src="docs/images/feat-aep.jpg" alt="打开一个 AE 做的 .aep，依次展开标题的关键帧、圆点的表达式、面板的蒙版和背景的效果" width="100%"></picture>
+<picture><source srcset="https://cdn.jsdelivr.net/gh/FELIXDAD/BetterEffects@readme-pictures/feat-aep.webp" type="image/webp"><img src="https://cdn.jsdelivr.net/gh/FELIXDAD/BetterEffects@readme-pictures/feat-aep.jpg" alt="打开一个 AE 做的 .aep，依次展开标题的关键帧、圆点的表达式、面板的蒙版和背景的效果" width="100%"></picture>
 </td>
 </tr>
 <tr>
@@ -79,7 +81,7 @@ AE 插件文件夹里的第三方效果插件直接能用；.jsx 脚本、Script
 
 </td>
 <td width="50%">
-<picture><source srcset="docs/images/feat-script.webp" type="image/webp"><img src="docs/images/feat-script.jpg" alt="运行 rainbow-labels.jsx 之后，时间轴上的图层条从一种颜色变成一层层不同的颜色，弹出脚本的结果" width="100%"></picture>
+<picture><source srcset="https://cdn.jsdelivr.net/gh/FELIXDAD/BetterEffects@readme-pictures/feat-script.webp" type="image/webp"><img src="https://cdn.jsdelivr.net/gh/FELIXDAD/BetterEffects@readme-pictures/feat-script.jpg" alt="运行 rainbow-labels.jsx 之后，时间轴上的图层条从一种颜色变成一层层不同的颜色，弹出脚本的结果" width="100%"></picture>
 </td>
 </tr>
 <tr>
@@ -93,7 +95,7 @@ AE 插件文件夹里的第三方效果插件直接能用；.jsx 脚本、Script
 
 </td>
 <td width="50%">
-<picture><source srcset="docs/images/feat-graph.webp" type="image/webp"><img src="docs/images/feat-graph.jpg" alt="在图表编辑器里拖关键帧的贝塞尔手柄，曲线和查看器里的画面跟着变" width="100%"></picture>
+<picture><source srcset="https://cdn.jsdelivr.net/gh/FELIXDAD/BetterEffects@readme-pictures/feat-graph.webp" type="image/webp"><img src="https://cdn.jsdelivr.net/gh/FELIXDAD/BetterEffects@readme-pictures/feat-graph.jpg" alt="在图表编辑器里拖关键帧的贝塞尔手柄，曲线和查看器里的画面跟着变" width="100%"></picture>
 </td>
 </tr>
 <tr>
@@ -107,7 +109,7 @@ glTF、GLB、OBJ、FBX 直接当图层用，和文字、灯光在同一个合成
 
 </td>
 <td width="50%">
-<picture><source srcset="docs/images/feat-model.webp" type="image/webp"><img src="docs/images/feat-model.jpg" alt="大理石胸像在“BAE”大字前面慢慢转动，一行“同一个合成”从胸像前面经过，压在胸像上的部分变成黑字" width="100%"></picture>
+<picture><source srcset="https://cdn.jsdelivr.net/gh/FELIXDAD/BetterEffects@readme-pictures/feat-model.webp" type="image/webp"><img src="https://cdn.jsdelivr.net/gh/FELIXDAD/BetterEffects@readme-pictures/feat-model.jpg" alt="大理石胸像在“BAE”大字前面慢慢转动，一行“同一个合成”从胸像前面经过，压在胸像上的部分变成黑字" width="100%"></picture>
 </td>
 </tr>
 <tr>
@@ -121,7 +123,7 @@ glTF、GLB、OBJ、FBX 直接当图层用，和文字、灯光在同一个合成
 
 </td>
 <td width="50%">
-<picture><source srcset="docs/images/feat-collab.webp" type="image/webp"><img src="docs/images/feat-collab.jpg" alt="查看器里，别人正在改的文字上标着他的名字" width="100%"></picture>
+<picture><source srcset="https://cdn.jsdelivr.net/gh/FELIXDAD/BetterEffects@readme-pictures/feat-collab.webp" type="image/webp"><img src="https://cdn.jsdelivr.net/gh/FELIXDAD/BetterEffects@readme-pictures/feat-collab.jpg" alt="查看器里，别人正在改的文字上标着他的名字" width="100%"></picture>
 </td>
 </tr>
 <tr>
@@ -135,7 +137,7 @@ BAE 自带 MCP 接口。动图是 Claude 写的 MCP 调用从空工程一步步�
 
 </td>
 <td width="50%">
-<picture><source srcset="docs/images/feat-agent.webp" type="image/webp"><img src="docs/images/feat-agent.jpg" alt="Claude 通过 MCP 往合成里一层层加瓷砖，画面上标着 claude-code 正在做的那一步" width="100%"></picture>
+<picture><source srcset="https://cdn.jsdelivr.net/gh/FELIXDAD/BetterEffects@readme-pictures/feat-agent.webp" type="image/webp"><img src="https://cdn.jsdelivr.net/gh/FELIXDAD/BetterEffects@readme-pictures/feat-agent.jpg" alt="Claude 通过 MCP 往合成里一层层加瓷砖，画面上标着 claude-code 正在做的那一步" width="100%"></picture>
 </td>
 </tr>
 <tr>
@@ -149,7 +151,7 @@ BAE 自带 MCP 接口。动图是 Claude 写的 MCP 调用从空工程一步步�
 
 </td>
 <td width="50%">
-<picture><source srcset="docs/images/feat-history.webp" type="image/webp"><img src="docs/images/feat-history.jpg" alt="在版本历史里选中“初稿：宝蓝”，恢复后画面的底色从紫色变回宝蓝" width="100%"></picture>
+<picture><source srcset="https://cdn.jsdelivr.net/gh/FELIXDAD/BetterEffects@readme-pictures/feat-history.webp" type="image/webp"><img src="https://cdn.jsdelivr.net/gh/FELIXDAD/BetterEffects@readme-pictures/feat-history.jpg" alt="在版本历史里选中“初稿：宝蓝”，恢复后画面的底色从紫色变回宝蓝" width="100%"></picture>
 </td>
 </tr>
 <tr>
@@ -163,7 +165,7 @@ BAE 自带 MCP 接口。动图是 Claude 写的 MCP 调用从空工程一步步�
 
 </td>
 <td width="50%">
-<picture><source srcset="docs/images/feat-pack.webp" type="image/webp"><img src="docs/images/feat-pack.jpg" alt="打包项目对话框：勾上“整合并修剪”，存成单个 .baez" width="100%"></picture>
+<picture><source srcset="https://cdn.jsdelivr.net/gh/FELIXDAD/BetterEffects@readme-pictures/feat-pack.webp" type="image/webp"><img src="https://cdn.jsdelivr.net/gh/FELIXDAD/BetterEffects@readme-pictures/feat-pack.jpg" alt="打包项目对话框：勾上“整合并修剪”，存成单个 .baez" width="100%"></picture>
 </td>
 </tr>
 <tr>
@@ -177,7 +179,7 @@ BAE 自带 MCP 接口。动图是 Claude 写的 MCP 调用从空工程一步步�
 
 </td>
 <td width="50%">
-<picture><source srcset="docs/images/feat-skins.webp" type="image/webp"><img src="docs/images/feat-skins.jpg" alt="同一处界面在 BAE、VS Code 深色和浅色、Claude Code、Dracula、Nord 皮肤下的样子" width="100%"></picture>
+<picture><source srcset="https://cdn.jsdelivr.net/gh/FELIXDAD/BetterEffects@readme-pictures/feat-skins.webp" type="image/webp"><img src="https://cdn.jsdelivr.net/gh/FELIXDAD/BetterEffects@readme-pictures/feat-skins.jpg" alt="同一处界面在 BAE、VS Code 深色和浅色、Claude Code、Dracula、Nord 皮肤下的样子" width="100%"></picture>
 </td>
 </tr>
 </table>
@@ -199,18 +201,18 @@ BAE 自带 MCP 接口。动图是 Claude 写的 MCP 调用从空工程一步步�
 - 工程　`.aep` `.bae` `.baez`，还有 AE 做的动态图形模板 `.mogrt`
 - 脚本和扩展　`.jsx` `.jsxbin`　CEP 扩展面板
 - 插件　`.aex`（Windows）　`.plugin`（Mac）
-- 视频　`.mov` `.mp4` `.m4v`（ProRes、H.264、HEVC、QuickTime Animation）；装上解码组件还能读 AV1、VP9、CineForm、DNxHD、MXF、WMV、GIF
-- 图片　`.png` `.jpg` `.tif` `.exr` `.dpx` `.psd` `.psb` `.webp`
+- 视频　`.mov` `.mp4` `.m4v`（ProRes、H.264、HEVC、QuickTime Animation）；装上解码组件还能读 AV1、VP9、CineForm、DNxHD、MXF、WMV。Windows 上读 H.265（HEVC）也要它，BAE 会提示，点一下就下载，见[说明](docs/user/h265.md)
+- 图片　`.png` `.jpg` `.tif` `.exr` `.dpx` `.psd` `.psb` `.webp` `.bmp` `.tga` `.gif`（动画也行）
 - 矢量　`.ai` `.pdf`
 - 三维模型　`.gltf` `.glb` `.obj` `.fbx`
 - 声音　`.wav` `.aif` `.mp3` `.m4a` `.aac` `.flac`
 - 数据　`.json` `.csv`
 
-导出：MP4 和 MOV（H.264、HEVC，Mac 上还有 ProRes）、PNG / JPEG / TIFF / EXR 序列、WAV，另外能导出 AE 脚本 `.jsx` 和 Lottie `.json`。
+导出：MP4 和 MOV（H.264、HEVC、ProRes）、PNG / JPEG / TIFF / TGA / EXR 序列、WAV，另外能导出 AE 脚本 `.jsx` 和 Lottie `.json`。
 
 ## 安装
 
-到 [0.2.6 发布页](https://github.com/FELIXDAD/betterAfterEffects/releases/tag/v0.2.6) 下载和你的系统对应的文件。
+到 [0.2.11 发布页](https://github.com/FELIXDAD/BetterEffects/releases/tag/v0.2.11) 下载和你的系统对应的文件。
 
 - **Mac**：`aarch64-macos.dmg`，Apple 芯片，macOS 12 及以上。打开后把 BAE 拖进“应用程序”。
 - **Windows**：`x86_64-windows.zip`，Windows 10 / 11，64 位。完整解压后双击 `bae.exe`。
@@ -228,7 +230,9 @@ Windows 上如果出现“Windows 已保护你的电脑”，点“更多信息�
 
 </details>
 
-详细步骤见 [安装和第一次打开](docs/user/install.md)；改了什么见 [0.2.6](docs/releases/0.2.6.md)、[0.2.5](docs/releases/0.2.5.md)、[0.2.4](docs/releases/0.2.4.md)、[0.2.3](docs/releases/0.2.3.md)、[0.2.2](docs/releases/0.2.2.md)、[0.2.1](docs/releases/0.2.1.md)、[0.2.0](docs/releases/0.2.0.md) 的发布说明和[更新记录](CHANGELOG.md)。
+装好以后，跟着做[第一条片子：十秒的日出](docs/user/in-app-tutorials.md)，别的都在[使用文档](docs/user/README.md)里。
+
+详细步骤见 [安装和第一次打开](docs/user/install.md)；改了什么见 [0.2.11](docs/releases/0.2.11.md)、[0.2.10](docs/releases/0.2.10.md)、[0.2.9](docs/releases/0.2.9.md)、[0.2.8](docs/releases/0.2.8.md)、[0.2.7](docs/releases/0.2.7.md)、[0.2.6](docs/releases/0.2.6.md)、[0.2.5](docs/releases/0.2.5.md)、[0.2.4](docs/releases/0.2.4.md)、[0.2.3](docs/releases/0.2.3.md)、[0.2.2](docs/releases/0.2.2.md)、[0.2.1](docs/releases/0.2.1.md)、[0.2.0](docs/releases/0.2.0.md) 的发布说明和[更新记录](CHANGELOG.md)。
 
 ## 还不行的
 
@@ -241,7 +245,7 @@ Windows 上如果出现“Windows 已保护你的电脑”，点“更多信息�
 
 ## 遇到问题
 
-到 [Issues](https://github.com/FELIXDAD/betterAfterEffects/issues/new) 提一个，附上：系统和 BAE 的版本（“关于 BAE”里有）、怎么做会出问题、截图或录屏、日志（Mac 在 `~/Library/Logs/BAE/`，Windows 在 `%LOCALAPPDATA%\BAE\Logs\`），能的话再附一个能复现问题的小工程。
+点“帮助 ▸ 报告问题...”，会打开新建问题的网页，BAE 版本、系统和显卡已经填好；也可以自己到 [Issues](https://github.com/FELIXDAD/BetterEffects/issues/new) 提。再写上：怎么做会出问题、截图或录屏、日志（Mac 在 `~/Library/Logs/BAE/`，Windows 在 `%LOCALAPPDATA%\BAE\Logs\`），能的话再附一个能复现问题的小工程。
 
 ## 给开发者
 
@@ -250,3 +254,12 @@ Windows 上如果出现“Windows 已保护你的电脑”，点“更多信息�
 ## 许可证
 
 [Apache License 2.0](LICENSE)。After Effects 是 Adobe 的商标；BAE 是独立的开源项目，和 Adobe 没有关系，也没有得到 Adobe 的认可。
+
+## Star History
+
+<a href="https://star-history.com/#FELIXDAD/BetterEffects&Date">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/svg?repos=FELIXDAD/BetterEffects&type=Date&theme=dark">
+    <img src="https://api.star-history.com/svg?repos=FELIXDAD/BetterEffects&type=Date" alt="Star History 曲线：BetterEffects 在 GitHub 上的 star 数随时间的变化" width="800">
+  </picture>
+</a>

@@ -379,6 +379,11 @@ pub(crate) fn layer_bounds(layer: &EvaluatedLayer) -> Option<(DVec2, DVec2)> {
             (x > 0.0 && y > 0.0).then(|| (DVec2::new(-x, -y), DVec2::new(x, y)))
         }),
         LayerKind::Shape => shape_bounds(&layer.contents),
+        // On a path the characters are along it, and so is the layer's box (AE 26.2.1).
+        LayerKind::Text if layer.text_path.is_some() => {
+            let [x, y, w, h] = bae_anim::text_source_rect(layer)?;
+            (w > 0.0 && h > 0.0).then(|| (DVec2::new(x, y), DVec2::new(x + w, y + h)))
+        }
         LayerKind::Text => layer.text.as_ref().and_then(|t| text_bounds(t)),
         LayerKind::Null => Some((DVec2::ZERO, DVec2::splat(100.0))),
         _ => None,

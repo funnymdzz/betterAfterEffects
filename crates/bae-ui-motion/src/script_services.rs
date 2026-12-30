@@ -481,14 +481,22 @@ impl Desktop {
     }
 
     /// `comp.saveFrameToPng(time, file)`: the frame's working values as an
-    /// 8-bit PNG, without the output module's colour conversion (AE).
+    /// 8-bit PNG, without the output module's colour conversion (AE). Into a
+    /// file `.rgba` its bytes, then its width and height (for AE plug-ins'
+    /// processes, `comp_frame.rs` of bae-aex-runner).
     fn save_frame(&self, stage: &Stage, args: &Value) -> Result<Value> {
         bae_text::read_font_names();
         let comp = PrimPath::new(args["comp"].as_str().ok_or("expected a composition")?)
             .map_err(|e| e.to_string())?;
         let time = bae_model::Time::from_seconds(args["time"].as_f64().ok_or("expected a time")?);
         let path = self.output(Path::new(args["path"].as_str().ok_or("expected a file")?));
-        let image = self.frame(stage, &comp, time)?;
+        let mut image = self.frame(stage, &comp, time)?;
+        if path.extension().is_some_and(|e| e == "rgba") {
+            let size = [image.width, image.height].map(u32::to_le_bytes);
+            image.data.extend(size.concat());
+            std::fs::write(&path, &image.data).map_err(|e| e.to_string())?;
+            return Ok(Value::Null);
+        }
         bae_render::png_out::write_rgba8(&path, &image).map_err(|e| e.to_string())?;
         Ok(Value::Null)
     }
@@ -606,10 +614,12 @@ impl Desktop {
 
     fn gpu(&self) -> Result<Arc<bae_gpu::GpuContext>> {
         let mut gpu = self.0.gpu.lock().unwrap();
-        if gpu.is_none()
+        // Lost: the window gives another (`use_gpu`), or without one the source does.
+        if gpu.as_ref().is_none_or(|gpu| gpu.is_lost())
             && let Some(make) = self.0.gpu_source.lock().unwrap().clone()
         {
             *gpu = Some(make()?);
+            *self.0.sampler.lock().unwrap() = None;
         }
         gpu.clone()
             .ok_or_else(|| "rendering needs the GPU".to_owned())
@@ -1074,7 +1084,12 @@ impl bae_script::ScriptApplication for Desktop {
                     } else {
                         serde_json::from_str(item.params).map_err(|e| e.to_string())?
                     };
-                    self.post(bae_ui::Invocation::with_params(item.action, params))
+                    let menu = bae_ui::Invocation::with_params(item.action, params);
+                    let step = serde_json::from_value(args["step"].clone());
+                    self.post(match step {
+                        Ok(step) => bae_ui::action::part_of(menu, step),
+                        Err(_) => menu,
+                    })
                 }
                 Some("save") => {
                     let path = self.save_target(&args["args"])?;
@@ -1090,6 +1105,10 @@ impl bae_script::ScriptApplication for Desktop {
                     ))
                     .inspect_err(|_| drop(self.0.saves.lock().unwrap().pop_back()))
                 }
+                Some("openComp") => self.post(bae_ui::Invocation::with_params(
+                    bae_ui::action::ids::OPEN_PANEL,
+                    json!({"id": "composition"}),
+                )),
                 Some("openLayer") => self.post(bae_ui::Invocation::with_params(
                     crate::actions::ids::OPEN_LAYER,
                     json!({"layer": args["args"]["layer"]}),

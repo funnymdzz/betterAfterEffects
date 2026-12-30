@@ -33,7 +33,7 @@ pub fn copy_content(stage: &Stage, prims: &[PrimPath]) -> Vec<CopiedContent> {
 }
 
 /// "Rectangle 2" → "Rectangle" (AE numbers copies from the base name).
-fn base_name(name: &str) -> &str {
+pub(crate) fn base_name(name: &str) -> &str {
     match name.rsplit_once(' ') {
         Some((base, n)) if !base.is_empty() && n.parse::<u32>().is_ok() => base,
         _ => name,
@@ -147,12 +147,70 @@ impl Command for DuplicateContent {
                         attr: e.attr.clone(),
                         time: e.time,
                         value: e.value.clone(),
+                        exact: false,
                     },
                 )?;
             }
             prims.push(copy);
         }
         Ok(ContentOutput { prims })
+    }
+}
+
+/// Adds `tree` at the end of `parent` (a layer's masks, contents or text
+/// animators; the folder is made when it is not there), AE-numbered.
+pub(crate) fn append(
+    tx: &mut Transaction<'_>,
+    parent: &PrimPath,
+    tree: PrimTree,
+) -> Result<PrimPath, CommandError> {
+    if !tx.stage().has_prim(parent) {
+        create(tx, parent, PrimType::FOLDER, None)?;
+    }
+    let name = tree.spec.attrs.get("name").and_then(|a| a.value.as_ref());
+    let display = name
+        .and_then(Value::as_str)
+        .unwrap_or(&tree.name)
+        .to_owned();
+    insert(tx, parent, tree, &display, None)
+}
+
+/// The point AE takes masks from one layer to another by (26.2.1): the middle of a layer's
+/// source; text and shapes have it at their origin.
+fn middle(stage: &Stage, layer: &PrimPath) -> Option<[f64; 2]> {
+    if matches!(query::layer_kind(stage, layer)?.as_str(), "text" | "shape") {
+        return Some([0.0; 2]);
+    }
+    let view = stage.prim(layer)?;
+    let source = query::static_value(&view, "source")?.as_prim_ref()?.clone();
+    let ([w, h], _) = crate::layer::source_size_and_duration(stage, &source)?;
+    Some([w / 2.0, h / 2.0])
+}
+
+/// A mask that comes from another layer is as far from the middle there as here ([`middle`]).
+fn keep_from_the_middle(stage: &Stage, item: &mut CopiedContent, parent: &PrimPath) {
+    if parent.name() != "masks" {
+        return;
+    }
+    let middle = |of: &PrimPath| middle(stage, &query::owning_layer(stage, of)?);
+    let (Some(from), Some(to)) = (middle(&item.path), middle(parent)) else {
+        return;
+    };
+    let by = [to[0] - from[0], to[1] - from[1]];
+    let Some(path) = item.tree.spec.attrs.get_mut("path") else {
+        return;
+    };
+    let keys = path.keyframes.values_mut().map(|k| &mut k.value);
+    for value in path.value.iter_mut().chain(keys) {
+        if let Value::Bezier(path) = value
+            && by != [0.0; 2]
+        {
+            let mut moved = bae_model::BezierPath::clone(path);
+            for v in &mut moved.vertices {
+                *v = [v[0] + by[0], v[1] + by[1]];
+            }
+            *value = Value::Bezier(moved.into());
+        }
     }
 }
 
@@ -200,7 +258,8 @@ impl Command for PasteContent {
         }
         let mut index = slot(tx.stage(), &p.parent, p.at.as_ref());
         let mut prims = Vec::new();
-        for item in p.items {
+        for mut item in p.items {
+            keep_from_the_middle(tx.stage(), &mut item, &p.parent);
             let display = item
                 .tree
                 .spec

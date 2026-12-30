@@ -219,7 +219,9 @@ impl Actions {
                 };
                 // Like AE: a greyed command does nothing.
                 if self.menus.enabled(cx, &item, &params) {
-                    cx.invoke_with(item.action, params);
+                    let menu = bae_ui::Invocation::with_params(item.action, params);
+                    let menu = bae_ui::action::part_of(menu, w.step);
+                    cx.invoke_with(&menu.id, menu.params);
                 }
                 Ok(Some(Value::Null))
             }

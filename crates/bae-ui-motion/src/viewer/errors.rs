@@ -1,10 +1,12 @@
 //! AE's expression error banner along the bottom of the Composition panel:
 //! "This project contains expression errors: error 1 of 2", the message, arrows
-//! through the errors, expand and close.
+//! through the errors, expand and close. And a line of ours about characters of a text that
+//! are missing in the picture.
 
 use bae_anim::AttrError;
 use bae_model::Stage;
 use bae_motion::query;
+use bae_render::UndrawnText;
 use bae_ui::Accessible as _;
 use bae_ui::icons::{self, Icon};
 use bae_ui::theme;
@@ -170,21 +172,21 @@ fn arguments<'a>(template: &'static str, text: &'a str) -> Option<Vec<(&'static 
 }
 
 impl Banner {
-    /// Draw the banner at the bottom of `area` when the comp has errors.
+    /// Draw the banner at the bottom of `area` when the comp has errors; how high it is.
     pub(super) fn ui(
         &mut self,
         ui: &mut Ui,
         cx: &PanelContext<'_>,
         session: &SharedSession,
         area: Rect,
-    ) {
+    ) -> f32 {
         let errors = session.lock().expr_errors.clone();
         if errors.is_empty()
             || self.closed.as_ref() == Some(&errors)
             || !crate::prefs::current(cx.resources)
                 .bool("scripting_expressions.show_expression_error_warning_banner")
         {
-            return;
+            return 0.0;
         }
         self.closed = None;
         self.index = self.index.min(errors.len() - 1);
@@ -253,6 +255,82 @@ impl Banner {
         }
         if button(ui, right + 36.0, Icon::Close, "Close", "close") {
             self.closed = Some(errors);
+        }
+        rect.height()
+    }
+}
+
+/// The line about characters of the comp's texts that are missing in the picture: their font
+/// has nothing to draw them with. (AE has no such line.)
+#[derive(Default)]
+pub(super) struct MissingText {
+    /// Closed for these: shown again when they change.
+    closed: Option<Vec<UndrawnText>>,
+    /// What it says.
+    #[cfg(test)]
+    pub(super) said: Option<String>,
+}
+
+impl MissingText {
+    /// Draws it at the bottom of `area`, `lifted` points higher.
+    pub(super) fn ui(
+        &mut self,
+        ui: &Ui,
+        stage: &Stage,
+        comp: &bae_anim::EvaluatedComp,
+        area: Rect,
+        lifted: f32,
+    ) {
+        #[cfg(test)]
+        {
+            self.said = None;
+        }
+        let texts = comp.layers.iter().filter(|l| l.text.is_some());
+        let missing: Vec<UndrawnText> = texts
+            .flat_map(|l| bae_render::undrawn_text(&l.path))
+            .collect();
+        if missing.is_empty() || self.closed.as_ref() == Some(&missing) {
+            return;
+        }
+        self.closed = None;
+        let mut lines = missing
+            .iter()
+            .map(|text| crate::render_queue::undrawn_text(stage, text));
+        let mut line = lines.next().unwrap_or_default();
+        let all = lines.fold(line.clone(), |all, line| all + "\n" + &line);
+        if missing.len() > 1 {
+            line += &format!("  +{}", missing.len() - 1);
+        }
+        let bottom = area.bottom() - lifted;
+        let rect = Rect::from_min_max(pos2(area.left(), bottom - ROW), pos2(area.right(), bottom));
+        ui.painter().rect_filled(rect, 0.0, YELLOW);
+        let icon =
+            Rect::from_center_size(pos2(rect.left() + 14.0, rect.center().y), vec2(16.0, 16.0));
+        icons::paint(ui.painter(), icon, Icon::Alert, INK);
+        let clip = Rect::from_min_max(
+            pos2(icon.right() + 6.0, rect.top()),
+            pos2(rect.right() - 28.0, rect.bottom()),
+        );
+        let painter = ui.painter().with_clip_rect(clip);
+        let at = pos2(clip.left(), rect.top() + 4.0);
+        painter.text(at, egui::Align2::LEFT_TOP, &line, theme::body(), INK);
+        ui.interact(clip, ui.id().with("missing_text"), Sense::hover())
+            .labeled(egui::WidgetType::Label, &all)
+            .on_hover_text(&all);
+        let close = pos2(rect.right() - 14.0, rect.center().y);
+        let close = Rect::from_center_size(close, vec2(18.0, 18.0));
+        let clicked = ui
+            .interact(close, ui.id().with("missing_text_close"), Sense::click())
+            .labeled(egui::WidgetType::Button, tr("Close"))
+            .on_hover_text(tr("Close"))
+            .clicked();
+        icons::paint(ui.painter(), close.shrink(2.0), Icon::Close, INK);
+        #[cfg(test)]
+        {
+            self.said = Some(all);
+        }
+        if clicked {
+            self.closed = Some(missing);
         }
     }
 }

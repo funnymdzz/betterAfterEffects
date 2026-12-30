@@ -124,6 +124,15 @@ fn name(key: Key, vm: &Vm, out: &mut String) {
     }
 }
 
+/// Whether `o` is written as `{…}`.
+fn plain_object(vm: &mut Vm, o: Obj) -> bool {
+    let to_source_key = key(vm, "toSource");
+    let object = vm.heap.get(o);
+    object.class == Class::Object
+        && matches!(object.kind, Kind::Ordinary)
+        && matches!(vm.get(o, to_source_key), Ok(Value::Object(f)) if f == vm.realm.object_to_source)
+}
+
 /// `v` as source; `top`: the outermost value (only it gets the parens of
 /// an object literal). `seen`: objects being written (a cycle shows as
 /// `{}`).
@@ -138,7 +147,7 @@ fn write(
     vm.room(out.len())?;
     let o = match v {
         Value::Undefined | Value::Hole => {
-            out.push_str("(void 0)");
+            out.push_str("undefined");
             return Ok(());
         }
         Value::Null => {
@@ -180,8 +189,9 @@ fn write(
     };
     match &vm.heap.get(o).kind {
         Kind::Closure { .. } | Kind::Native { .. } => {
+            // (In parentheses: `f.toSource() + "()"` calls it.)
             let text = function_text(vm, o)?;
-            out.push_str(&text);
+            out.push_str(&format!("({text})"));
             return Ok(());
         }
         Kind::Date(t) => {
@@ -189,10 +199,8 @@ fn write(
             return Ok(());
         }
         Kind::RegExp(re) => {
-            out.push('/');
-            out.push_str(&re.source.to_rust());
-            out.push('/');
-            out.push_str(&re.flags.text());
+            let text = format!("/{}/{}", re.source.to_rust(), re.flags.text());
+            wrapped(out, "RegExp", &text);
             return Ok(());
         }
         Kind::Boolean(b) => {
@@ -224,8 +232,15 @@ fn write(
             if i > 0 {
                 out.push_str(", ");
             }
-            if let Some(e) = vm.get_own(o, Key::Index(i)) {
-                write(vm, &e, out, false, seen)?;
+            let e = vm.get_own(o, Key::Index(i)).unwrap_or(Value::Undefined);
+            // (An object in a list has its parentheses.)
+            let plain = matches!(&e, Value::Object(e) if plain_object(vm, *e));
+            if plain {
+                out.push('(');
+            }
+            write(vm, &e, out, false, seen)?;
+            if plain {
+                out.push(')');
             }
         }
         out.push(']');

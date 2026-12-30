@@ -5,9 +5,15 @@
 #
 # Looks at every commit the branch on GitHub does not have yet (each one, not only the last state: what a later commit
 # removes is still public), or, for a new branch, at every commit that is on no branch there. Ends with 1 and says why when one of them
-# adds a home folder's path, this computer's user or machine name, a private e-mail address, build output or a file over 1 MB.
+# adds a home folder's path, this computer's user or machine name, a private e-mail address, build output or a file over 1 MB,
+# or when the project's old name would come back.
+# Somebody else's commit that is in a pull request of theirs, as it is, may keep its author's address: that is public, and
+# another address would make another commit, which GitHub does not count as the pull request being merged. All it changes is
+# looked at like ours. Where GitHub does not answer, the address counts as private.
 # It only looks; it pushes nothing.
 set -u
+# (Bytes, not letters: what is cut out around a find may end in the middle of a Chinese character, and `sort` and `sed` give up on that.)
+export LC_ALL=C
 cd "$(git rev-parse --show-toplevel)" || exit 2
 if [ "${1:-}" = --sha ]; then # (from the pre-push hook: this commit, against all that GitHub has)
   branch=$3; commits=$(git rev-list "$2" --not --remotes=origin)
@@ -24,11 +30,35 @@ mine=; for w in "$me" "$host"; do [ ${#w} -lt 4 ] || mine="$mine|$w"; done
 words="/Users/[a-z0-9._-]+/|C:\\\\+Users\\\\+[a-z0-9._-]+$mine|[a-z0-9._%+-]+@(gmail|qq|163|126|icloud|outlook|hotmail|foxmail)\.com"
 # (Made-up people of our tests and examples, and folders everybody has.)
 fine="(/Users/(me|test|you|somebody|someone|user|name|shared|Shared|runner)/|Users.+(RUNNER|Public|<user>))"
+# Whether commit $1 is, as it is, in a pull request of somebody who is not the owner of this repository, and not made with
+# this clone's own address. (GitHub is asked for the pull requests that name the commit, then whose each is and whether it
+# has the commit. No answer is a no.)
+external() {
+  [ "$(git log -1 --format=%ae "$1")" != "$(git config user.email)" ] || return 1
+  local n numbers whose
+  numbers=$(gh api "search/issues?q=repo:{owner}/{repo}+is:pr+$1" --jq '.items[].number' 2>/dev/null) || return 1
+  for n in $numbers; do
+    whose=$(gh api "repos/{owner}/{repo}/pulls/$n" --jq 'select(.user.login!=.base.repo.owner.login)|.user.login' 2>/dev/null) || return 1
+    [ -n "$whose" ] || continue
+    gh api --paginate "repos/{owner}/{repo}/pulls/$n/commits" --jq '.[].sha' 2>/dev/null | grep -qx "$1" && return 0
+  done
+  return 1
+}
 bad=0
+# What the project was called before 0.2.7 does not come back (branches of before the renaming have it): looked at is what
+# the branch adds to dev in the end, so one more commit that puts it right is enough. (Written in two parts: this file is
+# looked at, too. A merge may be ahead of the dev that is known here.)
+[ "${1:-}" = --sha ] && tip=$2 || tip=HEAD
+base=$(git merge-base "$tip" origin/dev 2>/dev/null || git merge-base "$tip" origin/main 2>/dev/null || git hash-object -t tree /dev/null)
+old="better[-_ ]?aft""er[-_ ]?effects?"
+hits=$(git diff --text --no-renames -U0 "$base" "$tip" | grep -aiE "^\+.*$old" | grep -aoiE ".{0,60}$old.{0,40}" | sort -u | head -8)
+[ -z "$hits" ] || { bad=1; echo "the project's old name is in what this adds; it is called BetterEffects, BAE for short:"; printf '%s\n' "$hits" | sed 's/^/    /'; }
 for c in $commits; do
   short=$(git log -1 --format='%h %s' "$c")
   # Added lines and the message, binary files as text. Merges: what they bring from dev is public already.
-  hits=$( { git log -1 --format='%B%n%an %ae' "$c"; git show --format= --text -U0 "$c" | grep -a '^+'; } | LC_ALL=C grep -aoiE ".{0,30}($words).{0,20}" | LC_ALL=C grep -avE "$fine" | sort -u | head -5)
+  who=$(git log -1 --format='%an %ae%n%cn %ce' "$c")
+  if printf '%s\n' "$who" | grep -aqiE "$words" && external "$c"; then who=$(git log -1 --format='%an%n%cn' "$c"); fi
+  hits=$( { git log -1 --format=%B "$c"; printf '%s\n' "$who"; git show --format= --text -U0 "$c" | grep -a '^+'; } | grep -aoiE ".{0,30}($words).{0,20}" | grep -avE "$fine" | sort -u | head -5)
   [ -z "$hits" ] || { bad=1; echo "in $short:"; printf '%s\n' "$hits" | sed 's/^/    /'; }
   while IFS= read -r f; do
     case $f in target/*|*/target/*|node_modules/*|*/node_modules/*) bad=1; echo "in $short: build output: $f"; break ;; esac

@@ -127,6 +127,12 @@ pub fn install(config: CrashConfig) {
     }
     let previous = panic::take_hook();
     panic::set_hook(Box::new(move |info| {
+        while ENDING
+            .get()
+            .is_some_and(|ending| *ending != std::thread::current().id())
+        {
+            std::thread::park();
+        }
         // A panic while handling a panic (or two threads panicking at once): do the
         // minimum and let the previous hook print the message.
         if !IN_HOOK.swap(true, Ordering::SeqCst) {
@@ -242,12 +248,52 @@ pub fn report_outcomes(report: &str) -> Vec<EmergencyOutcome> {
         .collect()
 }
 
+/// For an end that is no panic, as when the graphics card cannot be had again: what a
+/// crash does, the emergency saves and the report the next launch finds them by. The
+/// process goes on; the caller ends it, and can say what was saved.
+#[track_caller]
+pub fn report_fatal(message: &str) -> Vec<EmergencyOutcome> {
+    // (However short ago a crash saved: the process ends now.)
+    state().last_save_run = None;
+    let l = panic::Location::caller();
+    report_end(
+        message,
+        &format!("{}:{}:{}", l.file(), l.line(), l.column()),
+    )
+}
+
+static ENDING: OnceLock<std::thread::ThreadId> = OnceLock::new();
+
+/// This thread ends BAE for a reason it knows ([`report_fatal`]): others that crash because of
+/// it wait from now on, and do not end the process before everything is saved and said.
+pub fn hold_other_crashes() {
+    let _ = ENDING.set(std::thread::current().id());
+}
+
+/// What a crash says to the user, after everything was saved.
+pub type Farewell = fn(&[EmergencyOutcome]);
+
+static FAREWELL: Mutex<Option<Farewell>> = Mutex::new(None);
+
+/// From now on a crash calls `farewell` last, on the thread that crashed (`None`: nothing).
+/// For as long as it is known why BAE would crash: the graphics card was lost.
+pub fn set_farewell(farewell: Option<Farewell>) {
+    *FAREWELL.lock().unwrap_or_else(|p| p.into_inner()) = farewell;
+}
+
 fn handle_panic(info: &PanicHookInfo<'_>) {
-    let message = payload_str(info.payload()).to_owned();
     let location = info
         .location()
         .map(|l| format!("{}:{}:{}", l.file(), l.line(), l.column()))
         .unwrap_or_else(|| "<unknown>".into());
+    let outcomes = report_end(payload_str(info.payload()), &location);
+    let farewell = FAREWELL.try_lock().ok().and_then(|f| *f);
+    if let Some(farewell) = farewell {
+        farewell(&outcomes);
+    }
+}
+
+fn report_end(message: &str, location: &str) -> Vec<EmergencyOutcome> {
     let thread = std::thread::current();
     let thread_name = thread.name().unwrap_or("<unnamed>").to_owned();
     let frames = crate::stack::frames();
@@ -282,9 +328,9 @@ fn handle_panic(info: &PanicHookInfo<'_>) {
     crate::logging::flush();
 
     let Some(config) = config else {
-        run_saves(saves);
+        let outcomes = run_saves(saves);
         crate::logging::flush();
-        return;
+        return outcomes;
     };
     let backtrace = std::backtrace::Backtrace::force_capture().to_string();
     let log_file = crate::logging::current_log_file();
@@ -293,8 +339,8 @@ fn handle_panic(info: &PanicHookInfo<'_>) {
             version: &config.version,
             build: &config.build,
             thread: &thread_name,
-            message: &message,
-            location: &location,
+            message,
+            location,
             context: &context,
             outcomes,
             saves_running,
@@ -308,7 +354,9 @@ fn handle_panic(info: &PanicHookInfo<'_>) {
     let path = write_report(&config, &report(&[], saves.len()));
     let outcomes = run_saves(saves);
     crate::logging::flush();
-    let Some(path) = path else { return };
+    let Some(path) = path else {
+        return outcomes;
+    };
     if !outcomes.is_empty() {
         let _ = std::fs::write(&path, report(&outcomes, 0));
     }
@@ -316,6 +364,7 @@ fn handle_panic(info: &PanicHookInfo<'_>) {
     if let Some(mut state) = try_state() {
         state.last_report = Some(path);
     }
+    outcomes
 }
 
 struct ReportInput<'a> {
@@ -463,6 +512,11 @@ mod tests {
             Ok("recovery/test.bae".into())
         });
         let _failing = register_emergency_save("failing", || Err("disk full".into()));
+        static SAID: AtomicU64 = AtomicU64::new(0);
+        fn farewell(outcomes: &[EmergencyOutcome]) {
+            SAID.store(outcomes.len() as u64, Ordering::SeqCst);
+        }
+        set_farewell(Some(farewell));
 
         let result = std::thread::Builder::new()
             .name("crash-test".into())
@@ -471,6 +525,12 @@ mod tests {
             .join();
         assert!(result.is_err());
         assert!(saved.load(Ordering::SeqCst), "emergency save ran");
+        assert_eq!(
+            SAID.load(Ordering::SeqCst),
+            2,
+            "the last word, of both saves"
+        );
+        set_farewell(None);
 
         let report_path = last_report().expect("report written");
         let report = std::fs::read_to_string(&report_path).unwrap();
@@ -499,6 +559,16 @@ mod tests {
         // The next launch sees the report exactly once.
         assert_eq!(take_previous_crash(dir.path()), Some(report_path));
         assert_eq!(take_previous_crash(dir.path()), None);
+
+        // An end that is no panic does the same, also right after one.
+        saved.store(false, Ordering::SeqCst);
+        let outcomes = report_fatal("no graphics card");
+        assert!(saved.load(Ordering::SeqCst));
+        assert_eq!(outcomes[1].result, Ok("recovery/test.bae".into()));
+        let report_path = take_previous_crash(dir.path()).expect("a second report");
+        let report = std::fs::read_to_string(&report_path).unwrap();
+        assert!(report.contains("\nmessage:\nno graphics card"), "{report}");
+        assert_eq!(report_outcomes(&report), outcomes);
         drop(guard);
     }
 

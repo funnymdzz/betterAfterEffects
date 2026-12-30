@@ -16,7 +16,7 @@ use crate::ast::{BinaryOp, UnaryOp};
 use crate::compile::PropCache;
 use crate::compile::{Code, Op, Reg, Slot};
 use crate::heap::*;
-use crate::number::{number_to_string, string_to_number};
+use crate::number::{number_to_string, script_number, string_to_number};
 use crate::regexp::{Captures, Failed, Flags, Regex, Regexps};
 
 /// A native function: `this`, the arguments, whether called with `new`.
@@ -442,13 +442,18 @@ impl Vm {
         let o = self
             .heap
             .alloc(Object::new(Some(proto), Class::Error, Kind::Ordinary));
-        let m = self.names.message;
-        self.heap
-            .get_mut(o)
-            .props
-            .set(Key::Atom(m), str_value(message), DONT_ENUM);
+        self.set_message(o, str_value(message));
         self.stamp_error(o);
         Value::Object(o)
+    }
+
+    /// The message of an error, which is its `description` too.
+    pub fn set_message(&mut self, error: Obj, message: Value) {
+        let d = self.atoms.intern_str("description");
+        let m = self.names.message;
+        let props = &mut self.heap.get_mut(error).props;
+        props.set(Key::Atom(m), message.clone(), DONT_ENUM);
+        props.set(Key::Atom(d), message, DONT_ENUM);
     }
 
     /// Gives an error object the current line and file (`e.line`).
@@ -557,7 +562,48 @@ impl Vm {
             })
     }
 
+    /// Whether it is a script that runs, not BAE's host code. Where AE is not as the standard, only
+    /// scripts have it AE's way.
+    pub fn in_script(&self) -> bool {
+        self.frames.last().is_some_and(|f| !f.code.host)
+    }
+
     // ------------------------------------------------------------ conversions
+
+    /// The class of an object as scripts see it: what the host named those of its own
+    /// (`__lib.named`: `CompItem`, `Group`), else ECMAScript's.
+    pub fn class_name(&self, o: Obj) -> String {
+        match self.named_by_host(o) {
+            Some(name) => name.to_rust(),
+            None => self.heap.get(o).class.name().into(),
+        }
+    }
+
+    /// Where the host's registrations for `o` begin to be looked for: nowhere for the objects,
+    /// lists and functions a script makes.
+    fn first_registered(&self, o: Obj) -> Option<Obj> {
+        let object = self.heap.get(o);
+        let realm = &self.realm;
+        let own = object.proto.is_none_or(|p| {
+            p == realm.object_proto || p == realm.function_proto || p == realm.array_proto
+        });
+        (object.registered || !own).then_some(o)
+    }
+
+    fn named_by_host(&self, o: Obj) -> Option<&Str> {
+        let mut from = self.first_registered(o);
+        while let Some(at) = from {
+            let object = self.heap.get(at);
+            if object.registered
+                && let Some(Value::String(name)) =
+                    self.host_lib.members.get(&(at, self.names.class))
+            {
+                return Some(name);
+            }
+            from = object.proto;
+        }
+        None
+    }
 
     pub fn type_of(&self, v: &Value) -> &'static str {
         match v {
@@ -567,6 +613,10 @@ impl Vm {
             Value::Number(_) => "number",
             Value::String(_) => "string",
             Value::Object(o) => match self.heap.get(*o).kind {
+                // (A property group is called for its members, and is an object: AE 26.2.1.)
+                Kind::Closure { .. } | Kind::Native { .. } if self.named_by_host(*o).is_some() => {
+                    "object"
+                }
                 Kind::Closure { .. } | Kind::Native { .. } | Kind::RegExp(_) => "function",
                 _ => "object",
             },
@@ -640,7 +690,10 @@ impl Vm {
             Value::Null => 0.0,
             Value::Bool(b) => f64::from(u8::from(*b)),
             Value::Number(n) => *n,
-            Value::String(s) => string_to_number(&s.units),
+            Value::String(s) => match string_to_number(&s.units) {
+                n if n.is_nan() && self.in_script() => script_number(&s.units),
+                n => n,
+            },
             Value::Object(_) => {
                 let p = self.to_primitive(v, false)?;
                 self.to_number(&p)?
@@ -977,15 +1030,36 @@ impl Vm {
             let own = self.enumerable_own_keys(o).len();
             Value::Number(own as f64)
         } else if a == names.class {
-            str_value(self.heap.get(o).class.name())
+            str_value(&self.class_name(o))
         } else if a == names.arity && self.is_callable(&Value::Object(o)) {
             let length = Key::Atom(self.names.length);
             return self.get(o, length);
         } else if a == names.reflect {
             return crate::builtins::reflection(self, o);
         } else {
-            Value::Undefined
+            return self.ask_host_for(o, a);
         })
+    }
+
+    /// What the host has for a name `o` does not have (`__lib.missing`); its own code's names
+    /// begin with `_`.
+    fn ask_host_for(&mut self, o: Obj, name: Atom) -> Result<Value, Value> {
+        let mut from = self.first_registered(o);
+        while let Some(at) = from {
+            let object = self.heap.get(at);
+            from = object.proto;
+            if object.registered
+                && let Some((_, asked)) = self.host_lib.asked.iter().find(|(p, _)| *p == at)
+            {
+                if self.atoms.name(name).units.first() == Some(&u16::from(b'_')) {
+                    break;
+                }
+                let asked = asked.clone();
+                let args = vec![Value::Object(o), self.key_value(Key::Atom(name))];
+                return self.call(&asked, Value::Undefined, args);
+            }
+        }
+        Ok(Value::Undefined)
     }
 
     /// The enumerable own keys of `o`.
@@ -1046,9 +1120,11 @@ impl Vm {
                 && object.props.get(key).is_some() =>
             {
                 let slot = mapped[i as usize].unwrap();
-                if let Kind::Env { slots, .. } = &self.heap.get(*env).kind {
-                    return Some(slots[slot as usize].clone());
-                }
+                let env = self.heap.get(*env);
+                return match &env.kind {
+                    Kind::Env { slots, .. } => Some(slots[slot as usize].clone()),
+                    _ => Some(env.props.get(Key::Atom(Atom(slot)))?.value.clone()),
+                };
             }
             _ => {}
         }
@@ -1221,8 +1297,10 @@ impl Vm {
                 let slot = mapped[i as usize].unwrap();
                 let env = *env;
                 object.props.set(key, v.clone(), 0);
-                if let Kind::Env { slots, .. } = &mut self.heap.get_mut(env).kind {
-                    slots[slot as usize] = v;
+                let env = self.heap.get_mut(env);
+                match &mut env.kind {
+                    Kind::Env { slots, .. } => slots[slot as usize] = v,
+                    _ => env.props.set(Key::Atom(Atom(slot)), v, DONT_DELETE),
                 }
                 return Ok(());
             }
@@ -1424,6 +1502,9 @@ impl Vm {
 
     pub fn instance_of(&mut self, v: &Value, f: &Value) -> Result<bool, Value> {
         if !self.is_callable(f) {
+            if self.in_script() {
+                return Ok(false);
+            }
             return self.throw(ErrorKind::Type, "instanceof needs a function");
         }
         let Value::Object(mut o) = v.clone() else {
@@ -1566,9 +1647,13 @@ impl Vm {
     }
 
     fn unary(&mut self, op: UnaryOp, v: &Value) -> Result<Value, Value> {
-        // Operator methods: unary `-` and `~` are called without arguments.
-        if let (Value::Object(o), UnaryOp::Neg | UnaryOp::BitNot) = (v, op) {
-            let i = if op == UnaryOp::Neg { 1 } else { 15 };
+        // Operator methods: unary `-`, `+` and `~` are called without arguments.
+        if let (Value::Object(o), UnaryOp::Neg | UnaryOp::Plus | UnaryOp::BitNot) = (v, op) {
+            let i = match op {
+                UnaryOp::Plus => 0,
+                UnaryOp::Neg => 1,
+                _ => 15,
+            };
             let f = self.get(*o, Key::Atom(self.names.operators[i]))?;
             if self.is_callable(&f) {
                 return self.call(&f, v.clone(), Vec::new());
@@ -1977,6 +2062,7 @@ impl Vm {
                 .take(args.len())
                 .map(|s| match s {
                     Slot::Env { index, .. } => Some(u32::from(*index)),
+                    Slot::Dynamic(name) => Some(name.0),
                     _ => None,
                 })
                 .collect();
@@ -1985,7 +2071,7 @@ impl Vm {
                 Some(proto),
                 Class::Arguments,
                 Kind::Arguments {
-                    env: own_env,
+                    env: own_env.or(code.dynamic.then_some(variables)),
                     mapped,
                 },
             ));
@@ -2934,6 +3020,8 @@ impl Vm {
                     let target = v.as_object();
                     let keys = match &v {
                         Value::Undefined | Value::Null | Value::Hole => Vec::new(),
+                        // (AE goes through no characters.)
+                        Value::String(_) if self.in_script() => Vec::new(),
                         other => {
                             let obj = self.to_object(other)?;
                             self.enumerable_keys(obj)

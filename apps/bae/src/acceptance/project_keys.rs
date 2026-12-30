@@ -5,6 +5,7 @@
 use super::*;
 use bae_motion::items::items;
 use bae_motion::query;
+use egui_kittest::kittest::Queryable as _;
 
 const SHIFT_CMD: Modifiers = Modifiers {
     shift: true,
@@ -249,4 +250,72 @@ fn duplicate_in_the_render_queue_copies_the_render_item() {
     key(&mut h, Modifiers::COMMAND, Key::D);
     assert_eq!(count(&h), 2);
     assert_eq!(layers(&h), before);
+}
+
+/// A column of the Project panel is made wider by the edge of its header, in the whole window:
+/// slowly, and all of it in one frame.
+#[test]
+fn a_column_of_the_project_panel_is_dragged_wider() {
+    let mut h = gui();
+    new_comp(&mut h);
+    let name = bae_ui::a11y::context(&[bae_ui::tr("Column Width"), bae_ui::tr("Name")]);
+    let edge = |h: &Ui| h.get_by_label(&name).rect().center();
+    let from = edge(&h);
+    drag(&mut h, from, from + egui::vec2(60.0, 0.0), Modifiers::NONE);
+    settle(&mut h);
+    let moved = edge(&h).x - from.x;
+    assert!((moved - 60.0).abs() < 1.0, "slowly: {moved}");
+
+    let from = edge(&h);
+    let button = |pos, pressed| Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: Modifiers::NONE,
+    };
+    let mut events = vec![Event::PointerMoved(from), button(from, true)];
+    let way = (1..=5).map(|i| from + egui::vec2(8.0 * i as f32, 0.0));
+    events.extend(way.map(Event::PointerMoved));
+    events.push(button(from + egui::vec2(40.0, 0.0), false));
+    send_batch(&mut h, events);
+    settle(&mut h);
+    let moved = edge(&h).x - from.x;
+    assert!((moved - 40.0).abs() < 1.0, "at once: {moved}");
+}
+
+/// What a row deep in folders has no room for is said beside the pointer, also right after the
+/// column was dragged.
+#[test]
+fn a_row_deep_in_folders_says_where_it_is() {
+    let mut h = gui();
+    new_comp(&mut h);
+    let mut parent = serde_json::Value::Null;
+    for i in 1..=6 {
+        let name = format!("{i} a project that was imported.aep");
+        let folder = serde_json::json!({"name": name, "parent": parent});
+        h.state_mut()
+            .dispatch(Invocation::with_params("folder.create", folder));
+        settle(&mut h);
+        parent = serde_json::json!(item(&h, &name).as_str());
+    }
+    let row = |h: &Ui| h.get_by_label("6 a project that was imported.aep").rect();
+    let says = |h: &Ui| find_texts(h, |t| t.starts_with("1 a project") && t.contains(" ▸ 6 a "));
+    for dragged in [false, true] {
+        if dragged {
+            let name = bae_ui::a11y::context(&[bae_ui::tr("Column Width"), bae_ui::tr("Name")]);
+            let from = h.get_by_label(&name).rect().center();
+            drag(&mut h, from, from + egui::vec2(40.0, 0.0), Modifiers::NONE);
+        }
+        let at = egui::pos2(row(&h).left() + 60.0, row(&h).center().y);
+        send(&mut h, Event::PointerMoved(at));
+        let shown = (0..120).position(|_| {
+            frame(&mut h);
+            !says(&h).is_empty()
+        });
+        assert!(
+            shown.is_some(),
+            "dragged: {dragged}: {:?}",
+            painted_texts(&h)
+        );
+    }
 }

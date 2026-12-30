@@ -275,6 +275,7 @@ api! {
         av_buffer_unref(*mut *mut Buffer) -> ();
         av_frame_alloc() -> *mut Frame;
         av_frame_free(*mut *mut Frame) -> ();
+        av_frame_clone(*const Frame) -> *mut Frame;
 
         av_pix_fmt_desc_get(i32) -> *const Pixel;
         av_dict_set(*mut Ptr, Text, Text, c_int) -> i32;

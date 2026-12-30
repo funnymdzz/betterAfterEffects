@@ -439,7 +439,13 @@ fn group(comp: &mut RenderComp, i: usize, fades: bool) -> RenderComp {
     };
     let layer = &mut comp.layers[i];
     crate::graph::project_masks(&map, layer.masks.iter_mut());
-    crate::graph::project_masks(&map, layer.effect_masks.iter_mut().map(|(_, m)| m));
+    crate::graph::project_masks(
+        &map,
+        layer
+            .effect_limits
+            .iter_mut()
+            .filter_map(|l| l.mask.as_mut()),
+    );
     layer.transform = DAffine2::IDENTITY;
     layer.matrix_3d = None;
     layer.motion_samples = Arc::new([]);
@@ -454,6 +460,7 @@ fn group(comp: &mut RenderComp, i: usize, fades: bool) -> RenderComp {
         shutter: comp.shutter,
         layers,
         camera: comp.camera,
+        default_camera: comp.default_camera,
         lights,
         motion_blur,
         working_space: comp.working_space.clone(),

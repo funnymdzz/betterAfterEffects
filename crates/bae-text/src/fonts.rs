@@ -12,8 +12,11 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
+use bae_model::ColdSort;
 use bae_model::cache_memory::{self, Kept, Searched};
-use fontique::{Blob, Collection, CollectionOptions, FontStyle, SourceCache, SourceKind};
+use fontique::{
+    Blob, Collection, CollectionOptions, FallbackKey, FontStyle, SourceCache, SourceKind,
+};
 use parley::{FontContext, LayoutContext};
 use rustc_hash::FxHashMap;
 use skrifa::{MetadataProvider, string::StringId};
@@ -51,6 +54,16 @@ pub struct FontInstance {
     pub variation: Vec<([u8; 4], f32)>,
     /// What the names of the font's other places begin with.
     pub prefix: String,
+}
+
+impl FontFace {
+    /// Whether the font counts its weight from 1, the regular one (Apple's first
+    /// variable fonts: Skia, 0.48 to 3.2), not from 100 to 900 as all others.
+    pub(crate) fn weight_from_one(&self) -> bool {
+        let own = self.instance.iter().flat_map(|i| &i.variation);
+        own.clone()
+            .any(|(tag, value)| tag == b"wght" && *value < 10.)
+    }
 }
 
 impl FontInstance {
@@ -358,9 +371,12 @@ pub struct FontSystem {
     added_names: Option<Names>,
     /// How many of the project fonts are registered.
     project_fonts: usize,
-    /// Per character: the family that draws it when its font is missing
-    /// ([`Self::substitute`]); `None`: no font has it.
+    /// Per character: the family that draws it when its font is missing or does not
+    /// have it ([`Self::substitute`]); `None`: no font has it.
     substitutes: FxHashMap<char, Option<String>>,
+    /// By a stored font name: the characters that neither the font has nor what the
+    /// system names for their script, and another font does.
+    pub(crate) lacking: FxHashMap<String, Vec<char>>,
     /// With system fonts: the [`reload_system_fonts`] scan they are from.
     system_scan: Option<usize>,
     /// Documents shaped for animated text ([`Self::shaped`]), by a hash of
@@ -561,6 +577,15 @@ fn squash(s: &str) -> String {
         .collect()
 }
 
+/// fontique has one place for the Han font of no language and that of Simplified Chinese, and
+/// whoever asks first fills it. Laying out Latin text asks for no language: an English or a
+/// Japanese Windows then names a Japanese font, all Chinese text got that one, and it has no 边.
+fn ask_for_chinese(collection: &mut Collection) {
+    let chinese = fontique::Language::parse(DEFAULT_LOCALE).ok();
+    let han = fontique::Script::from_bytes(*b"Hani");
+    let _ = collection.fallback_families(FallbackKey::new(han, chinese.as_ref()));
+}
+
 impl FontSystem {
     /// System fonts, CJK fallback for [`DEFAULT_LOCALE`].
     pub fn new() -> Self {
@@ -581,7 +606,8 @@ impl FontSystem {
         }))
     }
 
-    fn with_collection(collection: Collection) -> Self {
+    fn with_collection(mut collection: Collection) -> Self {
+        ask_for_chinese(&mut collection);
         Self {
             fcx: FontContext {
                 collection,
@@ -596,6 +622,7 @@ impl FontSystem {
             added_names: None,
             project_fonts: 0,
             substitutes: FxHashMap::default(),
+            lacking: FxHashMap::default(),
             system_scan: None,
             shaped: FxHashMap::default(),
             shaped_searched: Searched::default(),
@@ -612,6 +639,7 @@ impl FontSystem {
             && let Some(scan) = SYSTEM_SCAN.lock().clone()
         {
             self.fcx.collection = scan;
+            ask_for_chinese(&mut self.fcx.collection);
             self.system_scan = Some(scans);
             self.project_fonts = 0;
             self.resolved.clear();
@@ -619,7 +647,7 @@ impl FontSystem {
             self.files.clear();
             self.added.clear();
             self.added_names = None;
-            self.substitutes.clear();
+            self.forget_substitutes();
             self.shaped.clear();
         }
         if PROJECT_FONT_COUNT.load(Ordering::Acquire) == self.project_fonts {
@@ -633,7 +661,7 @@ impl FontSystem {
         self.resolved.clear();
         self.own.clear();
         self.files.clear();
-        self.substitutes.clear();
+        self.forget_substitutes();
         self.shaped.clear();
     }
 
@@ -679,14 +707,45 @@ impl FontSystem {
         layout
     }
 
-    /// The family that draws `ch` in place of a missing font: the system's
-    /// sans serif or its fallback for the character's script and the locale,
+    fn forget_substitutes(&mut self) {
+        self.substitutes.clear();
+        self.lacking.clear();
+    }
+
+    /// The family that draws `ch` in place of a font that is missing or does not have it: the
+    /// system's sans serif or its fallback for the character's script and the locale,
     /// its emoji, else any font that has the glyph (AE draws missing fonts with a
     /// substitute and keeps the font's name).
     pub(crate) fn substitute(&mut self, ch: char) -> Option<&str> {
-        if !self.substitutes.contains_key(&ch) {
-            use fontique::{FallbackKey, GenericFamily, Query, QueryStatus};
-            use icu_properties::{CodePointMapData, PropertyNamesShort, props::Script};
+        self.find_substitutes([ch]);
+        self.substitutes[&ch].as_deref()
+    }
+
+    /// Finds what [`Self::substitute`] says of each of `chars`. All of them at once: where the
+    /// system has no answer, every font is looked into.
+    pub(crate) fn find_substitutes(&mut self, chars: impl IntoIterator<Item = char>) {
+        use fontique::{FamilyId, GenericFamily, Query, QueryStatus};
+        use icu_properties::{CodePointMapData, PropertyNamesShort, props::Script};
+        let has = |query: &mut Query<'_>, ch: char| {
+            let mut found = None;
+            query.matches_with(|f| {
+                if f.charmap().and_then(|m| m.map(ch)).is_some_and(|g| g != 0) {
+                    found = Some(f.family.0);
+                    QueryStatus::Stop
+                } else {
+                    QueryStatus::Continue
+                }
+            });
+            found
+        };
+        let fcx = &mut self.fcx;
+        let mut left: Vec<char> = Vec::new();
+        let mut found: Vec<(char, FamilyId)> = Vec::new();
+        for ch in chars {
+            if self.substitutes.contains_key(&ch) {
+                continue;
+            }
+            self.substitutes.insert(ch, None);
             let script = CodePointMapData::<Script>::new().get(ch);
             let tag = PropertyNamesShort::<Script>::new()
                 .get(script)
@@ -694,42 +753,52 @@ impl FontSystem {
                 .unwrap_or(*b"Zyyy");
             let locale = fontique::Language::parse(&self.locale).ok();
             let key = FallbackKey::new(fontique::Script::from_bytes(tag), locale.as_ref());
-            let has_glyph = |query: &mut Query<'_>| {
-                let mut found = None;
-                query.matches_with(|f| {
-                    if f.charmap().and_then(|m| m.map(ch)).is_some_and(|g| g != 0) {
-                        found = Some(f.family.0);
-                        QueryStatus::Stop
-                    } else {
-                        QueryStatus::Continue
-                    }
-                });
-                found
-            };
-            let fcx = &mut self.fcx;
             let mut query = fcx.collection.query(&mut fcx.source_cache);
             query.set_families([GenericFamily::SansSerif]);
             query.set_fallbacks(key);
-            let native = has_glyph(&mut query);
-            drop(query);
+            let native = has(&mut query, ch);
             // The system's emoji before any font that has some of them.
-            let emoji = native.or_else(|| {
-                let mut query = fcx.collection.query(&mut fcx.source_cache);
+            let family = native.or_else(|| {
                 query.set_families([GenericFamily::Emoji]);
-                has_glyph(&mut query)
+                has(&mut query, ch)
             });
-            let family = emoji.or_else(|| {
-                let all: Vec<_> = fcx.collection.family_ids().collect();
-                let mut query = fcx.collection.query(&mut fcx.source_cache);
-                query.set_families(all);
-                has_glyph(&mut query)
+            match family {
+                Some(family) => found.push((ch, family)),
+                None => left.push(ch),
+            }
+        }
+        if !left.is_empty() {
+            let ids: Vec<_> = fcx.collection.family_ids().collect();
+            let mut all: Vec<(String, FamilyId)> = (ids.into_iter())
+                .filter_map(|id| Some((fcx.collection.family_name(id)?.to_owned(), id)))
+                // (The Mac's last resort has every character: drawn as a box.)
+                .filter(|(name, _)| !name.starts_with('.') && name != "LastResort")
+                .collect();
+            // By name: the same one every time.
+            all.cold_sort_by(|a, b| a.0.cmp(&b.0));
+            let mut query = fcx.collection.query(&mut fcx.source_cache);
+            query.set_families(all.into_iter().map(|(_, id)| id));
+            query.matches_with(|f| {
+                if let Some(map) = f.charmap() {
+                    left.retain(|&ch| {
+                        let has = map.map(ch).is_some_and(|g| g != 0);
+                        if has {
+                            found.push((ch, f.family.0));
+                        }
+                        !has
+                    });
+                }
+                if left.is_empty() {
+                    QueryStatus::Stop
+                } else {
+                    QueryStatus::Continue
+                }
             });
-            let name = family
-                .and_then(|id| fcx.collection.family_name(id))
-                .map(str::to_owned);
+        }
+        for (ch, family) in found {
+            let name = fcx.collection.family_name(family).map(str::to_owned);
             self.substitutes.insert(ch, name);
         }
-        self.substitutes[&ch].as_deref()
     }
 
     /// The locale used to pick fallback fonts (BCP 47, e.g. `zh-Hans`, `zh-Hant`, `ja`).
@@ -740,7 +809,7 @@ impl FontSystem {
     /// Changes the fallback locale.
     pub fn set_locale(&mut self, locale: &str) {
         self.locale = locale.to_owned();
-        self.substitutes.clear();
+        self.forget_substitutes();
         self.shaped.clear();
     }
 
@@ -766,7 +835,7 @@ impl FontSystem {
         self.resolved.clear();
         self.own.clear();
         self.files.clear();
-        self.substitutes.clear();
+        self.forget_substitutes();
         self.shaped.clear();
         let mut out = Vec::new();
         for (family_id, _) in registered {
@@ -801,7 +870,7 @@ impl FontSystem {
             .into_iter()
             .filter_map(|id| collection.family_name(id).map(str::to_owned))
             .collect();
-        names.sort_by_key(|n| n.to_lowercase());
+        names.cold_sort_by_cached_key(|n| n.to_lowercase());
         names.dedup();
         names
     }
@@ -981,6 +1050,21 @@ impl FontSystem {
             let name = postscript_name(data.as_ref(), font.index())?;
             (name == *own).then(|| (font.clone(), data))
         })
+    }
+
+    /// Where in `text` the characters are that `face` has no glyph for.
+    pub(crate) fn lacked(&mut self, face: &FontFace, text: &str) -> Vec<std::ops::Range<usize>> {
+        let file = self.file_of(face);
+        let font = file
+            .as_ref()
+            .and_then(|(info, data)| skrifa::FontRef::from_index(data.as_ref(), info.index()).ok());
+        let Some(map) = font.map(|font| font.charmap()) else {
+            return Vec::new();
+        };
+        text.char_indices()
+            .filter(|(_, c)| !c.is_control() && !c.is_whitespace() && map.map(*c).is_none())
+            .map(|(at, c)| at..at + c.len_utf8())
+            .collect()
     }
 
     /// The PostScript name of the installed face `name` stands for: `name`
@@ -1191,6 +1275,44 @@ mod tests {
         let mut sandboxed = FontSystem::without_system_fonts();
         let (name, _) = names.iter().next().unwrap();
         assert_eq!(sandboxed.resolve(name), FontMatch::Missing);
+    }
+
+    /// The font the system names for Chinese lacks a character (a Japanese one has no "边"): only
+    /// that one is drawn with the next font, the document keeps its fonts, and what no font has stays
+    /// a box.
+    #[test]
+    fn a_character_is_drawn_with_the_next_font_that_has_it() {
+        let mut fonts = FontSystem::without_system_fonts();
+        fonts.register_font_data(include_bytes!("../tests/fonts/lacking.ttc").to_vec());
+        let japanese = fonts.fcx.collection.family_id("BAEFixtureJapanese");
+        let chinese = fontique::Language::parse(DEFAULT_LOCALE).ok();
+        let han = fontique::Script::from_bytes(*b"Hani");
+        let key = FallbackKey::new(han, chinese.as_ref());
+        fonts
+            .fcx
+            .collection
+            .set_fallbacks(key, japanese.into_iter());
+        let name = "BAEFixtureLetters-Regular";
+        let doc = bae_model::TextDocument::new("A山那边B那边\u{2603}", name, 48.);
+        let before = doc.clone();
+        // Found out the first time, known the second.
+        for known in [false, true] {
+            assert_eq!(fonts.lacking.contains_key(name), known);
+            let layout = crate::layout_text(&mut fonts, &doc);
+            let glyphs = layout.runs.iter().flat_map(|run| {
+                let glyphs = run.glyphs.iter();
+                glyphs.map(|g| (g.char_index, run.font.index, g.id != 0))
+            });
+            let mut drawn: Vec<_> = glyphs.collect();
+            drawn.sort_unstable();
+            let faces: Vec<_> = drawn.iter().map(|(_, face, _)| *face).collect();
+            assert_eq!(faces[..7], [0, 1, 1, 2, 0, 1, 2]);
+            assert!(drawn[..7].iter().all(|(_, _, drawn)| *drawn), "{drawn:?}");
+            assert_eq!(drawn.len(), 8);
+            assert!(!drawn[7].2, "no font has the snowman");
+        }
+        assert_eq!(fonts.lacking[name], ['边']);
+        assert_eq!(doc, before);
     }
 
     /// After the OS said the fonts changed, a font system already in use

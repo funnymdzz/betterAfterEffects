@@ -36,6 +36,7 @@ app.register("timeline", PanelKind::new("Timeline", |spawn| Box::new(Timeline::n
   - `author: &AuthorId`：本机用户。
   - `resources: &Resources`：应用资源（`Arc<GpuContext>`、`Arc<ViewportTextureRegistry>`，以及别的模块插入的服务，例如 17 的 Agent 会话）。
   - `invoke(id)` / `invoke_with(id, params)`：请求执行一个命令 id，本帧结束后由外壳执行。**面板不直接改数据**，改动都经过 `bae-model` 的 `CommandRegistry`，成为带作者的一步撤销。
+  - **用户做一次，就只撤消一次。**一个动作（`Panel::on_action`、`ActionHandler::handle`）里发出的几条命令，工作台自动并成一步。面板自己画的时候，一次点击要发几条命令（每个选中的图层一条），放在 `cx.one_step(|cx| …)` 里；`cx.one_step_named("Toggle Keyframes", |cx| …)` 还给这一步起名字，编辑菜单和历史面板都用它，名字和 AE 一样。做法是给这几条命令带上同一个 `undo_group`，第一条带 `undo_label`。几条里有一条做不了（图层刚被别人锁上），其余的照做，左下角说是哪一个，撤消时退掉做了的。测试：`bae_ui::testing::assert_one_undo_step`、`apps/bae/src/acceptance/one_undo.rs`。
   - `open_panel(id)`、`close()`：打开 / 关闭面板。
   - `focused`：是否是获得焦点的面板（AE 的蓝框）。
 

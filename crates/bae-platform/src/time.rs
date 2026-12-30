@@ -59,6 +59,18 @@ impl UtcTime {
     }
 }
 
+/// Today in UTC: `2026-12-28`.
+pub fn today() -> String {
+    let now = SystemTime::now().duration_since(UNIX_EPOCH);
+    day_of(now.map_or(0, |t| t.as_secs()))
+}
+
+/// The day of a moment in seconds since 1970, in UTC.
+pub fn day_of(at: u64) -> String {
+    let at = UtcTime::from_unix(at as i64, 0);
+    format!("{:04}-{:02}-{:02}", at.year, at.month, at.day)
+}
+
 /// Howard Hinnant's `civil_from_days`: days since 1970-01-01 → (y, m, d).
 fn civil_from_days(z: i64) -> (i64, u32, u32) {
     let z = z + 719_468;

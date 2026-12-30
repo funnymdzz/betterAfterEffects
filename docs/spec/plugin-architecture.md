@@ -510,7 +510,15 @@ id = "premiere"; name = "Premiere Pro style"; file = "keymaps/premiere.toml"; wo
 
 [[expression_library]]
 id = "easing"; namespace = "easing"; implementation = "script"; entry = "scripts/easing.js"
+
+[[preset]]                               # listed with the user's animation presets
+id = "soft-in"; name = "Soft In"; file = "presets/soft-in.baepreset"     # .baepreset or .ffx
+
+[[template]]                             # a project to begin a new one from
+id = "lower-third"; name = "Lower Third"; file = "templates/lower-third.baez"   # .bae or .baez
 ```
+
+`[market]` (category, pictures, longer texts for the plug-in market): [manifest.md](../plugins/manifest.md).
 
 Commands get the registry id `plugin.<plugin-id>.<command-id>` (dots in the plugin id are
 kept), which is also their MCP tool name; automation scripts get `script.<plugin-id>.<id>`.
@@ -602,6 +610,11 @@ process (§6.4).
 
 ### 6.3 Install / uninstall / enable / disable
 
+> *Implemented in 0.2.7* by `bae-market` ([plugin-market.md](plugin-market.md)), as functions and
+> `bae plugin install|remove|enable|disable|info|pack`. Differences to the text below: an install
+> that needs consent ends with an approval code (exit code 3) instead of `--yes`; the older version
+> is deleted once the new one is in place; native packages are refused.
+
 All four are app-level commands in `CommandRegistry` (so Agents and scripts can call
 them, subject to permissions): `plugin.install {source, scope}`, `plugin.uninstall {id,
 version?, scope}`, `plugin.set_enabled {id, enabled}`, `plugin.list`, and the CLI
@@ -627,7 +640,7 @@ API-compatible versions in trusted scopes (plus the project scope if trusted). S
 1. If the open project's plugin lock (§6.7) names a version and a candidate with the same
    **major** exists, prefer the highest such candidate.
 2. Otherwise pick the highest version; ties are broken by scope: project > user > system
-   > bundled (the most specific scope wins, so a project can ship a fixed copy).
+   > bundled > built in (the most specific scope wins, so a project can ship a fixed copy).
 3. All dependency requirements of active plugins must be satisfied (§6.5); otherwise the
    resolver backtracks to the next-lower candidate, and finally reports a conflict.
 
@@ -1687,7 +1700,7 @@ ships no extra executable; `BAE_PLUGIN_RUNNER` names a dedicated runner (the
   responses). Suite calls that need host state
   (`checkout_input`, `checkout_param`, `bae.command`) become synchronous RPCs back to the
   host; per-pixel helpers (`parallel_for`, `alloc_cpu_image`) run inside the runner.
-- Frames: betterAfterEffects allocates a shared segment for both processes. On Unix the
+- Frames: BetterEffects allocates a shared segment for both processes. On Unix the
   host unlinks the POSIX shared memory name immediately and passes the descriptor over
   the runner's stdin socket. On Windows the runner opens a named pagefile-backed
   section. The host grows the segment on demand and reuses it across frames. The
@@ -1972,7 +1985,8 @@ native — host-mediated APIs check (`bae.command.invoke` of mutating commands n
 ### 21.4 Integrity and signing
 
 At install the host records a content hash of the package; a modified installed package
-is reported in the Plugin Manager. Code signing and a marketplace are out of scope (§1.2).
+is reported (`bae plugin info`, the market's "Installed" page). The market's catalog is signed and has the
+size and SHA-256 of every package: [plugin-market.md](plugin-market.md). Signing of native code is open.
 
 ---
 

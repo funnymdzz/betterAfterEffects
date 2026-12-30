@@ -21,9 +21,11 @@
 #![cfg_attr(not(target_os = "macos"), allow(dead_code, unused_imports))]
 
 mod a11y_focus;
+mod activity_log;
 mod ae_import;
 mod ae_moves;
 mod ae_pictures;
+mod aex_examiner;
 mod another_project;
 mod appearance_colors;
 mod appearance_preferences;
@@ -63,8 +65,10 @@ mod media_panels;
 mod memory_preferences;
 #[cfg(any(target_os = "macos", windows))]
 mod menus;
+mod menus_over_panels;
 mod modal_text_edit;
 mod monkey;
+mod one_undo;
 mod panel_parity;
 mod plugin_waits;
 mod preference_controls;
@@ -111,6 +115,7 @@ mod type_preferences;
 mod version_history;
 mod viewer_clicks;
 mod vision;
+mod window_import_from_ae;
 mod window_workspaces;
 
 use std::collections::VecDeque;
@@ -144,9 +149,11 @@ pub(crate) fn build_app() -> App {
         .add_module(bae_effects::EffectsModule)
         .add_module(bae_motion::MotionModule)
         .add_module(bae_plugin::PluginModule)
+        .add_module(bae_market::MarketModule)
         .add_module(crate::shell::ShellModule)
         .add_module(bae_ui_motion::MotionUiModule)
-        .add_module(bae_ui_collab::CollabUiModule);
+        .add_module(bae_ui_collab::CollabUiModule)
+        .add_module(bae_ui_market::MarketUiModule);
     let _ = builder.register_arc::<dyn bae_render::SourceProvider>(
         bae_vector::SHAPE_PROVIDER,
         Arc::new(bae_vector::render::ShapeProvider::new()),
@@ -249,6 +256,8 @@ pub(crate) struct Gui {
     pub dispatched: Vec<Invocation>,
     /// Document outcomes of model commands: `(id, outcome)`.
     pub outcomes: Vec<(String, String)>,
+    /// As the shell's.
+    step_notice: crate::ui::step_notice::StepNotice,
     /// The merge dialog's preview being worked out (as the shell's).
     merge_preview: Option<crate::collab::MergeJob>,
     /// Quit went through (the window would close).
@@ -312,6 +321,7 @@ impl Gui {
             themed: false,
             dispatched: Vec::new(),
             outcomes: Vec::new(),
+            step_notice: Default::default(),
             merge_preview: None,
             quit: false,
             alerts: false,
@@ -354,20 +364,18 @@ impl Gui {
                 }
             }
         }
+        let events = ui.input(|i| i.focused.then(|| i.raw.events.clone()));
+        self.status.user_is_there(&events.unwrap_or_default());
         let invocations = self
             .workspace
             .ui(ui, &self.status, &self.doc, self.app.resources());
         self.pending.extend(invocations);
-        for inv in std::mem::take(&mut *self.sent.lock().unwrap()) {
+        let sent = std::mem::take(&mut *self.sent.lock().unwrap());
+        for inv in sent {
             // (Said at once: `dispatched` holds what the user's input ran.)
-            match inv.params["text"]
-                .as_str()
-                .filter(|_| inv.id == ids::NOTICE)
-            {
-                Some(text) => {
-                    self.status.say(text.to_owned());
-                }
-                None => self.pending.push(inv),
+            match inv.id == ids::NOTICE && inv.params["text"].is_string() {
+                true => self.notice(&inv.params),
+                false => self.pending.push(inv),
             }
         }
         let queue = self.app.resource::<bae_ui_motion::SharedRenderQueue>();
@@ -401,6 +409,14 @@ impl Gui {
             bae_ui::settings::apply(&prefs.current());
             self.doc.set_undo_limit(prefs.current().levels_of_undo());
         }
+    }
+
+    /// Says a notice (`ids::NOTICE`) as the shell does, with what it offers.
+    fn notice(&mut self, params: &serde_json::Value) {
+        let text = params["text"].as_str().unwrap_or_default();
+        self.status.say(text.to_owned());
+        self.status.notice_action = crate::ui::NoticeAction::of(params);
+        self.status.notice_kept = params["stays"] == true;
     }
 
     /// `shell::Shell::dispatch` without the window.
@@ -484,10 +500,7 @@ impl Gui {
                 }
             }
             ids::HELP => {}
-            ids::NOTICE => {
-                let text = inv.params["text"].as_str().unwrap_or_default();
-                self.status.say(text.to_owned());
-            }
+            ids::NOTICE => self.notice(&inv.params),
             // Sharing needs the shell's event loop to wake it; the document's
             // tests share projects through a folder.
             id if crate::collab::is_command(id) => {}
@@ -533,7 +546,8 @@ impl Gui {
                         // What the step tells its author (a take-over, a
                         // hidden edit), else nothing.
                         let notes = self.doc.take_edit_notes();
-                        self.status.notice = crate::ui::edit_notice(self.doc.stage(), &notes);
+                        let text = crate::ui::edit_notice(self.doc.stage(), &notes);
+                        self.status.notice = self.step_notice.after(&inv, None).unwrap_or(text);
                         self.status.notice_action = crate::ui::edit_notice_action(
                             self.doc.stage(),
                             &notes,
@@ -550,7 +564,9 @@ impl Gui {
                     }
                     Outcome::ReadOnly => "read-only".to_owned(),
                     Outcome::Failed(error) => {
-                        self.status.notice = crate::ui::failure_notice(&error);
+                        let failure = Some(crate::ui::failure_notice(&error));
+                        let text = self.step_notice.after(&inv, failure);
+                        self.status.notice = text.unwrap_or_default();
                         self.status.notice_action = None;
                         format!("failed: {error}")
                     }
@@ -1236,7 +1252,7 @@ pub(crate) fn in_child_at(test: &str, env: &[(&str, &str)], cwd: Option<&Path>) 
     for (k, v) in env {
         command.env(k, v);
     }
-    let output = output_within(&mut command, std::time::Duration::from_secs(600));
+    let output = output_within(&mut command, child_limit());
     let stdout = String::from_utf8_lossy(&output.stdout);
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
@@ -1244,6 +1260,14 @@ pub(crate) fn in_child_at(test: &str, env: &[(&str, &str)], cwd: Option<&Path>) 
         "child test {test} failed:\n{stdout}\n{stderr}"
     );
     false
+}
+
+/// How long a child may take: ten minutes where eight threads run at once, longer in
+/// proportion on a smaller machine. (On GitHub's Intel Mac, four slow cores, the four
+/// parts of the menu's test needed more than ten.)
+fn child_limit() -> std::time::Duration {
+    let threads = std::thread::available_parallelism().map_or(4, |n| n.get() as u64);
+    std::time::Duration::from_secs(600 * 8 / threads.clamp(2, 8))
 }
 
 /// `Command::output` (stdin closed, output captured) that fails the test, and

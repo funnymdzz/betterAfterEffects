@@ -265,6 +265,41 @@ fn scripts_save_frames_sample_past_the_layer_and_quit() {
     assert!(quit.load(std::sync::atomic::Ordering::Relaxed));
 }
 
+/// The numbers older scripts call menu commands by: the nine layer styles, read right after,
+/// Remove All, the settings page they send the user to; and one there is not stops no script.
+#[test]
+fn scripts_run_menu_commands_by_their_older_numbers() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = desktop_with(dir.path(), false);
+    run(
+        &mut h,
+        r#"
+        var c = app.project.items.addComp("S", 200, 200, 1, 2, 25), l = c.layers.addSolid([1, 0, 0], "s", 50, 50, 1);
+        c.openInViewer(); l.selected = true;
+        function on() {
+            for (var g = l.property("ADBE Layer Styles"), o = [], i = 2; i <= g.numProperties; i++) if (g.property(i).enabled) o.push(g.property(i).matchName.split("/")[0]);
+            return o;
+        }
+        for (var id = 9000; id <= 9008; id++) {
+            app.executeCommand(id);
+            if (on().length !== id - 8999) throw Error(id + ": " + on());
+            if (id === 9000 && on()[0] !== "dropShadow") throw Error("the first: " + on());
+        }
+        app.executeCommand(3744);
+        if (on().length) throw Error("left: " + on());
+        app.executeCommand(123456789);
+        l.name = "still running";
+        app.executeCommand(2359);
+        "#,
+    );
+    let names = |h: &Ui| {
+        let stage = h.state().doc.stage();
+        let layers = query::comp_layers(stage, &query::comps(stage)[0]);
+        query::display_name(&stage.prim(&layers[0]).unwrap())
+    };
+    assert_eq!(names(&h), "still running");
+}
+
 /// FMT's shape merge: `executeCommand` Copy and Paste of selected shape
 /// groups inside the run (the result read at once); a shape layer's pixels
 /// for `sampleImage`; `project.close(DO_NOT_SAVE_CHANGES)` closes at once, so
@@ -329,6 +364,51 @@ fn scripts_copy_paste_groups_sample_shapes_and_close_before_quitting() {
     );
     assert!(query::comps(h.state().doc.stage()).is_empty());
     assert!(!h.state().doc.is_dirty());
+}
+
+/// `app.executeCommand` between `beginUndoGroup` and `endUndoGroup` is undone
+/// with the rest (AE), whether the script has the app's window or a session.
+#[test]
+fn a_menu_command_a_script_runs_is_part_of_its_undo_step() {
+    use super::monkey::{difference, lines};
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = desktop(dir.path());
+    let app = &h.state().app;
+    let actions = app.resource::<bae_ui::Actions>().unwrap().clone();
+    let desktop = app.resource::<bae_ui_motion::script_services::Desktop>();
+    desktop.unwrap().use_actions(move |inv| actions.send(inv));
+    run(
+        &mut h,
+        "var c = app.project.items.addComp('S', 200, 100, 1, 2, 25); \
+         c.layers.addSolid([1, 0, 0], 'a', 50, 50, 1); c.openInViewer();",
+    );
+    let source = r#"
+        app.beginUndoGroup("Both");
+        var layer = app.project.activeItem.layer(1);
+        layer.property("Opacity").setValue(50);
+        layer.selected = true;
+        app.executeCommand(app.findMenuCommandId("Fit to Comp"));
+        app.endUndoGroup();
+    "#;
+    for params in [
+        json!({"source": source, "interactive": true}),
+        json!({"source": source, "session": "main"}),
+    ] {
+        h.state_mut().doc.clear_undo();
+        let before = lines(h.state().stage());
+        run_with(&mut h, params);
+        settle(&mut h);
+        let layer = h.state().layers()[0].clone();
+        let stage = h.state().stage();
+        let scale =
+            query::attr_spec(stage, &layer, "transform:scale").and_then(|s| s.value.clone());
+        assert_eq!(scale, Some(bae_model::Value::Vec3([400.0, 200.0, 100.0])));
+        assert_eq!(h.state().doc.undo_state().0.as_deref(), Some("Both"));
+        h.state_mut().dispatch(Invocation::new(ids::UNDO));
+        settle(&mut h);
+        assert_eq!(difference(&before, &lines(h.state().stage())), None);
+        assert_eq!(h.state().doc.undo_state().0, None);
+    }
 }
 
 #[test]
@@ -921,8 +1001,8 @@ fn scriptui_panel_controls_sit_at_their_bounds_with_icons_and_hover() {
     assert!(find_texts(&h, |t| t == "Without bounds").is_empty());
     // A number as the text shows as text, as in AE.
     wait_for(&mut h, "4217");
-    // The 4×4 icon, centered in the 32×32 button.
-    let center = top.min + egui::vec2(16.0, 76.0);
+    // The 4×4 icon, centered in the 32×32 button; the label is in the middle of its 20 pixels.
+    let center = egui::pos2(top.min.x + 16.0, top.center().y + 66.0);
     let textured = |shape: &egui::Shape| match shape {
         egui::Shape::Mesh(m) => {
             m.texture_id != egui::TextureId::default() && m.calc_bounds().contains(center)
@@ -1044,6 +1124,49 @@ fn scripts_read_the_timeline_selection_and_measure_layers() {
     );
     let other = named(&h, "Other");
     assert_eq!(h.state().session().lock().active_comp, Some(other));
+}
+
+/// Whether a comp is the panel in front, which alone has its menu.
+fn comp_in_front(h: &Ui) -> bool {
+    let of = |l: &str| l.starts_with("Composition") && l.ends_with("Panel Menu");
+    h.query_by(|n| n.label().as_deref().is_some_and(of))
+        .is_some()
+}
+
+/// `comp.openInViewer()` brings the comp's panel to the front whatever was there, also for the
+/// comp that was open already, and it has the keyboard then (AE 26.2.1).
+#[test]
+fn a_comp_a_script_opens_comes_to_the_front() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = desktop(dir.path());
+    // (As the window does when it is made.)
+    let app = &h.state().app;
+    let actions = app.resource::<bae_ui::Actions>().unwrap().clone();
+    let desktop = app.resource::<bae_ui_motion::script_services::Desktop>();
+    desktop.unwrap().use_actions(move |inv| actions.send(inv));
+    let open = "var c = app.project.items.addComp('Film', 100, 100, 1, 5, 25); c.openInViewer();";
+    run(&mut h, open);
+    settle(&mut h);
+    assert!(comp_in_front(&h));
+    for other in ["footage", "layer", "flowchart"] {
+        h.state_mut().dispatch(Invocation::with_params(
+            bae_ui::action::ids::OPEN_PANEL,
+            json!({"id": other}),
+        ));
+        settle(&mut h);
+        assert!(!comp_in_front(&h), "{other} is");
+        let again = r#"var v = app.project.activeItem.openInViewer();
+            if (v.type !== ViewerType.VIEWER_COMPOSITION || !v.active) throw Error("viewer");"#;
+        run(&mut h, again);
+        settle(&mut h);
+        assert!(comp_in_front(&h), "over {other}");
+        // The spacebar is the comp's, not the footage's.
+        key(&mut h, Modifiers::NONE, Key::Space);
+        assert!(h.state().is_playing(), "over {other}");
+        key(&mut h, Modifiers::NONE, Key::Space);
+        settle(&mut h);
+        assert!(!h.state().is_playing());
+    }
 }
 
 /// A script session (a CEP page's `evalScript`) shows the system's folder
@@ -1338,12 +1461,8 @@ fn a_script_saves_an_ae_project_and_hears_what_is_not_in_it() {
     assert!(dialogs.unexpected.is_empty() && dialogs.errors.is_empty());
 }
 
-/// An agent's script saves after it ran; the agent's reply waits for that and
-/// says what is not in the file, or why there is none.
-#[test]
-fn an_agent_hears_how_its_scripts_save_went() {
-    let dir = tempfile::tempdir().unwrap();
-    let mut h = desktop(dir.path());
+/// An AI in the app: runs its `script_run`s through its interface, and says what each saved.
+fn agent_of(h: &Ui) -> impl Fn(&mut Ui, String) -> serde_json::Value + use<> {
     let (send, asked) = std::sync::mpsc::channel();
     h.state()
         .app
@@ -1355,7 +1474,7 @@ fn an_agent_hears_how_its_scripts_save_went() {
     let server =
         bae_agent::BaeMcpServer::with_host(mailbox.clone(), crate::agent_host::app_options());
     // As `Shell::run_agent_calls`, and the app's actions after it.
-    let call = |h: &mut Ui, source: String| {
+    move |h: &mut Ui, source: String| {
         let server = server.clone();
         let reply =
             std::thread::spawn(move || server.call("script_run", json!({"source": source})));
@@ -1373,7 +1492,64 @@ fn an_agent_hears_how_its_scripts_save_went() {
         let reply = reply.structured.unwrap();
         assert_eq!(reply["output"]["error"], serde_json::Value::Null, "{reply}");
         reply["saved"].clone()
+    }
+}
+
+/// An AI's script opens a comp, a layer and footage while the user is in another panel: the comp
+/// is the active one, but the panel in front and the keyboard stay the user's.
+#[test]
+fn an_agents_script_leaves_the_panels_as_they_are() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = desktop(dir.path());
+    let two = "app.project.items.addComp('One', 100, 100, 1, 5, 25).openInViewer();
+        var c = app.project.items.addComp('Two', 100, 100, 1, 5, 25);
+        c.layers.addSolid([1, 0, 0], 'Red', 50, 50, 1);";
+    run(&mut h, two);
+    settle(&mut h);
+    let front = |h: &mut Ui, panel: &str| {
+        h.state_mut().dispatch(Invocation::with_params(
+            bae_ui::action::ids::OPEN_PANEL,
+            json!({"id": panel}),
+        ));
+        settle(h);
     };
+    let call = agent_of(&h);
+    // (The solid is footage to a script.)
+    let script = |opens: &str| {
+        format!(
+            "for (var i = 1; i <= app.project.numItems; i++) {{
+                var c = app.project.item(i);
+                if (c instanceof CompItem && c.name === 'Two') {{ {opens}; break; }}
+            }} 1"
+        )
+    };
+    front(&mut h, "footage");
+    assert!(!comp_in_front(&h));
+    call(&mut h, script("c.openInViewer()"));
+    settle(&mut h);
+    let active = h.state().session().lock().active_comp.clone().unwrap();
+    assert_eq!(query::display_name_of(h.state().stage(), &active), "Two");
+    assert!(!comp_in_front(&h));
+    key(&mut h, Modifiers::NONE, Key::Space);
+    assert!(!h.state().is_playing(), "the keyboard went to the comp");
+    front(&mut h, "composition");
+    for opens in [
+        "c.layer(1).openInViewer()",
+        "c.layer(1).source.openInViewer()",
+    ] {
+        call(&mut h, script(opens));
+        settle(&mut h);
+        assert!(comp_in_front(&h), "{opens}");
+    }
+}
+
+/// An agent's script saves after it ran; the agent's reply waits for that and
+/// says what is not in the file, or why there is none.
+#[test]
+fn an_agent_hears_how_its_scripts_save_went() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = desktop(dir.path());
+    let call = agent_of(&h);
     let save = |file: &str| {
         let file = json!(dir.path().join(file));
         format!("app.project.save(new File({file})); 1")

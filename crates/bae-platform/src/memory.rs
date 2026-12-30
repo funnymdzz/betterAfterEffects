@@ -85,6 +85,49 @@ pub fn reserve(installed: Option<u64>, requested: u64) -> u64 {
         .max(requested)
 }
 
+/// When BAE makes room for the program in front of it. (In front itself it keeps to [`reserve`].)
+#[derive(Clone, Copy, Debug)]
+pub struct Behind {
+    /// Only after it was behind for so long: who looks something up comes back at once.
+    pub after: std::time::Duration,
+    /// Once less than this part of the computer's memory is free, `least` bytes at least,
+    pub from: u64,
+    pub least: u64,
+    /// until this part is.
+    pub until: u64,
+    /// A computer with less than `small.0` bytes: once less than `small.1` are free, until
+    /// `small.2` are.
+    pub small: (u64, u64, u64),
+    /// Without waiting once less than this part is free.
+    pub at_once: u64,
+}
+
+pub const BEHIND: Behind = Behind {
+    after: std::time::Duration::from_secs(20),
+    from: 16,
+    least: 4 << 30,
+    until: 12,
+    small: (24 << 30, 3 << 30, 4 << 30),
+    at_once: 32,
+};
+
+/// How much BAE may hold behind other programs ([`BEHIND`]), with `held` now and `free` left. It
+/// goes no lower than `floor` for them.
+pub fn room_behind(installed: Option<u64>, free: u64, held: u64, floor: u64) -> u64 {
+    let installed = installed.unwrap_or_default();
+    let (from, until) = match BEHIND.small {
+        (small, from, until) if installed < small => (from, until),
+        _ => {
+            let from = (installed / BEHIND.from).max(BEHIND.least);
+            (from, from / BEHIND.until * BEHIND.from)
+        }
+    };
+    match free.checked_sub(from) {
+        Some(spare) => held.saturating_add(spare),
+        None => held.saturating_sub(until - free).max(floor.min(held)),
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Pressure {
     Normal,
@@ -523,6 +566,31 @@ mod platform {
 
 #[cfg(test)]
 mod tests {
+    /// What a look at the memory costs, once a second in the background: the numbers, and the
+    /// program in front.
+    #[test]
+    #[ignore = "timing"]
+    fn a_look_at_the_memory_is_cheap() {
+        let look = || {
+            let free = super::available_bytes();
+            let pressure = super::pressure(free, 1 << 30);
+            let here = crate::at_work() || crate::process::is_active();
+            (super::total_bytes(), free, pressure, here)
+        };
+        let (_, free, _, here) = look();
+        let start = std::time::Instant::now();
+        for _ in 0..1000 {
+            std::hint::black_box(look());
+        }
+        let each = start.elapsed() / 1000;
+        eprintln!("a look at the memory: {each:?}; {free:?} free, the user is here: {here}");
+        let start = std::time::Instant::now();
+        for _ in 0..1000 {
+            std::hint::black_box(crate::process::is_active());
+        }
+        eprintln!("the program in front: {:?} of it", start.elapsed() / 1000);
+    }
+
     #[test]
     fn preview_reserve_and_pressure_thresholds() {
         use super::{Pressure::*, classify, reserve};

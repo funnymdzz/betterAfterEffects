@@ -4,8 +4,10 @@
 //! replaces the characters of a text layer and keeps its style (committing an
 //! edit). Character and Paragraph panel styling is separate (E's commands).
 
+use std::collections::HashSet;
+
 use bae_model::{
-    Command, CommandError, LayerKind, PrimPath, TextDocument, Time, Transaction, Value,
+    Command, CommandError, LayerKind, PrimPath, Stage, TextDocument, Time, Transaction, Value,
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -35,6 +37,99 @@ pub fn new_document(text: impl Into<String>, size: f64) -> TextDocument {
     let mut doc = TextDocument::new(text, DEFAULT_FONT, size);
     doc.style.baseline_direction = bae_model::BaselineDirection::UprightRoman;
     doc
+}
+
+const EMPTY: &str = "<empty text layer>";
+
+/// What After Effects calls a text layer that nobody has named: all of its text in one line
+/// (26.2.1: a line break is a space, a soft one nothing).
+fn name_of_text(text: &str) -> String {
+    if text.trim().is_empty() {
+        return crate::names::localized(EMPTY).to_owned();
+    }
+    let kept = text.chars().filter(|c| *c != '\u{3}');
+    kept.map(|c| if matches!(c, '\r' | '\n') { ' ' } else { c })
+        .collect()
+}
+
+/// The name of a new text layer with this text, or of `layer` when its text becomes this: the
+/// text, numbered where another layer of the comp has that name ("Title 2").
+pub fn layer_name(stage: &Stage, comp: &PrimPath, layer: Option<&PrimPath>, text: &str) -> String {
+    let name = name_of_text(text);
+    let others: HashSet<String> = (query::comp_layers(stage, comp).iter())
+        .filter(|l| Some(*l) != layer)
+        .map(|l| query::display_name_of(stage, l))
+        .collect();
+    let numbered = (2..).map(|n| format!("{name} {n}"));
+    let mut names = std::iter::once(name.clone()).chain(numbered);
+    names.find(|n| !others.contains(n)).expect("one is free")
+}
+
+/// Whether a layer whose text is `text` has the name After Effects gives it, or the one BAE gave
+/// new layers before 0.2.8 (the first line).
+fn is_named_by(name: &str, text: &str) -> bool {
+    let own = |of: &str| {
+        name == of
+            || (name.strip_prefix(of).and_then(|n| n.strip_prefix(' ')))
+                .is_some_and(|n| n.parse::<u32>().is_ok())
+    };
+    if text.trim().is_empty() {
+        let shown = crate::names::english_default(name);
+        return own(EMPTY) || shown.is_some_and(|n| n.starts_with(EMPTY));
+    }
+    let first: String = (text.lines().next().unwrap_or_default().trim().chars())
+        .take(64)
+        .collect();
+    own(&name_of_text(text)) || !first.is_empty() && own(&first)
+}
+
+/// The text a layer's name goes by: that of the first keyframe, whatever the time is, and never
+/// what an expression makes of it.
+fn text_named_by(stage: &Stage, layer: &PrimPath) -> Option<String> {
+    let spec = query::attr_spec(stage, layer, SOURCE)?;
+    let first = spec.keyframes.values().next().map(|k| &k.value);
+    match first.or(spec.value.as_ref())? {
+        Value::TextDocument(doc) => Some(doc.text.clone()),
+        _ => None,
+    }
+}
+
+/// What somebody calls `layer` with `name`, and whether that has to be kept as theirs because
+/// it is what its text says. Empty: a text layer goes by its text again (AE).
+pub(crate) fn given_name(stage: &Stage, layer: &PrimPath, name: String) -> (String, bool) {
+    let comp = query::owning_comp(stage, layer);
+    let Some((text, comp)) = text_named_by(stage, layer).zip(comp) else {
+        return (name, false);
+    };
+    if name.is_empty() {
+        return (layer_name(stage, &comp, Some(layer), &text), false);
+    }
+    let own = is_named_by(&name, &text);
+    (name, own)
+}
+
+/// Makes `edit`, which may change the text of `layer`; its name goes with the text, as in After
+/// Effects, until somebody gives it another, and the expressions that name it with the name.
+pub(crate) fn with_name<T>(
+    tx: &mut Transaction<'_>,
+    layer: &PrimPath,
+    edit: impl FnOnce(&mut Transaction<'_>) -> Result<T, CommandError>,
+) -> Result<T, CommandError> {
+    let was = text_named_by(tx.stage(), layer);
+    let out = edit(tx)?;
+    let stage = tx.stage();
+    let old = query::display_name_of(stage, layer);
+    if let (Some(was), Some(is)) = (was, text_named_by(stage, layer))
+        && was != is
+        && is_named_by(&old, &was)
+        && !crate::replace_source::has_own_name(stage, layer)
+        && let Some(comp) = query::owning_comp(stage, layer)
+    {
+        let name = layer_name(stage, &comp, Some(layer), &is);
+        set(tx, layer, "name", Value::String(name.clone()))?;
+        bae_anim::fix_expressions_of_locked_too(tx, &old, &name);
+    }
+    Ok(out)
 }
 
 /// `name` as projects store fonts: its PostScript name, for a family's name
@@ -157,12 +252,7 @@ impl Command for CreateText {
             CreateLayerParams {
                 comp: p.comp,
                 kind: LayerKind::Text,
-                name: p.name.or_else(|| {
-                    p.text
-                        .trim()
-                        .is_empty()
-                        .then(|| crate::names::localized("<empty text layer>").to_owned())
-                }),
+                name: p.name,
                 source: None,
                 index: p.index,
                 color: None,
@@ -406,6 +496,7 @@ impl Command for ConvertTextKind {
                     attr: "transform:anchor_point".into(),
                     time,
                     value: Value::Vec3(a),
+                    exact: false,
                 },
             )?;
         }
@@ -501,6 +592,7 @@ impl Command for SetText {
                 attr: SOURCE.into(),
                 time,
                 value: Value::TextDocument(Box::new(doc)),
+                exact: false,
             },
         )?;
         Ok(SetTextOutput { changed: true })
@@ -832,6 +924,7 @@ impl Command for SetTextStyle {
                     attr: SOURCE.into(),
                     time,
                     value: Value::TextDocument(Box::new(doc)),
+                    exact: false,
                 },
             )?;
         }
@@ -941,5 +1034,63 @@ mod style_tests {
         off.apply(&mut doc, 1..2);
         assert_eq!(doc.style_at(1).fill_color, [fill[0], fill[1], fill[2], 0.0]);
         assert_eq!(doc.style_at(0).fill_color, fill);
+    }
+
+    /// As After Effects 26.2.1: the name goes with the text until somebody gives the layer one,
+    /// by the first keyframe, numbered where another layer has it.
+    #[test]
+    fn a_text_layer_is_called_what_it_says_until_it_is_named() {
+        use serde_json::{Value as Json, json};
+        type Run<'a> = &'a mut dyn FnMut(&str, Json) -> (Json, Vec<String>);
+        let mut reg = bae_model::CommandRegistry::with_builtins();
+        crate::register_commands(&mut reg);
+        let me = bae_model::AuthorId::new("user:test").unwrap();
+        let mut stage = Stage::new();
+        let mut run = |id: &str, params: Json| -> (Json, Vec<String>) {
+            let out = reg.execute(&mut stage, &me, id, params);
+            let out = out.unwrap_or_else(|e| panic!("{id}: {e}")).output;
+            let comp = PrimPath::new("/comps/N").unwrap();
+            let mut layers = query::comp_layers(&stage, &comp);
+            layers.reverse();
+            let names = layers.iter().map(|l| query::display_name_of(&stage, l));
+            (out, names.collect())
+        };
+        run("comp.create", json!({"name": "N"}));
+        let add = |run: Run<'_>, text: &str| {
+            let new = json!({"comp": "/comps/N", "text": text, "position": [0.0, 0.0]});
+            let (out, names) = run("text.create", new);
+            (out["path"].clone(), names)
+        };
+        let (a, names) = add(&mut run, "One\nTwo\nThree");
+        assert_eq!(names, ["One Two Three"]);
+        let say = |run: Run<'_>, l: &Json, text: &str| {
+            run("text.set_text", json!({"layer": l, "text": text})).1
+        };
+        assert_eq!(say(&mut run, &a, "Same"), ["Same"]);
+        let (b, names) = add(&mut run, "Same");
+        assert_eq!(names, ["Same", "Same 2"]);
+        assert_eq!(say(&mut run, &a, "New"), ["New", "Same 2"]);
+        assert_eq!(say(&mut run, &b, "New"), ["New", "New 2"]);
+        assert_eq!(say(&mut run, &b, ""), ["New", "<empty text layer>"]);
+        assert_eq!(say(&mut run, &b, "Full"), ["New", "Full"]);
+        run("layer.set_name", json!({"layer": b, "name": "Mine"}));
+        assert_eq!(say(&mut run, &b, "Other"), ["New", "Mine"]);
+        // Keyframes: by the first, whatever the time.
+        let key = |run: Run<'_>, at: f64, text: &str| {
+            let doc = Value::TextDocument(Box::new(TextDocument::new(text, DEFAULT_FONT, 72.0)));
+            let time = Time::from_seconds(at);
+            let set =
+                json!({"path": a, "attr": SOURCE, "auto_key": true, "time": time, "value": doc});
+            run("attr.set_at", set).1
+        };
+        assert_eq!(key(&mut run, 1.0, "At 1"), ["At 1", "Mine"]);
+        assert_eq!(key(&mut run, 3.0, "At 3"), ["At 1", "Mine"]);
+        assert_eq!(key(&mut run, 0.0, "At 0"), ["At 0", "Mine"]);
+        let first = json!({"keys": [{"path": a, "attr": SOURCE, "time": Time::ZERO}]});
+        assert_eq!(run("key.delete", first).1, ["At 1", "Mine"]);
+        // (A layer of an older BAE has the first line.)
+        run("layer.set_name", json!({"layer": b, "name": "First"}));
+        assert_eq!(say(&mut run, &b, "First\nsecond"), ["At 1", "First"]);
+        assert_eq!(say(&mut run, &b, "Last"), ["At 1", "Last"]);
     }
 }

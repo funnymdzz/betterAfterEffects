@@ -38,10 +38,9 @@ pub struct TimeStretch {
 }
 
 impl TimeStretch {
-    pub(crate) fn new(stage: &Stage, session: &SharedSession) -> Option<Self> {
+    pub(crate) fn new(stage: &Stage, session: &SharedSession, layers: &[PrimPath]) -> Option<Self> {
         let s = session.lock();
-        let layers: Vec<PrimPath> = s
-            .selected_layers
+        let layers: Vec<PrimPath> = layers
             .iter()
             .filter(|l| !query::is_locked(stage, l))
             .cloned()

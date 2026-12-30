@@ -239,6 +239,49 @@ fn tiff_sequences_round_trip() {
     }
 }
 
+/// Targa: read back as a series, straight and multiplied, the alpha without a label.
+#[test]
+fn targa_sequences_round_trip() {
+    let dir = tempfile::tempdir().unwrap();
+    let frames: Vec<CpuFrame> = (0..3).map(|n| rgba8_frame(n, 9, 5)).collect();
+    for (name, rle, alpha) in [
+        ("straight", false, AlphaMode::Straight),
+        ("premul", true, AlphaMode::Premultiplied),
+        ("rgb", true, AlphaMode::Opaque),
+    ] {
+        let pattern = dir.path().join(format!("{name}/f_[####].tga"));
+        let codec = VideoCodec::Targa { rle };
+        let settings = EncodeSettings::new(pattern, codec, 9, 5, FrameRate::FPS_24);
+        let output = write_sequence(&settings.with_alpha(alpha), &frames);
+        assert_eq!(
+            output.files[2],
+            dir.path().join(format!("{name}/f_0002.tga"))
+        );
+        let mut source = MediaFormats::builtin()
+            .open(&output.files[0], &OpenOptions::sequence(FrameRate::FPS_24))
+            .unwrap();
+        assert_eq!(source.info().kind, MediaKind::ImageSequence);
+        let video = source.info().video.clone().unwrap();
+        assert_eq!(video.frame_count, Some(3));
+        assert_eq!(video.alpha.has_alpha(), alpha.has_alpha());
+        assert_eq!(video.alpha_unlabeled, alpha.has_alpha());
+        for (i, frame) in frames.iter().enumerate() {
+            let wanted = bae_media::export::convert_frame(frame, PixelFormat::Rgba8, alpha);
+            let read = source.decode_cpu(&FrameRequest::new(i as i64)).unwrap();
+            assert_eq!(read.data, wanted.data, "{name} {i}");
+        }
+    }
+    let mut deep = EncodeSettings::new(
+        dir.path().join("deep_####.tga"),
+        VideoCodec::Targa { rle: false },
+        9,
+        5,
+        FrameRate::FPS_24,
+    );
+    deep.bit_depth = 16;
+    assert!(deep.validate().is_err());
+}
+
 #[test]
 fn png_compression_levels_are_lossless() {
     use bae_media::PngCompression;

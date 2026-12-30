@@ -229,3 +229,137 @@ fn auto_keyframe_keys_edited_numbers() {
         Some(Value::Float(40.0))
     );
 }
+
+/// A number an expression gives is dragged from what it shows, and the value under the expression
+/// goes by as much; what is typed is that value (AE 26.2.1: 60, 150 under `value + [100, 0]`,
+/// dragged by 20 pixels, is 80; the field opens with 60).
+#[test]
+fn a_number_under_an_expression_is_dragged_and_typed() {
+    use crate::common::{self, Edit};
+    const POS: &str = "transform:position";
+    let mut h = H::new();
+    let a = h.layer.clone();
+    let value = |x: f64, y: f64| Value::Vec3([x, y, 0.0]);
+    h.run(
+        "attr.set",
+        json!({"path": a, "attr": POS, "value": value(60.0, 150.0)}),
+    );
+    let source = json!({"path": a, "attr": POS, "source": "value + [100, 0]"});
+    h.run("attr.set_expression", source);
+    let own = |h: &H| query::sample_attr(&h.stage, &a, POS, Time::ZERO).unwrap();
+    let under = common::under_expression(&h.stage, &a, POS, Time::ZERO, &value(160.0, 150.0));
+    assert_eq!(under, Some(value(60.0, 150.0)), "typed over");
+    h.edit(&a, POS, Edit::Live(value(180.0, 150.0)));
+    h.apply(&h.edit(&a, POS, Edit::Commit(value(180.0, 150.0))));
+    assert_eq!(own(&h), value(80.0, 150.0));
+    h.undo();
+    assert_eq!(own(&h), value(60.0, 150.0));
+    h.session().lock().scrub = None;
+    h.apply(&h.edit(&a, POS, Edit::Commit(value(90.0, 150.0))));
+    assert_eq!(own(&h), value(90.0, 150.0), "typed");
+    // A keyframe made there (the diamond, Add Keyframe) keeps it, too.
+    let mut eval = bae_anim::Evaluator::new();
+    let keyed = common::value_to_key(&mut eval, &h.stage, &a, POS, Time::ZERO);
+    assert_eq!(keyed, Some(value(90.0, 150.0)));
+}
+
+/// The rows of `attr` in the panel, from the top: the navigator's diamond and the stopwatch.
+fn swept(tl: &TimelinePanel, attr: &str) -> Vec<(Pos2, Pos2)> {
+    let mut rows: Vec<_> = tl.last_swept.iter().filter(|r| r.1 == attr).collect();
+    rows.sort_by(|a, b| a.3.center().y.total_cmp(&b.3.center().y));
+    rows.iter().map(|r| (r.2.center(), r.3.center())).collect()
+}
+
+/// Two layers with Opacity and Rotation shown, both animated from 0 s; the time is 1 s.
+fn two_animated() -> (H, TimelinePanel, [PrimPath; 2]) {
+    let mut h = H::new();
+    let a = h.layer.clone();
+    let b = path(&h.run("layer.create", json!({"comp": h.comp, "kind": "solid"}))["path"]);
+    for l in [&a, &b] {
+        for attr in ["transform:opacity", ROT] {
+            h.run(
+                "attr.set_animated",
+                json!({"path": l, "attr": attr, "animated": true, "time": 0}),
+            );
+        }
+    }
+    let info = query::comp_info(&h.stage, &h.comp).unwrap();
+    let mut tl = TimelinePanel::default();
+    {
+        let s = h.session();
+        let mut s = s.lock();
+        s.graph_editor = false;
+        for l in [&a, &b] {
+            s.reveal.insert(l.clone(), crate::session::Reveal::Animated);
+        }
+        s.set_time(&info, Time::from_seconds(1.0));
+    }
+    h.frame(&mut tl, Vec::new(), Modifiers::NONE);
+    h.frame(&mut tl, Vec::new(), Modifiers::NONE);
+    (h, tl, [a, b])
+}
+
+fn count(h: &H, layer: &PrimPath, attr: &str) -> usize {
+    query::attr_spec(&h.stage, layer, attr).map_or(0, |s| s.keyframes.len())
+}
+
+#[test]
+fn the_diamond_of_one_of_several_selected_layers_keys_them_all() {
+    let (mut h, mut tl, [a, b]) = two_animated();
+    h.session().lock().selected_layers = vec![a.clone(), b.clone()];
+    h.frame(&mut tl, Vec::new(), Modifiers::NONE);
+    let at = swept(&tl, ROT)[0].0;
+    let r = h.click(&mut tl, at, Modifiers::NONE);
+    h.apply(&r);
+    assert_eq!([count(&h, &a, ROT), count(&h, &b, ROT)], [2, 2]);
+    assert_eq!(count(&h, &a, "transform:opacity"), 1, "no other property");
+    // And off again, in one step.
+    h.frame(&mut tl, Vec::new(), Modifiers::NONE);
+    let r = h.click(&mut tl, at, Modifiers::NONE);
+    h.apply(&r);
+    assert_eq!([count(&h, &a, ROT), count(&h, &b, ROT)], [1, 1]);
+    h.undo();
+    assert_eq!([count(&h, &a, ROT), count(&h, &b, ROT)], [2, 2]);
+}
+
+#[test]
+fn a_stroke_down_the_diamonds_or_the_stopwatches_sets_each_it_crosses() {
+    let (mut h, mut tl, [a, b]) = two_animated();
+    h.session().lock().selected_layers.clear();
+    let both = ["transform:opacity", ROT];
+    let all = |h: &H| [&a, &b].map(|l| both.map(|attr| count(h, l, attr)));
+    let rows = |tl: &TimelinePanel| {
+        let mut rows = [swept(tl, both[0]), swept(tl, both[1])].concat();
+        rows.sort_by(|a, b| a.0.y.total_cmp(&b.0.y));
+        rows
+    };
+    let at = rows(&tl);
+    assert_eq!(at.len(), 4);
+    let r = h.drag(&mut tl, at[0].0, at[3].0, Modifiers::NONE);
+    h.apply(&r);
+    assert_eq!(all(&h), [[2; 2]; 2], "a keyframe on each");
+    h.undo();
+    assert_eq!(all(&h), [[1; 2]; 2], "one step");
+    // Stopwatches go on this way, but never off, with all their keyframes.
+    h.frame(&mut tl, Vec::new(), Modifiers::NONE);
+    let r = h.drag(&mut tl, at[0].1, at[3].1, Modifiers::NONE);
+    assert!(r.invocations.is_empty());
+    for l in [&a, &b] {
+        h.session().lock().reveal.insert(
+            l.clone(),
+            crate::session::Reveal::Attrs(both.map(str::to_owned).to_vec()),
+        );
+        for attr in both {
+            h.run(
+                "attr.set_animated",
+                json!({"path": l, "attr": attr, "animated": false, "time": 0}),
+            );
+        }
+    }
+    h.frame(&mut tl, Vec::new(), Modifiers::NONE);
+    h.frame(&mut tl, Vec::new(), Modifiers::NONE);
+    let at = rows(&tl);
+    let r = h.drag(&mut tl, at[0].1, at[3].1, Modifiers::NONE);
+    h.apply(&r);
+    assert_eq!(all(&h), [[1; 2]; 2], "all four on");
+}

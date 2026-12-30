@@ -81,6 +81,15 @@ pub struct PluginManifest {
     /// `[[expression_library]]`.
     #[serde(default, rename = "expression_library")]
     pub expression_libraries: Vec<OtherDecl>,
+    /// `[[preset]]`: animation presets, listed with the user's own.
+    #[serde(default, rename = "preset")]
+    pub presets: Vec<FileDecl>,
+    /// `[[template]]`: projects to begin a new one from.
+    #[serde(default, rename = "template")]
+    pub templates: Vec<FileDecl>,
+    /// `[market]`: what the plug-in market shows beside `[plugin]`.
+    #[serde(default)]
+    pub market: Option<MarketInfo>,
     /// `[x]`: vendor extensions, ignored by the host.
     #[serde(default)]
     pub x: Option<toml::Table>,
@@ -124,6 +133,47 @@ pub struct PluginInfo {
     /// Icon (SVG, package-relative).
     #[serde(default)]
     pub icon: Option<String>,
+}
+
+/// The categories of the plug-in market.
+pub const MARKET_CATEGORIES: &[&str] = &[
+    "stylize",
+    "blur-sharpen",
+    "color",
+    "distort",
+    "generate",
+    "transition",
+    "text",
+    "motion",
+    "template",
+    "workflow",
+    "other",
+];
+
+/// `[market]` (docs/spec/plugin-market.md). English; the other languages are in the locales.
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MarketInfo {
+    /// One of [`MARKET_CATEGORIES`].
+    pub category: String,
+    /// More words it is found by.
+    #[serde(default)]
+    pub tags: Vec<String>,
+    /// The picture in the list (package-relative PNG, JPEG or WebP).
+    #[serde(default)]
+    pub cover: Option<String>,
+    /// More pictures.
+    #[serde(default)]
+    pub screenshots: Vec<String>,
+    /// What it does, in some sentences.
+    #[serde(default)]
+    pub about: String,
+    /// What is new in this version.
+    #[serde(default)]
+    pub changes: String,
+    /// Where its source is.
+    #[serde(default)]
+    pub repository: Option<String>,
 }
 
 /// `[native]`.
@@ -921,6 +971,28 @@ pub struct AutomationDecl {
     pub description: String,
 }
 
+/// `[[preset]]` and `[[template]]`: a file that is there to be used as it is.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FileDecl {
+    /// Contribution id.
+    pub id: String,
+    /// Default display name.
+    pub name: String,
+    /// The file (package-relative).
+    pub file: String,
+    /// Description.
+    #[serde(default)]
+    pub description: String,
+}
+
+/// What a `[[preset]]` can be: BAE's own and After Effects'.
+pub const PRESET_EXTENSIONS: &[&str] = &["baepreset", "ffx"];
+/// What a `[[template]]` can be.
+pub const TEMPLATE_EXTENSIONS: &[&str] = &["bae", "baez"];
+/// What the pictures of `[market]` can be.
+pub const PICTURE_EXTENSIONS: &[&str] = &["png", "jpg", "jpeg", "webp"];
+
 /// A contribution of a kind this host version parses but does not load yet.
 #[derive(Clone, Debug, Deserialize)]
 pub struct OtherDecl {
@@ -976,6 +1048,35 @@ fn place(text: &str, key: &str, message: &str) -> Option<usize> {
     }
 }
 
+/// That the manifest in `table` is for another BAE than this one, and whether nothing else in it
+/// is to be read then: it is written for a later plug-in API.
+fn for_another(table: &toml::Table) -> Option<(bool, ManifestError)> {
+    let plugin = table.get("plugin")?.as_table()?;
+    let text = |key: &str| plugin.get(key).and_then(toml::Value::as_str);
+    let here = semver::Version::parse(bae_platform::VERSION).expect("BAE's own version");
+    let needs = text("host")
+        .filter(|text| semver::VersionReq::parse(text).is_ok_and(|needs| !needs.matches(&here)));
+    let api = text("api").and_then(|text| text.parse::<ApiVersion>().ok());
+    let schema = table
+        .get("schema_version")
+        .and_then(toml::Value::as_integer);
+    let later = schema.is_some_and(|n| n > i64::from(SCHEMA_VERSION))
+        || api.is_some_and(|api| {
+            let known = bae_plugin_sdk::HostApiSupport::SDK_DEFAULT.check(api);
+            matches!(known, Err(bae_plugin_sdk::ApiMismatch::HostTooOld { .. }))
+        });
+    if !later && needs.is_none() {
+        return None;
+    }
+    let message = match needs {
+        Some(needs) => format!("it is for BAE {needs}, this is {here}"),
+        None => format!("it is for a newer BAE than {here}"),
+    };
+    let mut problem = Diagnostic::error(MANIFEST_FILE, message);
+    problem.newer = Some(needs.unwrap_or_default().to_owned());
+    Some((later, ManifestError(problem)))
+}
+
 /// Error returned when a manifest is not valid TOML or does not match the schema.
 #[derive(Clone, Debug, thiserror::Error)]
 #[error("{0}")]
@@ -998,7 +1099,16 @@ impl PluginManifest {
         // times as much of the executable.)
         let table = toml::from_str::<toml::Table>(text)
             .map_err(|e| error(e.message(), e.span().map(|span| span.start)))?;
+        // (Which BAE it is for comes before everything else: what only a later one knows is no
+        // mistake of its author's.)
+        let other = for_another(&table);
+        if let Some((true, problem)) = other {
+            return Err(problem);
+        }
         table.try_into().map_err(|e: toml::de::Error| {
+            if let Some((_, problem)) = other {
+                return problem;
+            }
             // (All that says where is the end of its text: "in `the.key`".)
             let all = e.to_string();
             let key = (all.trim_end().rsplit_once("\nin `")).map_or("", |(_, key)| key);
@@ -1045,8 +1155,39 @@ impl PluginManifest {
             );
         }
         files.extend(self.commands.iter().map(|c| c.schema.as_str()));
+        let own = self.presets.iter().chain(&self.templates);
+        files.extend(own.map(|f| f.file.as_str()));
+        if let Some(market) = &self.market {
+            files.extend(market.cover.as_deref());
+            files.extend(market.screenshots.iter().map(String::as_str));
+        }
         files
     }
+
+    /// Whether a BAE of `version` on `platform` can run it, and if not, why.
+    pub fn fits(&self, version: &semver::Version, platform: Option<&str>) -> Result<(), Misfit> {
+        if let Some(needs) = &self.plugin.host
+            && !needs.matches(version)
+        {
+            return Err(Misfit::Version(needs.to_string()));
+        }
+        let platforms = &self.plugin.platforms;
+        if !platforms.is_empty() && !platform.is_some_and(|p| platforms.iter().any(|q| p == q)) {
+            return Err(Misfit::Platform(platforms.join(", ")));
+        }
+        Ok(())
+    }
+}
+
+/// Why a plug-in is not for this BAE ([`PluginManifest::fits`]).
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum Misfit {
+    /// It needs another version (the requirement).
+    #[error("it needs BAE {0}")]
+    Version(String),
+    /// It is for other systems.
+    #[error("it is only for {0}")]
+    Platform(String),
 }
 
 /// 1-based line and column of byte `offset` in `text`.
@@ -1140,13 +1281,61 @@ impl Validator {
                 ));
             }
         }
+        let files = [
+            ("preset", &m.presets, PRESET_EXTENSIONS),
+            ("template", &m.templates, TEMPLATE_EXTENSIONS),
+        ];
+        for (table, list, extensions) in files {
+            for f in list {
+                unique(self, table, &f.id);
+                if f.name.trim().is_empty() {
+                    self.err("name must not be empty");
+                }
+                self.path(&f.file);
+                self.extension(&f.file, extensions);
+            }
+        }
+        if let Some(market) = &m.market {
+            self.market(market);
+        }
         self.context.clear();
         let any = m.effects.len()
             + m.commands.len()
             + m.automations.len()
+            + m.presets.len()
+            + m.templates.len()
             + others.iter().map(|(_, l)| l.len()).sum::<usize>();
         if any == 0 {
             self.warn("the plugin declares no contributions");
+        }
+    }
+
+    fn extension(&mut self, path: &str, one_of: &[&str]) {
+        let ext = path.rsplit_once('.').map_or("", |(_, ext)| ext);
+        if !one_of.contains(&ext) {
+            self.err(format!("`{path}` must be a .{} file", one_of.join(", .")));
+        }
+    }
+
+    fn market(&mut self, m: &MarketInfo) {
+        self.context = "[market]".into();
+        if !MARKET_CATEGORIES.contains(&m.category.as_str()) {
+            self.err(format!(
+                "unknown category `{}`, expected one of {}",
+                m.category,
+                MARKET_CATEGORIES.join(", ")
+            ));
+        }
+        for picture in m.cover.iter().chain(&m.screenshots) {
+            self.path(picture);
+            self.extension(picture, PICTURE_EXTENSIONS);
+        }
+        if let Some(repository) = &m.repository
+            && !repository.starts_with("https://")
+        {
+            self.err(format!(
+                "repository `{repository}` must begin with https://"
+            ));
         }
     }
 
@@ -1584,10 +1773,19 @@ impl Validator {
                 expr(self, "output width", w);
                 expr(self, "output height", h);
             }
-            if style == ShaderStyle::Pixel
-                && (roi.whole_input || roi.margin_sources().iter().any(Option::is_some))
-            {
-                self.err("pixel-style effects read only their own pixel; remove the read margins or use style = \"compute\"");
+            if style == ShaderStyle::Pixel {
+                let margins = roi.margin_sources().iter().any(Option::is_some);
+                let remove = match (roi.whole_input, margins) {
+                    (true, true) => Some("whole_input and the read margins"),
+                    (true, false) => Some("whole_input"),
+                    (false, true) => Some("the read margins"),
+                    (false, false) => None,
+                };
+                if let Some(remove) = remove {
+                    self.err(format!(
+                        "pixel-style effects read only their own pixel; remove {remove} or use style = \"compute\""
+                    ));
+                }
             }
         }
         if e.class == EffectClass::Transition && style == ShaderStyle::Pixel {

@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::project::ItemDrag;
+use bae_model::Time;
 
 /// A comp dragged over the viewer is taken (its box shows where it lands); a
 /// folder or the comp itself is not; a drop makes it a layer at the pointer.
@@ -33,6 +34,37 @@ fn dragged_items_are_taken_where_they_can_become_layers() {
         .find(|i| i.params["source"] == json!(other))
         .expect("a layer of the dropped comp");
     assert_eq!(made.params["position"], json!([320.0, 180.0]));
+}
+
+/// Several items at once: the first one that was selected is on top, all of them above the
+/// layers that are there, whichever is selected, and then all are (AE 26.2.1).
+#[test]
+fn items_dropped_together_are_on_top_in_the_order_they_were_selected_in() {
+    let mut h = H::new();
+    let [one, two] = ["One", "Two"].map(|name| {
+        let comp = json!({"width": 320, "height": 180, "name": name});
+        path(&h.run("comp.create", comp)["path"])
+    });
+    let below = h.solid([200.0, 100.0], [320.0, 180.0]);
+    h.solid([20.0, 10.0], [320.0, 180.0]);
+    h.session().lock().selected_layers = vec![below];
+    let had = bae_motion::query::comp_layers(&h.stage, &h.comp);
+    crate::drag_feedback::install(&h.ctx);
+    let at = h.screen(100.0, 80.0);
+    egui::DragAndDrop::set_payload(&h.ctx, ItemDrag(vec![two.clone(), one.clone()]));
+    h.move_to(at, Modifiers::NONE, Vec::new());
+    let r = h.pointer_button(at, false, Modifiers::NONE);
+    h.apply(&r);
+    h.frame(Vec::new(), Modifiers::NONE);
+    let layers = bae_motion::query::comp_layers(&h.stage, &h.comp);
+    let source = |l: &PrimPath| {
+        let layer = h.stage.prim(l).unwrap();
+        layer.value("source").and_then(|v| v.as_prim_ref().cloned())
+    };
+    assert_eq!(source(&layers[0]), Some(two));
+    assert_eq!(source(&layers[1]), Some(one));
+    assert_eq!(layers[2..], had);
+    assert_eq!(h.session().lock().selected_layers, layers[..2]);
 }
 
 /// What others see of a drag does not depend on a second viewer, whichever is
@@ -103,6 +135,82 @@ fn moving_an_item_into_a_folder_keeps_its_layers() {
     // Back to the top of the project.
     let out = h.run("item.move", json!({"items": [moved]}));
     assert_eq!(path(&out["paths"][0]).parent(), Some(PrimPath::root()));
+}
+
+/// The comp in work goes into a folder, the folder into another one, and all of it back with
+/// Undo: it stays open, at its time and with what is selected in it (AE 26.2.1), and a viewer
+/// locked to it keeps it.
+#[test]
+fn a_comp_stays_open_when_its_item_moves() {
+    let mut h = H::new();
+    let other = path(
+        &h.run(
+            "comp.create",
+            json!({"width": 320, "height": 180, "name": "Other"}),
+        )["path"],
+    );
+    let solid = h.solid([200.0, 100.0], [320.0, 180.0]);
+    let mask = path(
+        &h.run(
+            "mask.create",
+            json!({"layer": solid, "kind": "rect", "position": [10.0, 10.0], "size": [50.0, 50.0]}),
+        )["mask"],
+    );
+    let folders: Vec<_> = ["Folder", "Around"]
+        .map(|name| path(&h.run("folder.create", json!({ "name": name }))["path"]))
+        .into();
+    let second = Time::from_seconds(1.0);
+    {
+        let session = h.session();
+        let mut s = session.lock();
+        s.open_comp(&other);
+        s.open_comp(&h.comp);
+        let info = query::comp_info(&h.stage, &h.comp).unwrap();
+        s.set_time(&info, second);
+        s.selected_items = vec![h.comp.clone()];
+        s.selected_layers = vec![solid.clone()];
+        s.selected_props = vec![(solid.clone(), "transform:position".to_owned())];
+        s.selected_groups = vec![crate::session::group_id(&mask).unwrap()];
+    }
+    h.viewer.locked = true;
+    h.frame(Vec::new(), Modifiers::NONE);
+    let told = |h: &H, from: &PrimPath, to: &PrimPath| {
+        let session = h.session();
+        let s = session.lock();
+        let at = |p: &PrimPath| p.reparent(from, to).unwrap();
+        assert_eq!(s.active_comp.as_ref(), Some(to));
+        assert_eq!(s.open_comps, [to.clone(), other.clone()]);
+        assert_eq!(s.time(to), second);
+        assert_eq!(s.selected_items, std::slice::from_ref(to));
+        assert_eq!(s.selected_layers, [at(&solid)]);
+        assert_eq!(s.selected_props[0].0, at(&solid));
+        assert_eq!(
+            crate::session::group_prim(&s.selected_groups[0]),
+            Some(at(&mask))
+        );
+        assert_eq!(h.viewer.pinned.as_ref(), Some(to));
+    };
+    let start = h.comp.clone();
+    told(&h, &start, &start);
+    h.run("item.move", json!({"items": [start], "folder": folders[0]}));
+    h.frame(Vec::new(), Modifiers::NONE);
+    let inside = folders[0].child(start.name()).unwrap();
+    told(&h, &start, &inside);
+    // Both at once, before anybody looked.
+    let top = path(&h.run("item.move", json!({"items": [inside]}))["paths"][0]);
+    h.run("item.move", json!({"items": [top], "folder": folders[0]}));
+    h.run(
+        "item.move",
+        json!({"items": [folders[0]], "folder": folders[1]}),
+    );
+    h.frame(Vec::new(), Modifiers::NONE);
+    let deep = folders[1].child(folders[0].name()).unwrap();
+    told(&h, &start, &deep.child(start.name()).unwrap());
+    for _ in 0..4 {
+        h.stage.undo(&h.author).unwrap();
+        h.frame(Vec::new(), Modifiers::NONE);
+    }
+    told(&h, &start, &start);
 }
 
 /// An effect dragged in from Effects & Presets: the row there holds egui's
@@ -412,4 +520,56 @@ fn a_layer_that_is_dragged_does_not_follow_itself() {
             assert!(follow(&farther, &moved));
         }
     }
+}
+
+/// The picture and the handles of a dragged layer are made of where the hand is now,
+/// not of where it was a picture ago.
+#[test]
+fn a_dragged_layer_is_under_the_hand_in_the_same_picture() {
+    let mut h = H::new();
+    let layer = h.solid([200.0, 100.0], [320.0, 180.0]);
+    h.tools().lock().set(Tool::Selection);
+    h.frame(Vec::new(), Modifiers::NONE);
+    h.drag_to((320.0, 180.0), (340.0, 180.0), Modifiers::NONE);
+    for x in [360.0, 400.0, 350.0] {
+        let at = h.screen(x, 180.0);
+        h.move_to(at, Modifiers::NONE, Vec::new());
+        let comp = h.viewer.last_comp.clone().unwrap();
+        let shown = comp.layer(&layer).unwrap().transform.position.x;
+        assert!((shown - x).abs() < 1.0, "the hand is at {x}, it at {shown}");
+    }
+    h.release((350.0, 180.0), Modifiers::NONE);
+}
+
+/// The viewer is drawn before the panel whose number is dragged: as the button goes up the
+/// new value has not been committed yet, and the old one must not show for that moment.
+#[test]
+fn a_dragged_number_never_shows_its_old_value_as_the_button_goes_up() {
+    let mut h = H::new();
+    let layer = h.solid([100.0, 100.0], [320.0, 180.0]);
+    let at = pos2(5.0, 790.0);
+    h.frame(vec![Event::PointerMoved(at)], Modifiers::NONE);
+    h.pointer_button(at, true, Modifiers::NONE);
+    let session = h.session();
+    session.lock().scrub = Some(crate::session::Scrub {
+        auto_key: false,
+        path: layer.clone(),
+        attr: "transform:scale".into(),
+        value: Value::Vec3([-40.0, -40.0, 100.0]),
+        peers: Vec::new(),
+        time: bae_model::Time::ZERO,
+        committed: None,
+    });
+    let scale = |h: &H| {
+        let comp = h.viewer.last_comp.clone().expect("a comp was shown");
+        comp.layer(&layer).expect("the layer").transform.scale.x
+    };
+    h.frame(Vec::new(), Modifiers::NONE);
+    assert_eq!(scale(&h), -40.0, "while it is dragged");
+    h.pointer_button(at, false, Modifiers::NONE);
+    assert_eq!(scale(&h), -40.0, "as the button goes up");
+    // (Nobody took it: a drag that was given up.)
+    h.frame(Vec::new(), Modifiers::NONE);
+    assert!(session.lock().scrub.is_none());
+    assert_eq!(scale(&h), 100.0);
 }

@@ -24,8 +24,11 @@ use crate::common;
 #[derive(Default)]
 pub struct EffectsPanel {
     search: String,
-    /// Expanded categories (English names); a search expands every match.
+    /// Expanded categories when browsing without a search.
     open: HashSet<String>,
+    /// Matches start expanded. A disclosure click applies to this query only.
+    last_query: String,
+    search_closed: HashSet<String>,
     options: Options,
     selection: Option<Selection>,
     /// Selectable rows as last drawn, in order, with the category each is in.
@@ -125,24 +128,86 @@ fn project_depth(stage: &bae_model::Stage) -> u8 {
 }
 
 impl EffectsPanel {
+    fn search_field(&mut self, ui: &mut Ui, id: egui::Id, scanning: bool) {
+        ui.horizontal(|ui| {
+            let label = scanning.then(|| {
+                ui.painter().layout_no_wrap(
+                    tr("Scanning…").to_owned(),
+                    egui::TextStyle::Small.resolve(ui.style()),
+                    color::ACCENT_HOVER,
+                )
+            });
+            let width = ui.available_width();
+            let gap = ui.spacing().item_spacing.x;
+            // Keep enough room to type even in a narrow dock.
+            let compact = label
+                .as_ref()
+                .is_some_and(|text| width < 90.0 + gap + text.size().x);
+            let reserved = label
+                .as_ref()
+                .map_or(0.0, |text| gap + if compact { 10.0 } else { text.size().x });
+            ui.add(
+                egui::TextEdit::singleline(&mut self.search)
+                    .id(id)
+                    .hint_text(tr("Search"))
+                    .desired_width((width - reserved).max(0.0)),
+            );
+            if let Some(text) = label {
+                let status = if compact {
+                    let (rect, response) = ui.allocate_exact_size(vec2(10.0, 10.0), Sense::hover());
+                    ui.painter()
+                        .circle_filled(rect.center(), 3.0, color::ACCENT_HOVER);
+                    response
+                } else {
+                    ui.label(text)
+                };
+                status.on_hover_text(tr("Scanning plug-ins. More effects may appear."));
+            }
+        });
+    }
+
+    fn begin_query(&mut self, query: &str) {
+        if query != self.last_query {
+            self.search_closed.clear();
+            query.clone_into(&mut self.last_query);
+        }
+    }
+
+    fn expanded(&self, key: &str) -> bool {
+        if self.last_query.is_empty() {
+            self.open.contains(key)
+        } else {
+            !self.search_closed.contains(key)
+        }
+    }
+
+    fn set_expanded(&mut self, key: &str, open: bool) {
+        let (folders, add) = if self.last_query.is_empty() {
+            (&mut self.open, open)
+        } else {
+            (&mut self.search_closed, !open)
+        };
+        if add {
+            folders.insert(key.to_owned());
+        } else {
+            folders.remove(key);
+        }
+    }
+
     /// A folder's row, `label` as shown; whether what is in it is drawn.
-    fn preset_folder(&mut self, ui: &mut Ui, key: &str, label: &str, searching: bool) -> bool {
-        let mut open = searching || self.open.contains(key);
+    fn preset_folder(&mut self, ui: &mut Ui, key: &str, label: &str) -> bool {
+        let mut open = self.expanded(key);
         ui.horizontal(|ui| {
             let toggle = widgets::disclosure(ui, &mut open).clicked();
             let label = ui.selectable_label(false, label).clicked();
             if label {
                 open = !open;
             }
-            if !searching && (toggle || label) {
-                if open {
-                    self.open.insert(key.to_owned());
-                } else {
-                    self.open.remove(key);
-                }
+            if toggle || label {
+                self.set_expanded(key, open);
             }
         });
-        searching || open
+        open
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -161,26 +226,15 @@ impl EffectsPanel {
         for group in recipes.chunk_by(|a, b| segment(a) == segment(b)) {
             let folder = segment(&group[0]);
             let path = format!("{prefix}{folder}");
-            let matches = |name: &str| {
-                name.to_lowercase().contains(query) || tr(name).to_lowercase().contains(query)
-            };
-            if !group
-                .iter()
-                .any(|r| matches(r.name) || r.folder.split('/').any(matches))
-            {
+            if !group.iter().any(|r| recipe_matches(r, query)) {
                 continue;
             }
-            if self.preset_folder(
-                ui,
-                &format!("presets/{path}"),
-                tr(folder),
-                !query.is_empty(),
-            ) {
+            if self.preset_folder(ui, &format!("presets/{path}"), tr(folder)) {
                 ui.indent(&path, |ui| {
                     if group[0].folder != path {
                         self.builtin_folders(ui, group, &format!("{path}/"), query, apply, rows);
                     } else {
-                        for r in group.iter().filter(|r| matches(r.name) || r.folder.split('/').any(matches)) {
+                        for r in group.iter().filter(|r| recipe_matches(r, query)) {
                             let selected = matches!(self.selection, Some(Selection::Builtin(n)) if n == r.name);
                             let resp = ui
                                 .selectable_label(selected, tr(r.name))
@@ -229,7 +283,7 @@ impl EffectsPanel {
             let name = folder(&group[0]);
             let path = format!("{}{name}", &group[0].folder[..start]);
             let id = format!("{key}/{path}");
-            if self.preset_folder(ui, &id, &name, !query.is_empty()) {
+            if self.preset_folder(ui, &id, &name) {
                 ui.indent(&id, |ui| {
                     self.preset_files(ui, key, group, &path, query, apply, rows);
                 });
@@ -302,11 +356,7 @@ impl EffectsPanel {
         if self.fold != 0
             && let Some(category) = at.and_then(|i| self.rows[i].1.clone())
         {
-            if self.fold > 0 {
-                self.open.insert(category);
-            } else {
-                self.open.remove(&category);
-            }
+            self.set_expanded(&category, self.fold > 0);
         }
         (self.step, self.fold) = (0, 0);
     }
@@ -331,6 +381,13 @@ impl EffectsPanel {
 /// Whether a search finds `preset`: by its name or a folder it is in.
 fn preset_matches(preset: &IndexedPreset, query: &str) -> bool {
     query.is_empty() || preset.find.contains(query)
+}
+
+/// The same of one that BAE has built in, in both languages.
+fn recipe_matches(recipe: &crate::presets::builtins::Recipe, query: &str) -> bool {
+    let matches =
+        |name: &str| name.to_lowercase().contains(query) || tr(name).to_lowercase().contains(query);
+    matches(recipe.name) || recipe.folder.split('/').any(matches)
 }
 
 /// Category key of the user presets (AE lists it first).
@@ -452,9 +509,51 @@ impl EffectsPanel {
     }
 }
 
+/// How far the lines about scripts keep from the edges of the panel.
+const EDGE: f32 = 6.0;
+
+/// The way to more effects and presets than there are here.
+const MARKET: &str = "Find More in the Plug-in Market...";
+
+/// The market, with what was looked for here.
+fn open_market(cx: &mut PanelContext<'_>, search: &str) {
+    let bae_ui::Invocation { id, mut params } = bae_ui::Invocation::plugin_market();
+    if !search.trim().is_empty() {
+        params["search"] = search.trim().into();
+    }
+    cx.invoke_with(&id, params);
+}
+
+/// A script or a project template of a plug-in. They are not in this list, and are looked for here
+/// all the same: a line says where they are.
+#[derive(Clone, Debug)]
+pub struct PluggedTool {
+    /// As it is shown.
+    pub name: String,
+    /// All it is found by.
+    pub find: String,
+    /// `Script: Animation > Script Tools`.
+    pub place: String,
+    /// What the button beside it is called, and does.
+    pub button: String,
+    pub does: Invocation,
+}
+
+/// Finds them in the plug-ins that are loaded (an app resource).
+pub struct PluggedTools(pub Box<dyn Fn() -> Vec<PluggedTool> + Send + Sync>);
+
 impl Panel for EffectsPanel {
     fn tab(&self, _cx: &PanelContext<'_>) -> TabInfo {
         TabInfo::new(tr("Effects & Presets"))
+    }
+
+    fn search(&mut self, text: &str) {
+        self.search = text.to_owned();
+        // (Whatever was hidden before, it is to be seen.)
+        self.options = Options {
+            grouping: self.options.grouping,
+            ..Options::default()
+        };
     }
 
     fn on_action(&mut self, action: &Invocation, cx: &mut PanelContext<'_>) -> bool {
@@ -481,13 +580,13 @@ impl Panel for EffectsPanel {
 
     fn menu(&mut self, ui: &mut Ui, cx: &mut PanelContext<'_>) {
         let session = common::session(cx.resources);
-        let can_save = !crate::presets::effects_to_save(&session).is_empty();
+        let can_save = crate::presets::save::can_save(cx.stage, &session);
         if ui
             .add_enabled(can_save, egui::Button::new(save_preset_title()))
             .clicked()
         {
             ui.close();
-            crate::presets::save(cx, &session);
+            cx.invoke(actions::ids::SAVE_PRESET);
         }
         if ui.button(tr("Browse Presets...")).clicked() {
             ui.close();
@@ -548,6 +647,10 @@ impl Panel for EffectsPanel {
             super::manager::open(cx);
             ui.close();
         }
+        if ui.button(tr(MARKET)).clicked() {
+            open_market(cx, &self.search);
+            ui.close();
+        }
     }
 
     fn ui(&mut self, ui: &mut Ui, cx: &mut PanelContext<'_>) {
@@ -567,15 +670,17 @@ impl Panel for EffectsPanel {
             #[cfg(target_os = "android")]
             self.touch_search(ui, cx);
         } else {
-            ui.horizontal(|ui| {
-                ui.add(
-                    egui::TextEdit::singleline(&mut self.search)
-                        .hint_text(tr("Search"))
-                        .desired_width(f32::INFINITY),
-                );
-            });
+            let scanning = cx
+                .resources
+                .get::<bae_aex::Again>()
+                .is_some_and(bae_aex::Again::scanning);
+            // (The same field whatever becomes of the panel around it: one that begins to scroll
+            // gives what is in it other ids, and who types would lose the keyboard.)
+            let id = egui::Id::new(("effects & presets search", cx.panel.as_str()));
+            self.search_field(ui, id, scanning);
         }
         ui.add_space(4.0);
+        let list_area = ui.available_rect_before_wrap();
         let registries = super::registries(cx.resources);
         let implemented = |m: &str| registries.as_ref().is_some_and(|r| r.def(m).is_some());
         // AE's effects, plus registered effects AE does not have (plugins)
@@ -598,6 +703,7 @@ impl Panel for EffectsPanel {
             rows.extend(registry_rows(&r.defs));
         }
         let query = self.search.trim().to_lowercase();
+        self.begin_query(&query);
         let depth = project_depth(cx.stage);
         rows.retain(|r| r.matches(&query) && self.options.accepts(r.capabilities, depth));
         #[cfg(target_os = "android")]
@@ -606,14 +712,14 @@ impl Panel for EffectsPanel {
             self.touch_rows(ui, cx, rows);
             return;
         }
-        let (presets, ae) = cx
+        let ((presets, users), ae) = cx
             .resources
             .get::<Arc<PresetIndex>>()
             .map(|index| {
                 if self.options.show_presets {
                     index.refresh(false);
                 }
-                (index.entries(), index.ae())
+                (index.listed(), index.ae())
             })
             .unwrap_or_default();
         if let Some(Selection::Preset(selected)) = &self.selection
@@ -638,9 +744,19 @@ impl Panel for EffectsPanel {
                 .1
                 .push(row);
         }
-        let searching = !query.is_empty();
+        // (A search leaves no heading with nothing below it, as in AE.)
+        let found = |entries: &[IndexedPreset]| entries.iter().any(|e| preset_matches(e, &query));
+        let users_found = query.is_empty() || found(&presets[..users.min(presets.len())]);
+        let presets_found = users_found
+            || found(&presets)
+            || ae.iter().any(|ae| found(&ae.entries))
+            || (crate::presets::builtins::LIBRARY.iter()).any(|r| recipe_matches(r, &query));
         let mut apply: Option<String> = None;
         let mut apply_preset = None;
+        let mut market = false;
+        let tools = cx.resources.get::<PluggedTools>();
+        let tools = tools.filter(|_| !query.is_empty()).map(|tools| (tools.0)());
+        let mut tool = None;
         let mut list: Rows = Vec::new();
         let mut scroll = egui::ScrollArea::vertical().auto_shrink([false, false]);
         if browse {
@@ -649,36 +765,40 @@ impl Panel for EffectsPanel {
         scroll
             .show(ui, |ui| {
                 // * Animation Presets first, as in AE.
-                if self.options.show_presets && self.preset_folder(ui, PRESETS, tr(PRESETS), searching) {
+                if self.options.show_presets
+                    && presets_found
+                    && self.preset_folder(ui, PRESETS, tr(PRESETS))
+                {
                     ui.indent(PRESETS, |ui| {
                         // The presets that come with the After Effects
                         // installed here, in its folders.
-                        if let Some(ae) = &ae
-                            && ae.entries.iter().any(|e| preset_matches(e, &query))
-                            && self.preset_folder(ui, "presets/ae", &ae.app, searching)
-                        {
-                            ui.indent("presets/ae", |ui| {
-                                self.preset_files(ui, "presets/ae", &ae.entries, "", &query, &mut apply_preset, &mut list);
-                            });
+                        for ae in ae.iter() {
+                            let key = format!("presets/ae/{}", ae.app);
+                            if ae.entries.iter().any(|e| preset_matches(e, &query))
+                                && self.preset_folder(ui, &key, &ae.app)
+                            {
+                                ui.indent(&key, |ui| {
+                                    self.preset_files(ui, &key, &ae.entries, "", &query, &mut apply_preset, &mut list);
+                                });
+                            }
                         }
                         self.builtin_folders(ui, crate::presets::builtins::LIBRARY, "", &query, &mut apply_preset, &mut list);
-                        if self.preset_folder(ui, "presets/user", tr("User Presets"), searching) {
+                        // A folder for each plug-in, called as it is.
+                        let (users, plugged) = presets.split_at(users.min(presets.len()));
+                        self.preset_files(ui, "presets/plugged", plugged, "", &query, &mut apply_preset, &mut list);
+                        if users_found && self.preset_folder(ui, "presets/user", tr("User Presets")) {
                             ui.indent("presets/user", |ui| {
-                                self.preset_files(ui, "presets/user", &presets, "", &query, &mut apply_preset, &mut list);
+                                self.preset_files(ui, "presets/user", users, "", &query, &mut apply_preset, &mut list);
                             });
                         }
                     });
                 }
                 for (shown, (category, mut effects)) in by_category {
                     if self.options.grouping != Grouping::Alphabetical {
-                        let mut open = searching || self.open.contains(&category);
+                        let mut open = self.expanded(&category);
                         ui.horizontal(|ui| {
-                            if widgets::disclosure(ui, &mut open).clicked() && !searching {
-                                if open {
-                                    self.open.insert(category.clone());
-                                } else {
-                                    self.open.remove(&category);
-                                }
+                            if widgets::disclosure(ui, &mut open).clicked() {
+                                self.set_expanded(&category, open);
                             }
                             ui.label(&shown);
                         });
@@ -727,8 +847,57 @@ impl Panel for EffectsPanel {
                         });
                     }
                 }
+                for found in tools.iter().flatten() {
+                    if !found.find.to_lowercase().contains(&query) {
+                        continue;
+                    }
+                    // Two lines, neither wider than the panel.
+                    let line = vec2(ui.available_width(), ui.spacing().interact_size.y);
+                    let from_right = egui::Layout::right_to_left(egui::Align::Center);
+                    ui.allocate_ui_with_layout(line, from_right, |ui| {
+                        ui.add_space(EDGE);
+                        if widgets::link(ui, &found.button).clicked() {
+                            tool = Some(found.does.clone());
+                        }
+                        let rest = egui::Layout::left_to_right(egui::Align::Center);
+                        ui.with_layout(rest, |ui| {
+                            ui.add_space(EDGE);
+                            ui.add(egui::Label::new(&found.name).truncate());
+                        });
+                    });
+                    ui.horizontal(|ui| {
+                        ui.add_space(EDGE);
+                        let place = egui::RichText::new(&found.place).weak();
+                        ui.add(egui::Label::new(place).truncate());
+                    });
+                }
+                // Not here: perhaps there.
+                if !query.is_empty() {
+                    ui.add_space(8.0);
+                    market = widgets::link(ui, tr(MARKET)).clicked();
+                }
             });
         self.rows = list;
+        if market {
+            open_market(cx, &self.search);
+        }
+        if let Some(Invocation { id, params }) = tool {
+            cx.invoke_with(&id, params);
+        }
+        // Properties, items and effects dragged onto the list are saved in a
+        // preset (AE: not on the search field).
+        if ui.rect_contains_pointer(list_area)
+            && let Some(parts) = crate::presets::save::dragged(ui.ctx())
+        {
+            crate::drag_feedback::accept(ui.ctx());
+            if crate::drag_feedback::released(ui.ctx()) {
+                egui::DragAndDrop::clear_payload(ui.ctx());
+                let session = common::session(cx.resources);
+                let what = crate::presets::save::dropped(cx.stage, &session, &parts);
+                session.lock().preset_to_save = what;
+                cx.invoke(actions::ids::SAVE_PRESET);
+            }
+        }
         // Double-click: onto the active composition's selected layers (one
         // undo step); without one, nothing happens (AE).
         if let Some(m) = apply {
@@ -736,22 +905,8 @@ impl Panel for EffectsPanel {
             super::apply(cx, &layers, &m);
         }
         if let Some((source, parts)) = apply_preset {
-            let audio = !parts.effects.is_empty()
-                && parts
-                    .effects
-                    .iter()
-                    .all(|e| super::is_audio(cx, &e.match_name));
             let selected = super::selected_layers(cx);
-            let (layers, refused) = super::applicable(cx, &selected, audio);
-            if selected.is_empty() {
-                crate::presets::apply_to_new_layer(cx, &source, &parts);
-            } else if layers.is_empty() {
-                if refused {
-                    super::refuse_lights_and_cameras(cx);
-                }
-            } else {
-                crate::presets::apply_to_layers(cx, &layers, &source, &parts);
-            }
+            crate::presets::apply_to_selection(cx, &selected, &source, &parts);
         }
     }
 }
@@ -846,6 +1001,58 @@ mod tests {
         panel.navigate();
         assert!(!panel.open.contains("Blur & Sharpen"));
     }
+    #[test]
+    fn scanning_hint_fits_the_dock_and_leaves_the_query_alone() {
+        let ctx = egui::Context::default();
+        let mut panel = EffectsPanel {
+            search: "element".into(),
+            ..Default::default()
+        };
+        for (width, scanning, visible) in [
+            (240.0, false, false),
+            (240.0, true, true),
+            (80.0, true, false),
+            (240.0, false, false),
+        ] {
+            let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+                ui.set_width(width);
+                panel.search_field(ui, egui::Id::new("search"), scanning);
+                assert!(ui.min_rect().width() <= width + 1.0);
+            });
+            output.textures_delta.clear();
+            let has_label = output.shapes.iter().any(
+                |s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.text() == tr("Scanning…")),
+            );
+            assert_eq!(has_label, visible, "width {width}, scanning {scanning}");
+            let has_dot = output.shapes.iter().any(
+                |s| matches!(&s.shape, egui::Shape::Circle(c) if c.fill == color::ACCENT_HOVER),
+            );
+            assert_eq!(has_dot, scanning && !visible);
+            assert_eq!(panel.search, "element");
+        }
+    }
+
+    #[test]
+    fn search_folds_last_for_the_query_and_leave_browsing_untouched() {
+        let mut panel = EffectsPanel::default();
+        panel.set_expanded(PRESETS, true);
+        let folder = "presets/Shapes/Elements";
+        panel.begin_query("element");
+        assert!(panel.expanded(folder));
+        panel.set_expanded(folder, false);
+        panel.set_expanded(PRESETS, false);
+        panel.begin_query("element");
+        assert!(!panel.expanded(PRESETS));
+        panel.set_expanded(PRESETS, true);
+        assert!(!panel.expanded(folder));
+        panel.begin_query("elements");
+        assert!(panel.expanded(folder));
+        panel.set_expanded(PRESETS, false);
+        panel.begin_query("");
+        assert!(panel.expanded(PRESETS));
+        assert!(!panel.expanded(folder));
+    }
+
     #[test]
     fn depth_and_gpu_filters_combine_and_persist() {
         let options = Options {

@@ -1,0 +1,78 @@
+# What authors hand in for the plug-in market (docs/plugins/market.md): looked at by
+# tools/market/check.py with a released BAE. Runs without secrets and may write nothing:
+# whoever sends a pull request decides what is in it. A draft runs nothing.
+name: Market
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+    paths: ['market/**']
+
+concurrency:
+  group: market-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  # (`bae plugin install` came with 0.2.7. Before that is out there is nothing to look with.)
+  released:
+    if: ${{ !github.event.pull_request.draft }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      can: ${{ steps.version.outputs.can }}
+    steps:
+      - id: version
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=$(gh release view -R "$GITHUB_REPOSITORY" --json tagName --jq '.tagName | ltrimstr("v")')
+          if [ "$(printf '0.2.7\n%s\n' "$version" | sort -V | head -1)" = 0.2.7 ]; then
+            echo "can=yes" >> "$GITHUB_OUTPUT"
+          else
+            echo "::notice::BAE $version cannot install plug-ins yet: nothing was looked at"
+          fi
+
+  check:
+    needs: released
+    if: needs.released.outputs.can == 'yes'
+    name: market / ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest]
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          path: before
+          sparse-checkout: market
+      - name: The newest BAE
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          bae=$(tools/market/bae.sh bae)
+          "$bae" --version
+          echo "BAE=$bae" >> "$GITHUB_ENV"
+      - name: What is new
+        run: |
+          python=$(command -v python3 || command -v python)
+          "$python" -m unittest tools/market/test_follow.py
+          files=$(git diff --name-only --diff-filter=AM HEAD^1 HEAD -- 'market/entries/*.json')
+          "$python" tools/market/check.py --bae "$BAE" --before before/market --out pictures $files
+      - if: '!cancelled()'
+        uses: actions/upload-artifact@v4
+        with:
+          name: pictures-${{ matrix.os }}
+          path: pictures
+          if-no-files-found: ignore

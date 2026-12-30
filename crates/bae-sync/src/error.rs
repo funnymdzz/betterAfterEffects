@@ -102,6 +102,10 @@ pub enum SyncError {
         /// The top-most ancestor (path at that version) that is gone now.
         revert: bae_model::PrimPath,
     },
+    /// A rollback of one prim gave it its old name, and what goes by that name
+    /// could not follow. Nothing was changed.
+    #[error("what goes by the restored name could not follow it: {0}")]
+    Renamed(String),
     /// [`crate::activity::undo_one`]: the entry moved a prim or edited
     /// several, which only go back with everything after them
     /// ([`crate::activity::go_back`]).

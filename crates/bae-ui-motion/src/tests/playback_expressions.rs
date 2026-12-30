@@ -1,4 +1,5 @@
 //! A second editor and the actual GPU playback pipeline (including RAM hits).
+use crate::display_color::testing::stay_as_in;
 use crate::playback::PlaybackPreview;
 use bae_gpu::viewport::ViewportTextureRegistry;
 use bae_model::{
@@ -15,6 +16,7 @@ fn common_expressions_and_random_remote_edits_match_a_fresh_render() {
     };
     let rate = FrameRate::FPS_30;
     let mut h = super::Harness::new();
+    let _colors = stay_as_in(&h.stage);
     let mut modules = bae_app::AppBuilder::new();
     modules.add_module(bae_effects::EffectsModule);
     let mut app = modules.build();
@@ -250,6 +252,7 @@ fn nested_remapped_motion_blur_keeps_only_unaffected_frames() {
         return;
     };
     let mut h = super::Harness::new();
+    let _colors = stay_as_in(&h.stage);
     let mut comps = Vec::new();
     for i in 0..4 {
         let path: PrimPath = serde_json::from_value(
@@ -404,6 +407,7 @@ fn a_comp_switch_drops_only_the_frames_that_show_it() {
         return;
     };
     let mut h = super::Harness::new();
+    let _colors = stay_as_in(&h.stage);
     let made = |h: &mut super::Harness, id: &str, params| -> PrimPath {
         serde_json::from_value(h.run(id, params)["path"].clone()).unwrap()
     };

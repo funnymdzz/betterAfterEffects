@@ -40,7 +40,7 @@ pub fn android_main(app: AndroidApp) {
         std::env::set_var("BAE_FFMPEG_DIR", libraries);
     }
     let _ = APP.set(app);
-    let _ = crate::run();
+    let _ = crate::main();
     // The process stays when an activity ends, but winit makes one event loop per process:
     // the next start needs a new one.
     std::process::exit(0);

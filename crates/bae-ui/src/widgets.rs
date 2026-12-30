@@ -39,6 +39,8 @@ pub struct HotNumber<'a> {
     display: Option<&'a dyn Fn(f64) -> String>,
     parse: Option<ParseText<'a>>,
     edit_now: bool,
+    /// [`HotNumber::typed_from`].
+    own: Option<f64>,
 }
 
 impl<'a> HotNumber<'a> {
@@ -58,7 +60,15 @@ impl<'a> HotNumber<'a> {
             display: None,
             parse: None,
             edit_now: false,
+            own: None,
         }
+    }
+
+    /// The number the text field opens with and typing changes, where that is
+    /// not the one that is shown (AE: a value under an expression).
+    pub fn typed_from(mut self, own: Option<f64>) -> Self {
+        self.own = own;
+        self
     }
 
     /// Open the text field now with the value selected, so typing replaces it
@@ -216,7 +226,11 @@ fn without_float_noise(v: f64) -> f64 {
 }
 
 impl Widget for HotNumber<'_> {
-    fn ui(self, ui: &mut Ui) -> Response {
+    fn ui(mut self, ui: &mut Ui) -> Response {
+        let large = crate::dialog::touch_controls(ui);
+        if large {
+            self.font.size = self.font.size.max(15.0);
+        }
         crate::read_only::lockable(ui, move |ui| {
             let id = ui.next_auto_id();
             let mut state: HotState = ui.data(|d| d.get_temp(id)).unwrap_or_default();
@@ -225,20 +239,27 @@ impl Widget for HotNumber<'_> {
             } else {
                 self.format(*self.value)
             };
+            let typed = match self.own {
+                Some(own) if !self.mixed => self.format(own),
+                _ => text.clone(),
+            };
             let height = ui.spacing().interact_size.y;
             register_hot(ui, id);
             if self.edit_now && state.editing.is_none() {
-                state.editing = Some(text.clone());
+                state.editing = Some(typed.clone());
                 state.focus = true;
             }
             // Tabbed into from the previous (or next) value.
             if ui.data(|d| d.get_temp::<Id>(Id::new(HOT_NEXT))) == Some(id) {
                 ui.data_mut(|d| d.remove::<Id>(Id::new(HOT_NEXT)));
-                state.editing = Some(text.clone());
+                state.editing = Some(typed.clone());
                 state.focus = true;
             }
 
             if let Some(mut buf) = state.editing.take() {
+                if let Some(own) = self.own {
+                    *self.value = own;
+                }
                 let edit_id = id.with("edit");
                 let entering = std::mem::take(&mut state.focus);
                 if entering {
@@ -326,14 +347,14 @@ impl Widget for HotNumber<'_> {
                     .id(edit_id)
                     .font(self.font.clone())
                     .desired_width(width)
-                    .margin(margin)
+                    .margin(if large { vec2(margin.x, 14.0) } else { margin })
                     .text_color(color::TEXT_STRONG);
                 // The open field keeps the number's name (screen readers, tests).
                 let mut resp = ui.add(edit).labeled(egui::WidgetType::TextEdit, self.label);
                 #[cfg(target_os = "android")]
                 if crate::workbench::touch::enabled() && (entering || resp.has_focus()) {
                     crate::workbench::touch::numeric_field();
-                    if crate::workbench::touch::ime_height() > 0.0 {
+                    if !large && crate::workbench::touch::ime_height() > 0.0 {
                         resp.scroll_to_me(Some(egui::Align::Center));
                     }
                 }
@@ -445,7 +466,8 @@ impl Widget for HotNumber<'_> {
                 };
                 let step = 10f64.powi(-(self.decimals as i32));
                 let raw = state.carry + dx * self.speed * factor;
-                let applied = (raw / step).trunc() * step;
+                // (Ten steps of 0.1 are a little less than 1 in binary.)
+                let applied = (raw / step + raw.signum() * 1e-6).trunc() * step;
                 state.carry = raw - applied;
                 if applied != 0.0 {
                     let v = without_float_noise(*self.value + applied)
@@ -461,7 +483,7 @@ impl Widget for HotNumber<'_> {
             }
             // A click or an accessibility focus opens it for typing.
             if resp.clicked() || crate::a11y::focus_requested(&resp) {
-                state.editing = Some(text.clone());
+                state.editing = Some(typed.clone());
                 state.focus = true;
                 ui.ctx().request_repaint();
             }
@@ -727,13 +749,34 @@ pub fn checkbox_width(ui: &Ui, label: &str) -> f32 {
 /// [`checkbox`] with its label `gap` pt after the box (AE's Effect Controls
 /// puts a checkbox parameter's name 4 pt after it).
 pub fn checkbox_spaced(ui: &mut Ui, checked: &mut bool, label: &str, gap: f32) -> Response {
+    checkbox_named(ui, checked, label, label, gap)
+}
+
+/// [`checkbox_spaced`] with `label` after the box and `name` for assistive
+/// technology: a box with its name before it has nothing after it.
+pub fn checkbox_named(
+    ui: &mut Ui,
+    checked: &mut bool,
+    label: &str,
+    name: &str,
+    gap: f32,
+) -> Response {
     crate::read_only::lockable(ui, |ui| {
+        if crate::dialog::touch_controls(ui) {
+            let checkbox = egui::Checkbox::new(checked, label);
+            let r = if label.is_empty() {
+                ui.add_sized([48.0, 48.0], checkbox)
+            } else {
+                ui.add(checkbox)
+            };
+            return r.labeled_toggle(egui::WidgetType::Checkbox, name, *checked);
+        }
         let (layout, mut resp) = Toggle::allocate(ui, label, gap);
         if resp.clicked() {
             *checked = !*checked;
             resp.mark_changed();
         }
-        let resp = resp.labeled_toggle(egui::WidgetType::Checkbox, label, *checked);
+        let resp = resp.labeled_toggle(egui::WidgetType::Checkbox, name, *checked);
         let on = *checked;
         layout.paint(ui, &resp, |p, b, ink| {
             if on {
@@ -762,6 +805,9 @@ pub fn checkbox_spaced(ui: &mut Ui, checked: &mut bool, label: &str, gap: f32) -
 /// a 2 pt ring, a thick ring around a dark center while selected (Spectrum).
 pub fn radio(ui: &mut Ui, selected: bool, label: &str) -> Response {
     crate::read_only::lockable(ui, |ui| {
+        if crate::dialog::touch_controls(ui) {
+            return ui.radio(selected, label);
+        }
         let (layout, resp) = Toggle::allocate(ui, label, Toggle::GAP);
         let resp = resp.labeled_toggle(egui::WidgetType::RadioButton, label, selected);
         layout.paint(ui, &resp, |p, b, ink| {
@@ -879,6 +925,9 @@ const TOGGLE_HOVER: Color32 = Color32::from_rgb(0xd0, 0xd0, 0xd0);
 /// Accessibility Color Contrast): a gray track with the knob on the left when
 /// off, a blue track with the knob on the right when on.
 pub fn switch(ui: &mut Ui, on: &mut bool, label: &str) -> Response {
+    if crate::dialog::touch_controls(ui) {
+        return checkbox(ui, on, label);
+    }
     crate::read_only::lockable(ui, |ui| {
         let galley = ui
             .painter()
@@ -982,13 +1031,43 @@ pub(crate) fn dropdown_with_source(
     width: f32,
     source: impl Fn(usize) -> Option<&'static str>,
 ) -> Response {
+    let id = |ui: &Ui| ui.id().with(&id_salt);
+    choice_dropdown(ui, &id, selected, items, width, &source)
+}
+
+/// What every [`dropdown`] does: one for them all.
+fn choice_dropdown(
+    ui: &mut Ui,
+    id: &dyn Fn(&Ui) -> Id,
+    selected: &mut usize,
+    items: &[&str],
+    width: f32,
+    source: &dyn Fn(usize) -> Option<&'static str>,
+) -> Response {
     crate::read_only::lockable(ui, |ui| {
         let current = items.get(*selected).copied().unwrap_or("");
         let mut resp = dropdown_field(ui, width, current, current);
         if let Some(class) = source(*selected) {
             crate::a11y::value_source(&resp, class);
         }
-        let id = ui.id().with(id_salt);
+        let id = id(ui);
+        #[cfg(target_os = "android")]
+        if crate::dialog::phone() {
+            use crate::dialog::mobile::{Entry, picker};
+            let choices = items.iter().enumerate().map(|(index, text)| Entry {
+                index,
+                text: (!text.starts_with("(-")).then_some(*text),
+                enabled: true,
+                source: source(index),
+            });
+            if let Some(index) = picker(&resp, id, Some(*selected), choices)
+                && index != *selected
+            {
+                *selected = index;
+                resp.mark_changed();
+            }
+            return resp;
+        }
         let mut picked = None;
         let below = resp.rect.left_bottom();
         egui::Popup::menu(&resp)
@@ -1176,16 +1255,60 @@ pub fn long_dropdown<S: AsRef<str>>(
     width: f32,
     label: &str,
 ) -> Option<usize> {
+    let lines = Lines {
+        count: items.len(),
+        text: &|i| items[i].as_ref().map(AsRef::as_ref),
+        enabled: &enabled,
+    };
+    line_dropdown(ui, id, current, selected, lines, width, label)
+}
+
+/// What every [`long_dropdown`] does: one for them all.
+fn line_dropdown(
+    ui: &mut Ui,
+    id: Id,
+    current: &str,
+    selected: Option<usize>,
+    items: Lines<'_>,
+    width: f32,
+    label: &str,
+) -> Option<usize> {
     crate::read_only::lockable(ui, |ui| {
         let resp = dropdown_field(ui, width, current, label);
+        #[cfg(target_os = "android")]
+        if crate::dialog::phone() {
+            return crate::dialog::mobile::picker(&resp, id, selected, items.entries());
+        }
         let mut picked = None;
         let below = resp.rect.left_bottom();
         egui::Popup::menu(&resp)
             .id(id)
             .width(width.max(DROPDOWN_MENU_WIDTH))
-            .show(|ui| picked = list_menu(ui, id, below, items, selected, enabled));
+            .show(|ui| picked = line_menu(ui, id, below, items, selected));
         picked
     })
+}
+
+/// The lines of a menu, of whatever texts; one without text is a separator.
+struct Lines<'a> {
+    count: usize,
+    text: &'a dyn Fn(usize) -> Option<&'a str>,
+    enabled: &'a dyn Fn(usize) -> bool,
+}
+
+#[cfg(target_os = "android")]
+impl<'a> Lines<'a> {
+    fn entries(&self) -> impl Iterator<Item = crate::dialog::mobile::Entry<'a>> {
+        (0..self.count).map(|index| {
+            let text = (self.text)(index);
+            crate::dialog::mobile::Entry {
+                index,
+                text,
+                enabled: text.is_some() && (self.enabled)(index),
+                source: None,
+            }
+        })
+    }
 }
 
 /// What an open popup shows of a list, `popup` its name and `below` where it opens: a name on
@@ -1199,7 +1322,32 @@ pub fn list_menu<S: AsRef<str>>(
     selected: Option<usize>,
     enabled: impl Fn(usize) -> bool,
 ) -> Option<usize> {
-    let lines = || crate::native_menu::list(items, selected, &enabled);
+    let lines = Lines {
+        count: items.len(),
+        text: &|i| items[i].as_ref().map(AsRef::as_ref),
+        enabled: &enabled,
+    };
+    line_menu(ui, popup, below, lines, selected)
+}
+
+/// What every [`list_menu`] does: one for them all.
+fn line_menu(
+    ui: &mut Ui,
+    popup: Id,
+    below: Pos2,
+    items: Lines<'_>,
+    selected: Option<usize>,
+) -> Option<usize> {
+    #[cfg(target_os = "android")]
+    if crate::dialog::phone() {
+        let room = crate::dialog::mobile::viewport(ui.ctx());
+        ui.set_width((room.width() - 44.0).clamp(1.0, 480.0));
+        return crate::dialog::mobile::choices(ui, selected, items.entries());
+    }
+    let lines = || {
+        let texts: Vec<_> = (0..items.count).map(items.text).collect();
+        crate::native_menu::list(&texts, selected, items.enabled)
+    };
     match crate::native_menu::instead_of_popup(ui, popup, below, lines) {
         crate::native_menu::Outcome::Draw => {}
         outcome => return list_choice(ui, outcome),
@@ -1207,21 +1355,21 @@ pub fn list_menu<S: AsRef<str>>(
     let mut picked = None;
     let mut lines = |ui: &mut Ui| {
         ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
-        for (i, item) in items.iter().enumerate() {
-            let Some(text) = item else {
+        for i in 0..items.count {
+            let Some(text) = (items.text)(i) else {
                 ui.separator();
                 continue;
             };
             let line = |ui: &mut Ui| match selected {
-                Some(at) => ui.selectable_label(at == i, text.as_ref()),
-                None => ui.button(text.as_ref()),
+                Some(at) => ui.selectable_label(at == i, text),
+                None => ui.button(text),
             };
-            if ui.add_enabled_ui(enabled(i), line).inner.clicked() {
+            if ui.add_enabled_ui((items.enabled)(i), line).inner.clicked() {
                 picked = Some(i);
             }
         }
     };
-    match items.len() > LONG_MENU {
+    match items.count > LONG_MENU {
         true => {
             let room = ui.ctx().content_rect().height() * 0.6;
             let area = egui::ScrollArea::vertical().max_height(room);
@@ -1236,6 +1384,10 @@ pub fn list_menu<S: AsRef<str>>(
 /// tall, or as tall as the other controls where `ui` makes them taller (a
 /// form's rows).
 fn dropdown_field(ui: &mut Ui, width: f32, text: &str, label: &str) -> Response {
+    #[cfg(target_os = "android")]
+    if crate::dialog::touch_controls(ui) {
+        return crate::dialog::mobile::field(ui, text, label, width);
+    }
     let height = ui.spacing().interact_size.y.clamp(18.0, 24.0);
     let (rect, resp) = ui.allocate_exact_size(vec2(width, height), Sense::click());
     let resp = resp.labeled_value(egui::WidgetType::ComboBox, label, text);

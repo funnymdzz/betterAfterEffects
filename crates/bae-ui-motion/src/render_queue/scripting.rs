@@ -152,6 +152,7 @@ fn format_number(format: ExportFormat) -> i64 {
         ExportFormat::Exr => 6,
         ExportFormat::Png => 7,
         ExportFormat::Tiff => 12,
+        ExportFormat::Targa => 13,
         ExportFormat::Wav => 14,
         _ => 9,
     }

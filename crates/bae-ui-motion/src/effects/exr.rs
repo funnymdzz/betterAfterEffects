@@ -2,16 +2,45 @@
 use crate::{common::Edit, session::SharedSession};
 use bae_effects::exr_controls::{self, CryptoSelection, IdChannel, Route, Routing};
 use bae_model::ColdSort as _;
-use bae_model::{PrimPath, Time, Value};
+use bae_model::{AssetFile, PrimPath, PrimType, Stage, Time, Value};
 use bae_ui::tr;
-use egui::{ComboBox, Ui};
+use egui::{ComboBox, Label, RichText, Ui};
+
+const PRECOMP: &str = "The channels of an EXR do not come through a precomposition, in After Effects neither. Apply the effect to the layer of the EXR inside it.";
+const NOT_READ: &str = "The channels of this frame are not read yet: show it in the viewer.";
+const NO_EXR: &str =
+    "This layer's footage is no OpenEXR file: there are no channels to choose from.";
+const NO_CRYPTOMATTE: &str = "This EXR has no Cryptomatte. Renderers often save it as a file of its own: import that, and apply the effect to its layer.";
+const NO_PASS: &str =
+    "“{name}” is not in this EXR. Choose another here, or click an object in the viewer.";
+
+/// Why there are no channels to choose from on `layer`.
+fn no_channels(stage: &Stage, layer: &PrimPath) -> &'static str {
+    let source = stage
+        .prim(layer)
+        .and_then(|l| l.value("source")?.as_prim_ref().cloned())
+        .and_then(|source| stage.prim(&source));
+    let is_exr = |file: AssetFile| {
+        let extension = std::path::Path::new(&file.original).extension();
+        extension.is_some_and(|e| e.eq_ignore_ascii_case("exr") || e.eq_ignore_ascii_case("sxr"))
+    };
+    match source {
+        Some(source) if source.is_a(&PrimType::COMP) => PRECOMP,
+        Some(source) if AssetFile::from_prim(&source).is_some_and(is_exr) => NOT_READ,
+        _ => NO_EXR,
+    }
+}
+
+fn note(ui: &mut Ui, text: &str) {
+    ui.add(Label::new(RichText::new(text).weak()).wrap());
+}
 
 pub(super) fn control(
     ui: &mut Ui,
+    stage: &Stage,
     session: &SharedSession,
     effect: &PrimPath,
-    name: &str,
-    id: u32,
+    (name, id): (&str, u32),
     value: Option<&Value>,
     time: Time,
 ) -> Option<Edit> {
@@ -30,14 +59,18 @@ pub(super) fn control(
         .and_then(|f| f.layers.get(&layer))
         .cloned();
     let Some(info) = info else {
-        ui.weak(tr("Source channels unavailable"));
+        note(ui, tr(no_channels(stage, &layer)));
         return Some(Edit::None);
     };
     let mut edit = Edit::None;
     ui.push_id(effect.as_str(), |ui| match name {
+        "Cryptomatte" if info.crypto.is_empty() => note(ui, tr(NO_CRYPTOMATTE)),
         "Cryptomatte" => {
             let mut sel: CryptoSelection = exr_controls::read(value);
             let mut changed = false;
+            if info.crypto_pass(&sel.layer).is_none() {
+                note(ui, &tr(NO_PASS).replace("{name}", &sel.layer));
+            }
             if sel.layer.is_empty()
                 && let Some(first) = info.crypto.first()
             {
@@ -56,7 +89,7 @@ pub(super) fn control(
                         }
                     }
                 });
-            let Some(group) = info.crypto.iter().find(|l| l.name == sel.layer) else {
+            let Some(group) = info.crypto_pass(&sel.layer) else {
                 return;
             };
             let label = if sel.objects.is_empty() {
@@ -208,4 +241,54 @@ pub(super) fn control(
         }
     });
     Some(edit)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use bae_model::{AttrSpec, AuthorId, Op};
+
+    /// A layer of a composition, of a solid, and of an EXR whose frame is not there yet:
+    /// each is told what it is.
+    #[test]
+    fn why_a_layer_has_no_channels() {
+        let path = |p: &str| PrimPath::new(p).unwrap();
+        let mut stage = Stage::new();
+        let file = |name: &str| Some(("file:original", Value::String(name.into())));
+        let sources = [
+            ("/Pre", PrimType::COMP, None),
+            ("/Solid", PrimType::ASSET, None),
+            ("/Photo", PrimType::ASSET, file("/a/photo.png")),
+            ("/Beauty", PrimType::ASSET, file("/a/shot.[0001-0100].EXR")),
+        ];
+        let author = AuthorId::system();
+        let made = stage.transact(&author, "Layers", |tx| {
+            for (source, kind, file) in &sources {
+                let layer = format!("{source}_layer");
+                let of = ("source", Value::PrimRef(path(source)));
+                for (at, kind, value) in [
+                    (path(source), kind.clone(), file.clone()),
+                    (path(&layer), PrimType::LAYER, Some(of)),
+                ] {
+                    tx.apply(Op::CreatePrim {
+                        path: at.clone(),
+                        specifier: Default::default(),
+                        prim_type: Some(kind),
+                        index: None,
+                    })?;
+                    if let Some((attr, value)) = value {
+                        tx.apply(Op::SetAttr {
+                            path: at,
+                            attr: attr.into(),
+                            spec: Some(AttrSpec::with_value(value)),
+                        })?;
+                    }
+                }
+            }
+            Ok::<_, bae_model::ModelError>(())
+        });
+        made.unwrap();
+        let why = sources.map(|(s, ..)| no_channels(&stage, &path(&format!("{s}_layer"))));
+        assert_eq!(why, [PRECOMP, NO_EXR, NO_EXR, NOT_READ]);
+    }
 }

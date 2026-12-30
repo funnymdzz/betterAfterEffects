@@ -105,10 +105,10 @@ pub(crate) fn pointer() -> Option<ae::PF_Point> {
 }
 
 #[cfg(windows)]
-pub(super) static OWNER: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+pub(crate) static OWNER: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
 #[cfg(windows)]
-pub(super) fn owner() -> Option<*mut c_void> {
+pub(crate) fn owner() -> Option<*mut c_void> {
     let hwnd = OWNER.load(Ordering::Relaxed) as *mut c_void;
     // SAFETY: IsWindow checks an opaque handle even if the editor closed.
     (!hwnd.is_null() && unsafe { windows_sys::Win32::UI::WindowsAndMessaging::IsWindow(hwnd) } != 0)
@@ -123,7 +123,7 @@ pub(crate) unsafe extern "C" fn main_hwnd(out: *mut c_void) -> ae::A_Err {
 
 /// An application that can show windows, without an icon in the Dock.
 #[cfg(target_os = "macos")]
-pub(super) fn application() -> *mut objc2::runtime::AnyObject {
+pub(crate) fn application() -> *mut objc2::runtime::AnyObject {
     use objc2::{class, msg_send};
     #[link(name = "AppKit", kind = "framework")]
     unsafe extern "C" {}
@@ -138,7 +138,7 @@ pub(super) fn application() -> *mut objc2::runtime::AnyObject {
 
 /// Its windows come to the front.
 #[cfg(target_os = "macos")]
-pub(super) fn activate() {
+pub(crate) fn activate() {
     let app = application();
     // SAFETY: as in `application`.
     unsafe {
@@ -269,6 +269,16 @@ impl Module {
         Self::load(plugin, effect)
     }
 
+    /// What BAE sent of the comp and the effect's parameters with `dialog`.
+    pub(super) fn around(dialog: &Dialog) -> Around<'_> {
+        Around {
+            values: &dialog.values,
+            comp: &dialog.comp,
+            context: &dialog.context,
+            depth: Depth::Eight,
+        }
+    }
+
     /// Runs a UI command of the effect.
     pub fn answer(&self, dialog: Dialog, asks: Asks) -> Result<DialogResult, Error> {
         // What it opens belongs to BAE's window, which has the keys again when that closes.
@@ -282,7 +292,8 @@ impl Module {
             });
         }
         let (when, size) = Self::when_of(&dialog);
-        let mut instance = self.instance(1, &when, size, &dialog.context.kept)?;
+        let around = Some(Self::around(&dialog));
+        let mut instance = self.instance_in(1, &when, size, &dialog.context.kept, around)?;
         if dialog.action == DialogAction::New {
             let kept = self.flattened(&mut instance);
             self.forget(instance);
@@ -534,7 +545,7 @@ impl Module {
                     u.point3d_d.y_value,
                     u.point3d_d.z_value,
                 ]),
-                ae::PF_Param_ARBITRARY_DATA => Value::Bytes(self.flatten(i, u.arb_d.value)?),
+                ae::PF_Param_ARBITRARY_DATA => Value::Bytes(self.flatten(i, u.arb_d.value)?.into()),
                 _ => return Ok(None),
             }))
         }
@@ -634,6 +645,9 @@ pub(super) mod tests {
                     let choice = (**params.add(1)).u.pd.value;
                     let slider = &mut **params.add(2);
                     slider.u.fs_d.value = f64::from(choice) * 10.0;
+                    if choice == 2 {
+                        o.out_flags = ae::PF_OutFlag_FORCE_RERENDER as _;
+                    }
                     slider.uu.change_flags = ae::PF_ChangeFlag_CHANGED_VALUE as _;
                 }
                 c if c == ae::PF_Cmd_UPDATE_PARAMS_UI as u32 => {
@@ -681,7 +695,9 @@ pub(super) mod tests {
         let first = ask(DialogAction::Changed(1), 1, Default::default()).unwrap();
         assert_eq!(first.values, [(2, Value::Float(10.0))]);
         assert_eq!(hidden(&first), [(3, true)]);
+        assert!(!wants_frames_again());
         let second = ask(DialogAction::Changed(1), 2, first.controls).unwrap();
+        assert!(wants_frames_again());
         assert_eq!(second.values, [(2, Value::Float(20.0))]);
         assert_eq!(hidden(&second), [(3, false)]);
         let only = ask(DialogAction::Update, 1, Default::default()).unwrap();

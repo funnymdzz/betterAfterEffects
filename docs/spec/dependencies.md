@@ -152,6 +152,7 @@ wgpu v30.0.2
 | crate | 版本 | features | 使用方 | 版本原因 |
 |---|---|---|---|---|
 | loro | 1.18.0 | 默认（`counter`） | 02、09 | 1.21.1 已发布，未升级（1.19–1.21 对 mergeable 子容器只有正确性修复）。loro-common 用根 `Cargo.toml` 的 `[patch.crates-io]` 换成 `vendor/loro-common`（1.18.0，mergeable 标记的 CRC-32 查表、名字扫描逐字节、按驻留名字记忆解析和校验结果：结果和快照/更新字节不变，导入 .aep 从约 540 ms 到约 310 ms；见 `vendor/loro-common/BAE-PATCH.md`）；loro-internal 同样换成 `vendor/loro-internal`（1.18.0，加了分步把文档编码进 kv 存储的 `flush_for_export_step`：读入 .aep 后后台预先编码，每步只占文档不到 1 ms，有未提交的编辑时不动，界面线程的编辑不再等那约 100 ms；见 `vendor/loro-internal/BAE-PATCH.md`）。升级 loro 时按两处的步骤重新打补丁，并重新生成 `crates/bae-model/tests/loro_bytes.rs` 的哈希 |
+| rquickjs | 0.15.0 | 默认（`std`） | 03、19 | 最新 |
 | rquickjs | 0.14.0 | 默认（`std`） | 03、19 | 最新 |
 | rquickjs-sys | 0.14.0 | 默认；Android 开 `bindgen` | 03、19 | = rquickjs 0.14.0 的要求。rquickjs-sys 没有带 Android 的预生成绑定，Android 构建时用 bindgen 从 QuickJS 头文件生成（需要 clang 和 libclang） |
 | unicode-normalization | 0.1.26 | 默认 | bae-model（工程层 ID 按文件名比较：先规范化再不分大小写，spec sync 4.1） | = rmcp 已经带进依赖树的版本，不新增 crate；纯计算 |
@@ -195,6 +196,7 @@ wgpu v30.0.2
 | exr | 1.74.3 | 无默认 | 08 | 最新 |
 | png | 0.18.1 | 默认 | 08、17（`render.frame` 返回 PNG） | 最新；= vello 0.12.0 用的版本 |
 | zune-jpeg | 0.5.15 | 默认 | 08 | 最新 |
+| weezl | 0.1.12 | 关默认，只开 `alloc` | 08（GIF 的 LZW 解码） | `tiff` 已经带着它，同一份 |
 | symphonia | 0.6.1 | 无默认 | 08 | 最新 |
 | cpal | 0.18.2 | 默认 | 08 | 最新 |
 
@@ -213,7 +215,7 @@ wgpu v30.0.2
 | notify | 8.2.2 | 关默认，只开 `macos_fsevent` | 09（`bae-sync` 的可选 feature `watch`，共享目录模式的文件监听） | 8.x 最新稳定版（9.0 还是 rc）；macOS 走 FSEvents（objc2-core-services，和已 pin 的 objc2 0.3 同一套），Windows 走 ReadDirectoryChangesW |
 | tungstenite | 0.30.0 | 关默认，只开 `handshake`（不带 TLS） | 09（`bae-sync` 的可选 feature `hub`，连协作服务的 WebSocket 客户端）；10（bae-hub 经 `bae-sync` 的 `HubTransport::accept` 用它做服务端） | 最新；同步 API，放在 `ThreadedTransport` 的后台线程里跑；axum 的 WebSocket 底层也是它。局域网 Hub 暂不需要 TLS |
 
-08 在 Windows 上按需加载系统的 Media Foundation。渲染队列通过 `media_foundation::encoder_available` 查询 H.264 和硬件 HEVC 编码器。导入遇到不可用的 HEVC 解码器时，`MediaError::HevcDecoderUnavailable` 让界面能提示用户检查 HEVC 视频扩展。
+08 在 Windows 上按需加载系统的 Media Foundation。渲染队列通过 `media_foundation::encoder_available` 查询 H.264 和硬件 HEVC 编码器。读不出来而解码组件（`bae_media::component`）能读的文件，`MediaError::needs_component` 说得出来：导入时，还有工程里已经有的素材（`footage_status`），界面都会提示下载这个组件。
 
 ### 插件、打包、哈希
 

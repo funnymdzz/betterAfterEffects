@@ -579,18 +579,21 @@ const NEARLY: &[&str] = &[
 
 /// Effects that draw beyond the box of a layer's masks
 /// ([`Effect::draws_beyond_masks`]): in AE 26.2.1 each made the same picture of a masked
-/// layer as of a comp with that layer in it. (Others need not: CC Kaleida, CC HexTile, CC
+/// layer as of a comp with that layer in it, those that show another layer (Blend, Set
+/// Channels, …) when they are set to one. (Others need not: CC Kaleida, CC HexTile, CC
 /// Light Rays, CC Griddler, CC Star Burst and Fractal stay within it, as they do here.)
 const BEYOND_MASKS: &[&str] = &[
     "ADBE AutoColor",
     "ADBE AutoContrast",
     "ADBE AutoLevels",
     "ADBE Basic 3D",
+    "ADBE Blend",
     "ADBE Brush Strokes",
     "ADBE Bulge",
     "ADBE Camera Lens Blur",
     "ADBE Checkerboard",
     "ADBE Circle",
+    "ADBE Color Link",
     "ADBE Compound Blur",
     "ADBE Dust & Scratches",
     "ADBE Eyedropper Fill",
@@ -609,17 +612,22 @@ const BEYOND_MASKS: &[&str] = &[
     "ADBE Radial Blur",
     "ADBE Radial Shadow",
     "ADBE Scatter",
+    "ADBE Set Channels",
     "ADBE ShadowHighlight",
     "ADBE Solid Composite",
     "ADBE Turbulent Displace",
     "ADBE Twirl",
     "ADBE Wave Warp",
+    "APC CardWipeCam",
+    "APC Caustics",
     "CC Bend It",
     "CC Blobbylize",
     "CC Cylinder",
     "CC Glass",
+    "CC Glass Wipe",
     "CC Hair",
     "CC Light Burst 2.5",
+    "CC Mr. Smoothie",
     "CC PS Classic",
     "CC PS LE Classic",
     "CC Particle World",
@@ -633,6 +641,7 @@ const BEYOND_MASKS: &[&str] = &[
     "CC Split",
     "CC Split 2",
     "CC Vector Blur",
+    "CC WarpoMatic",
 ];
 
 /// Effects whose bump map is made of the colours of a layer, its transparent pixels'
@@ -725,6 +734,8 @@ impl Told {
     }
 }
 
+// (Clippy says which method of the trait is missing here; see the test below.)
+#[deny(clippy::missing_trait_methods)]
 impl Effect for Told {
     fn range(&self) -> Range {
         self.range
@@ -821,6 +832,10 @@ impl Effect for Told {
         self.effect.scene_lights(p)
     }
 
+    fn scene_times(&self, p: &EffectParams<'_>) -> Vec<Time> {
+        self.effect.scene_times(p)
+    }
+
     fn def(&self) -> &EffectDef {
         self.effect.def()
     }
@@ -873,6 +888,10 @@ impl Effect for Told {
         self.effect.required_input(params, output, available)
     }
 
+    fn shown_input(&self, params: &EffectParams<'_>, output: IRect) -> Option<IRect> {
+        self.effect.shown_input(params, output)
+    }
+
     fn uses_scene(&self, p: &EffectParams<'_>) -> bool {
         self.effect.uses_scene(p)
     }
@@ -901,6 +920,10 @@ impl Effect for Told {
 
     fn full_surface(&self) -> bool {
         self.effect.full_surface()
+    }
+
+    fn goes_by_all(&self) -> bool {
+        self.effect.goes_by_all()
     }
 
     fn varies_with_time(&self, params: &EffectParams<'_>) -> bool {

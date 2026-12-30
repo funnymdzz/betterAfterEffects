@@ -1,5 +1,7 @@
 # BAE 插件开发文档
 
+> **规范还在定，先别发布。**种类、分类、装好以后放在哪，这几条还会改。现在可以自己做、自己用，也可以让别人从你的 GitHub 地址安装；往插件市场投稿等定稿，定了会写在这里。
+
 BAE 的效果、导入导出器、命令、面板都可以由插件提供。内置功能和第三方插件走同一套注册接口：插件效果和内置效果在渲染图里是同一种节点，没有"二等公民"。
 
 规范性的设计文档是英文的 [`docs/spec/plugin-architecture.md`](../spec/plugin-architecture.md)（下文简称"规格"），本目录是面向插件作者的中文指南。
@@ -60,4 +62,4 @@ DeclarativeEffect ──► bae_render::EffectLibrary   渲染图（和 07 的�
 
 原生效果走同一条路：`bae_plugin_entry` → `global_setup` / `define_params` 得到参数定义 → `NativeEffect`（GPU → CPU → 插件 → GPU 的渲染节点）注册进同一个 `EffectLibrary`。
 
-宿主代码在 `crates/bae-plugin`（`PluginHost` 负责发现、选版本、注册和卸载；`native` 模块负责原生插件）。应用里由 `PluginModule` 接入：插件效果发布在应用的运行时注册表 `bae_app::Registry<EffectDef>` 和 `Registry<dyn bae_render::Effect>` 里（所有者是 `Owner::Plugin(<插件 ID>)`），和内置模块注册的效果在一起；命令行有 `bae plugin check`、`bae plugin list`，以及进程外插件用的隐藏子命令 `bae plugin runner`。插件加载失败、崩溃、被停用时，`PluginRuntime::take_notices()` 给出提示，应用显示在状态栏。
+宿主代码在 `crates/bae-plugin`（`PluginHost` 负责发现、选版本、注册和卸载；`native` 模块负责原生插件）。应用里由 `PluginModule` 接入：插件效果发布在应用的运行时注册表 `bae_app::Registry<EffectDef>` 和 `Registry<dyn bae_render::Effect>` 里（所有者是 `Owner::Plugin(<插件 ID>)`），和内置模块注册的效果在一起；命令行有 `bae plugin check`、`bae plugin list`（安装、卸载、打包在 `crates/bae-market`），以及进程外插件用的隐藏子命令 `bae plugin runner`。插件加载失败、崩溃、被停用时，`PluginRuntime::take_notices()` 给出提示，应用显示在状态栏。

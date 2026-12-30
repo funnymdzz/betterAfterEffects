@@ -48,12 +48,15 @@
 pub mod apple;
 pub mod audio;
 mod audio_fx;
+#[cfg(all(test, any(windows, target_vendor = "apple")))]
+mod bitrate_encoding_tests;
 mod cache;
 mod compact;
 pub mod component;
 pub mod conform;
 pub mod export;
 mod frame;
+mod gif;
 mod gpu;
 mod item_sound;
 mod library;
@@ -74,6 +77,7 @@ pub mod psd;
 pub mod quicktime;
 pub mod sequence;
 mod share;
+pub mod small;
 mod source;
 mod staging;
 pub mod still;
@@ -110,7 +114,9 @@ pub use sequence::{ImageSequence, ImageSequenceSource, detect_sequence};
 pub use source::{MediaError, MediaFormat, MediaFormats, MediaSource, OpenOptions, SequenceMode};
 pub use time::{FrameRate, Time, Timecode};
 
-pub use audio::{AudioBuffer, AudioSource, FileAudio, MemoryAudio, Waveform};
+pub use audio::{
+    AudioBuffer, AudioSource, FileAudio, MemoryAudio, UnreadSound, Waveform, unread_sound,
+};
 pub use audio_fx::eq_band_response_db;
 pub use export::{
     EncodeOutput, EncodeSettings, EncodeStats, Encoder, EncoderFormat, ExrCompression,
@@ -125,6 +131,7 @@ pub fn builtin_formats() -> Vec<Arc<dyn MediaFormat>> {
     #[allow(unused_mut)]
     let mut formats = still::formats();
     formats.push(Arc::new(psd::Photoshop));
+    formats.push(Arc::new(gif::GifFormat));
     formats.push(Arc::new(mov_animation::AnimationFormat));
     #[cfg(target_vendor = "apple")]
     formats.push(Arc::new(apple::AvFoundationFormat));

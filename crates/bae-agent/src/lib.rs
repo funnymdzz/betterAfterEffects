@@ -34,6 +34,7 @@ pub mod protocol;
 pub mod render;
 mod server;
 mod session;
+mod stays;
 pub mod timeargs;
 pub mod tools;
 pub mod track;

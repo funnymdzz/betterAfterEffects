@@ -2,7 +2,8 @@
 //! active comp's current time, selected; it takes a timecode, frames, AE's
 //! shorthand (`2.` = 2 seconds) or an offset (`+10`, `-15` frames). The text
 //! beside it shows what was typed as timecode and the timecode base. OK moves
-//! the current time (view state, no undo step).
+//! the current time (view state, no undo step). A click on a number of the
+//! Timeline's In and Out columns asks for that time the same way.
 
 use bae_model::{PrimPath, Stage, Time};
 use bae_motion::query::{self, CompInfo};
@@ -25,9 +26,21 @@ pub(crate) fn target(info: &CompInfo, current: i64, text: &str) -> Option<i64> {
     Some(if relative { current + n } else { n - start })
 }
 
+/// What takes the time.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Of {
+    /// The current time.
+    Now,
+    /// The in point of these layers: they move there.
+    In(Vec<PrimPath>),
+    /// The out point (their last frame, as the column shows it).
+    Out(Vec<PrimPath>),
+}
+
 /// The open Go to Time dialog.
 #[derive(Clone, Debug)]
 pub struct GoToTime {
+    of: Of,
     comp: PrimPath,
     /// Current frame when the dialog opened (offsets count from it).
     current: i64,
@@ -42,11 +55,24 @@ impl GoToTime {
         let info = query::comp_info(stage, &comp)?;
         let current = info.frame_rate.time_to_frame(s.time(&comp));
         Some(GoToTime {
+            of: Of::Now,
             text: shown(&info, current),
             comp,
             current,
             focused: false,
         })
+    }
+
+    /// Layer In Time and Layer Out Time: `current` is where the first one's is.
+    pub(crate) fn of_layers(info: &CompInfo, of: Of, current: Time) -> Self {
+        let current = info.frame_rate.time_to_frame(current);
+        GoToTime {
+            of,
+            comp: info.path.clone(),
+            text: shown(info, current),
+            current,
+            focused: false,
+        }
     }
 
     fn target(&self, info: &CompInfo) -> Option<i64> {
@@ -57,14 +83,19 @@ impl GoToTime {
     pub(crate) fn ui(
         &mut self,
         ctx: &egui::Context,
-        cx: &PanelContext<'_>,
+        cx: &mut PanelContext<'_>,
         session: &SharedSession,
     ) -> bool {
         let Some(info) = query::comp_info(cx.stage, &self.comp) else {
             return false;
         };
         let id = Id::new("bae-ui-motion.go-to-time");
-        let shown = dialog::window(ctx, id, tr("Go to Time"), |ui| self.body(ui, id, &info));
+        let title = tr(match self.of {
+            Of::Now => "Go to Time",
+            Of::In(_) => "Layer In Time",
+            Of::Out(_) => "Layer Out Time",
+        });
+        let shown = dialog::window(ctx, id, title, |ui| self.body(ui, id, &info));
         let outcome = match shown {
             Some(o) => o,
             None if dialog::closed_by_title_bar(ctx, id) => Outcome::Cancel,
@@ -76,7 +107,20 @@ impl GoToTime {
             Outcome::Ok => {
                 if let Some(frame) = self.target(&info) {
                     let t: Time = info.frame_rate.frame_to_time(frame);
-                    session.lock().set_time(&info, t);
+                    let (Of::In(layers) | Of::Out(layers)) = &self.of else {
+                        session.lock().set_time(&info, t);
+                        return false;
+                    };
+                    let id = match self.of {
+                        Of::In(_) => crate::actions::ids::MOVE_IN,
+                        _ => crate::actions::ids::MOVE_OUT,
+                    };
+                    let (stage, one) = (cx.stage, info.frame_duration());
+                    cx.one_step(|cx| {
+                        for l in layers {
+                            crate::actions::edge_to_time(cx, stage, l, id, t, one);
+                        }
+                    });
                 }
                 false
             }
@@ -119,7 +163,13 @@ fn shown(info: &CompInfo, frame: i64) -> String {
 
 /// English strings of Go to Time (i18n completeness test).
 #[cfg(test)]
-pub(crate) const STRINGS: &[&str] = &["Go to Time", "Time Input", "is {time}  Base {base}"];
+pub(crate) const STRINGS: &[&str] = &[
+    "Go to Time",
+    "Layer In Time",
+    "Layer Out Time",
+    "Time Input",
+    "is {time}  Base {base}",
+];
 
 #[cfg(test)]
 mod tests {
@@ -143,6 +193,7 @@ mod tests {
         let comp = PrimPath::new(out["path"].as_str().unwrap()).unwrap();
         let info = query::comp_info(&stage, &comp).unwrap();
         let mut g = GoToTime {
+            of: Of::Now,
             comp,
             current: 30,
             text: String::new(),

@@ -648,7 +648,8 @@
   - **PNG Options** (PNG 选项): Bit depth 8 / 16 (follows Depth: 24/32 ⇒ 8, 48/64 ⇒ 16); Compression (压缩): older versions offer a dropdown None (default) / Interlaced (Adam7); current AE (UNVERIFIED version, AE 26.x) replaces it with a **Compression slider** between "Larger files, faster" and "Smaller files, slower" (lossless: only file size and encode time change; UNVERIFIED mapping to zlib levels 0…9); **Include HDR10 Metadata** (包括 HDR10 元数据（译名待核）) — 16-bit only, with Color Primaries Rec.709 / P3 D65 / Rec.2020, Luminance Min / Max (nits), Content Light Levels Maximum / Average (nits) (AE 24.x, UNVERIFIED version). PNG with alpha is always written Straight. Source: https://helpx.adobe.com/after-effects/using/rendering-exporting-still-images-still.html ("Set PNG compression level during export").
   - **TIFF Options** (TIFF 选项): LZW Compression (LZW 压缩) checkbox (default off, UNVERIFIED); IBM PC Byte Order (IBM PC 字节顺序) checkbox (little-endian; default on Windows-created modules, UNVERIFIED). 32 bpc writes IEEE float samples; ICC profile embedded when Embed Profile is on.
   - **JPEG Options** (JPEG 选项): Quality (品质) 0 … 10 integer (default 10, UNVERIFIED) with labels Low/Medium/High/Maximum; Format Type (格式类型): Baseline ("Standard") (基线（标准）), Baseline Optimized (基线（优化）), Progressive (连续); Scans (扫描) 3 / 4 / 5 (Progressive only). Quality q maps to libjpeg quality ≈ q × 10 (UNVERIFIED).
-  - **Targa Options** (Targa 选项): Resolution 24 / 32 bits/pixel (this value, not OM Depth, decides the file); RLE Compressed (RLE 压缩) checkbox.
+  - **Targa Options** (Targa 选项; measured in AE 26.2.1): Resolution (分辨率) 24 / 32 bits/pixel, which decides the file; picking 24 sets Channels to RGB and Depth to Millions of Colors, and RGB with 32 bits writes an alpha of 255. RLE Compression (RLE 压缩), off. The file: type 2 or 10 (every row by itself), the first row at the top, descriptor 0x20 (24 bits) or 0x28 (32), no TGA 2.0 footer. Color is free (default Premultiplied). `getSettings` calls the format 13, "Targa Sequence"; the project's code is `TPIC`.
+    Import: a fourth byte is alpha whatever the attribute bits and the footer's attribute type say; Guess finds AE's own multiplied files to be premultiplied. A 16-bit pixel has no alpha, its 5 bits are repeated below (`v << 3 | v >> 2`), nor has a palette of 32 bits. Not read: gray with alpha (16 bits). A file with its first pixel at the right imports but does not render.
   - **DPX/Cineon Settings** (Cineon 设置): Presets (预设) Standard / Over Range / Full Range / Custom (UNVERIFIED list); 10-bit Black Point (10 位黑场) 0…1023 (Standard 95); 10-bit White Point (10 位白场) 0…1023 (Standard 685); Converted Black Point (转换黑场) (Standard 0); Converted White Point (转换白场) (Standard 1.0 / 32767 in 16 bpc units); Current Gamma (当前灰度系数) (Standard 1.7); Highlight Rolloff / Expansion (高光滚降) (Standard 20, UNVERIFIED); Logarithmic Conversion (对数转换) checkbox; File Format (文件格式): FIDO/Cineon 4.5 or DPX; DPX bit depth 8 / 10 / 12 / 16 (default 10). The log conversion formula is shared with the Cineon Converter effect (see effects.md [fx-a], Cineon Converter) and Interpret Footage Cineon settings (project-comp-layers.md, Interpret Footage).
   - **Photoshop Sequence**: no options dialog; writes a flattened composite (plus alpha as a channel/transparency) at 8/16/32 bpc. Layered PSD output is only via Save Frame As > Photoshop Layers (AE-UI-641).
   - **IFF, SGI, Radiance**: no options (SGI writes RLE, UNVERIFIED).
@@ -936,7 +937,7 @@
     | DPX / Cineon | .dpx, .cin | converted to project depth; Cineon log settings in Interpret Footage | — | P1 | own reader (10-bit packed) |
     | Targa | .tga, .vda, .icb, .vst | 8 bpc | per header | P2 | `image` crate |
     | BMP | .bmp, .rle, .dib | 8 bpc | — | P2 | `image` crate |
-    | GIF (still / first frame) | .gif | 8 bpc | index transparency | P2 | `gif` crate; animated GIF see AE-UI-649 |
+    | GIF (still) | .gif | 8 bpc | index transparency | P2 | bae-media `gif`; animated GIF see AE-UI-649 |
     | Radiance HDR | .hdr, .rgbe, .xyze | 32 bpc | — | P2 | `image` crate |
     | SGI | .sgi, .bw, .rgb | 16 bpc | — | P2 | — (not planned) |
     | IFF (Maya) | .iff, .tdi | 8/16 bpc | — | P2 | — (not planned) |
@@ -983,7 +984,7 @@
   | 3GPP | .3gp, .3g2, .amc | import | P2 | system frameworks |
   | AVI (Video for Windows) | .avi | import & export (export Windows only per Adobe page) | P2 | pure-Rust RIFF demuxer for uncompressed/MJPEG; else FFmpeg plugin |
   | Windows Media | .wmv, .wma, .asf, .asx | import, Windows only | P2 | Media Foundation (Windows only) |
-  | Animated GIF | .gif | import | P1 | `gif` crate (frame delays → variable rate footage conformed to the GIF's base rate, UNVERIFIED for AE) |
+  | Animated GIF | .gif | import | P1 | bae-media `gif`; every picture equally long, AE-PRJ-063 |
   | DV stream | .dv | import & export | — | not planned |
   | Flash SWF / FLV / F4V | .swf, .flv, .f4v | import (SWF with alpha, no interactivity) | — | not planned |
   | Open Media Framework | .omf | import & export, Windows only | — | not planned |

@@ -583,6 +583,9 @@ pub fn run(
     inv: &Invocation,
     new_template: Option<&Path>,
 ) -> Option<FileOutcome> {
+    // (`{"template": …}`: that one, whatever the preferences say.)
+    let given = inv.params.get("template").and_then(|t| t.as_str());
+    let new_template = given.map(Path::new).or(new_template);
     Some(match inv.id.as_str() {
         ids::NEW_PROJECT | ids::CLOSE_PROJECT => {
             if inv.id == ids::NEW_PROJECT
@@ -1525,6 +1528,56 @@ mod tests {
         assert!(doc.is_dirty());
         assert!(d.errors[0].contains("changed on disk"));
         assert_eq!(doc.location(), Some(aep.as_path()));
+    }
+
+    /// The `.aep` was deleted after it was opened: it is written there again, with the changes,
+    /// as After Effects 26.2.1 does. Its folder is gone too: BAE says so, nothing is lost, and
+    /// it is saved elsewhere, as an AE project and as BAE's own.
+    #[test]
+    fn an_ae_project_is_saved_after_its_file_is_gone() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().join("Old");
+        fs::create_dir(&folder).unwrap();
+        let aep = folder.join("Film.aep");
+        aep_fixture("t1", &aep);
+        let mut doc = Document::new(None);
+        doc.open(&aep).unwrap();
+        let mut d = Script::default();
+        let rename = |doc: &mut Document, name: &str| {
+            let rename = Invocation::with_params(
+                "attr.set",
+                serde_json::json!({"path":"/Top_Folder/Main_Comp","attr":"name","value":{"type":"string","value":name}}),
+            );
+            assert!(matches!(doc.run(&rename), Outcome::Changed));
+        };
+        let has = |file: &Path, name: &str| {
+            let mut doc = Document::new(None);
+            doc.open(file).unwrap();
+            let comps = bae_motion::query::comps(doc.stage());
+            let names = comps
+                .iter()
+                .map(|c| bae_motion::query::display_name_of(doc.stage(), c));
+            names.collect::<Vec<_>>().contains(&name.to_owned())
+        };
+        rename(&mut doc, "Deleted");
+        fs::remove_file(&aep).unwrap();
+        assert_eq!(cmd(&mut doc, &mut d, ids::SAVE), FileOutcome::Saved);
+        assert!(!doc.is_dirty() && d.errors.is_empty(), "{:?}", d.errors);
+        assert!(has(&aep, "Deleted"));
+
+        rename(&mut doc, "Nowhere");
+        fs::remove_dir_all(&folder).unwrap();
+        assert_eq!(cmd(&mut doc, &mut d, ids::SAVE), FileOutcome::Failed);
+        assert!(doc.is_dirty() && d.errors.len() == 1, "{:?}", d.errors);
+        assert!(d.errors[0].contains("does not exist"), "{:?}", d.errors);
+        assert_eq!(doc.location(), Some(aep.as_path()));
+        for name in ["Elsewhere.aep", "Elsewhere.bae"] {
+            let file = dir.path().join(name);
+            d.save.push_back(Some(file.clone()));
+            assert_eq!(cmd(&mut doc, &mut d, ids::SAVE_AS), FileOutcome::Saved);
+            assert!(!doc.is_dirty() && has(&file, "Nowhere"), "{name}");
+        }
+        assert_eq!(d.errors.len(), 1, "{:?}", d.errors);
     }
 
     #[test]

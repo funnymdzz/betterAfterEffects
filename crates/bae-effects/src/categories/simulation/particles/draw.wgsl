@@ -1,13 +1,16 @@
 // CC Particle World draws the particles that are farther than `frame.focal` first, the
 // newest last; and over them those nearer, the oldest last (AE 26.2.1). They are not sorted.
 // The nearer ones have the sign of their opacity turned until `arrange` has put them there.
+// Each place is written once: FXC, when it optimizes, took a second write out of the branch it
+// was in, and every particle was nothing in the Windows packages (never in tests: #2246).
 fn put(at: u32, sprite: Sprite) {
-    sprites[at] = sprite;
+    var kept = sprite;
     if frame.order == BOTH_SIDES {
-        if in_front { sprites[at].color.a = -sprite.color.a; }
+        if in_front { kept.color.a = -sprite.color.a; }
     } else if in_front != (frame.order == IN_FRONT) {
-        sprites[at] = Sprite();
+        kept = Sprite();
     }
+    sprites[at] = kept;
 }
 
 @group(0) @binding(2) var<storage, read_write> arranged: array<Sprite>;

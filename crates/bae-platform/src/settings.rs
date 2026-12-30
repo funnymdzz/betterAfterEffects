@@ -104,62 +104,17 @@ impl<T: VersionedSettings> SettingsFile<T> {
 
     /// Loads the settings, falling back to defaults (never fails).
     pub fn load(&self) -> Loaded<T> {
-        let text = match std::fs::read_to_string(&self.path) {
-            Ok(text) => text,
-            Err(err) if err.kind() == io::ErrorKind::NotFound => {
-                return Loaded {
-                    value: T::default(),
-                    status: LoadStatus::Missing,
-                };
+        let (data, mut status) = read_data(&self.path, T::KIND, T::VERSION, &T::migrate);
+        let value = data.and_then(|data| match serde_json::from_value(data) {
+            Ok(value) => Some(value),
+            Err(e) => {
+                status = set_aside(&self.path, format!("invalid data: {e}"));
+                None
             }
-            Err(err) => return self.corrupt(format!("read failed: {err}")),
-        };
-        match self.decode(&text) {
-            Ok(loaded) => loaded,
-            Err(reason) => self.corrupt(reason),
-        }
-    }
-
-    fn decode(&self, text: &str) -> Result<Loaded<T>, String> {
-        let envelope: Value =
-            serde_json::from_str(text).map_err(|e| format!("invalid JSON: {e}"))?;
-        let kind = envelope.get("kind").and_then(Value::as_str);
-        if kind != Some(T::KIND) {
-            return Err(format!("expected kind {:?}, found {kind:?}", T::KIND));
-        }
-        let version = envelope
-            .get("version")
-            .and_then(Value::as_u64)
-            .and_then(|v| u32::try_from(v).ok())
-            .ok_or("missing or invalid version")?;
-        let mut data = envelope.get("data").cloned().unwrap_or(Value::Null);
-        let status = match version.cmp(&T::VERSION) {
-            std::cmp::Ordering::Equal => LoadStatus::Loaded,
-            std::cmp::Ordering::Less => {
-                for from in version..T::VERSION {
-                    data = T::migrate(from, data)
-                        .map_err(|e| format!("migration from v{from} failed: {e}"))?;
-                }
-                LoadStatus::Migrated { from: version }
-            }
-            std::cmp::Ordering::Greater => {
-                let backup = self.path.with_extension(format!("json.v{version}.bak"));
-                if !backup.exists() {
-                    let _ = std::fs::copy(&self.path, &backup);
-                }
-                LoadStatus::Newer { found: version }
-            }
-        };
-        let value = serde_json::from_value(data).map_err(|e| format!("invalid data: {e}"))?;
-        Ok(Loaded { value, status })
-    }
-
-    fn corrupt(&self, reason: String) -> Loaded<T> {
-        let backup = self.path.with_extension("json.corrupt");
-        let backup = std::fs::rename(&self.path, &backup).ok().map(|()| backup);
+        });
         Loaded {
-            value: T::default(),
-            status: LoadStatus::Corrupt { reason, backup },
+            value: value.unwrap_or_default(),
+            status,
         }
     }
 
@@ -174,6 +129,70 @@ impl<T: VersionedSettings> SettingsFile<T> {
         bytes.push(b'\n');
         write_atomic(&self.path, &bytes)
     }
+}
+
+/// The data in the file, brought to `version` (compiled once, not for each type): `None`: there
+/// is none, or it cannot be read, as the status says.
+fn read_data(
+    path: &Path,
+    kind: &str,
+    version: u32,
+    migrate: &dyn Fn(u32, Value) -> Result<Value, String>,
+) -> (Option<Value>, LoadStatus) {
+    let text = match std::fs::read_to_string(path) {
+        Ok(text) => text,
+        Err(err) if err.kind() == io::ErrorKind::NotFound => return (None, LoadStatus::Missing),
+        Err(err) => return (None, set_aside(path, format!("read failed: {err}"))),
+    };
+    match decode(path, &text, kind, version, migrate) {
+        Ok((data, status)) => (Some(data), status),
+        Err(reason) => (None, set_aside(path, reason)),
+    }
+}
+
+fn decode(
+    path: &Path,
+    text: &str,
+    kind: &str,
+    version: u32,
+    migrate: &dyn Fn(u32, Value) -> Result<Value, String>,
+) -> Result<(Value, LoadStatus), String> {
+    let envelope: Value = serde_json::from_str(text).map_err(|e| format!("invalid JSON: {e}"))?;
+    let found = envelope.get("kind").and_then(Value::as_str);
+    if found != Some(kind) {
+        return Err(format!("expected kind {kind:?}, found {found:?}"));
+    }
+    let from = envelope
+        .get("version")
+        .and_then(Value::as_u64)
+        .and_then(|v| u32::try_from(v).ok())
+        .ok_or("missing or invalid version")?;
+    let mut data = envelope.get("data").cloned().unwrap_or(Value::Null);
+    let status = match from.cmp(&version) {
+        std::cmp::Ordering::Equal => LoadStatus::Loaded,
+        std::cmp::Ordering::Less => {
+            for from in from..version {
+                data = migrate(from, data)
+                    .map_err(|e| format!("migration from v{from} failed: {e}"))?;
+            }
+            LoadStatus::Migrated { from }
+        }
+        std::cmp::Ordering::Greater => {
+            let backup = path.with_extension(format!("json.v{from}.bak"));
+            if !backup.exists() {
+                let _ = std::fs::copy(path, &backup);
+            }
+            LoadStatus::Newer { found: from }
+        }
+    };
+    Ok((data, status))
+}
+
+/// Moves a file that cannot be used aside.
+fn set_aside(path: &Path, reason: String) -> LoadStatus {
+    let backup = path.with_extension("json.corrupt");
+    let backup = std::fs::rename(path, &backup).ok().map(|()| backup);
+    LoadStatus::Corrupt { reason, backup }
 }
 
 /// Writes `bytes` to `path` atomically (temp file + fsync + rename).

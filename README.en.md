@@ -1,5 +1,5 @@
 <h1 align="center">
-  <img src="assets/icons/app/bae.svg" alt="" width="56" valign="middle"> BAE
+  <img src="https://cdn.jsdelivr.net/gh/FELIXDAD/BetterEffects@readme-pictures/bae.svg" alt="" width="56" valign="middle"> BAE
 </h1>
 
 <p align="center">
@@ -19,18 +19,20 @@
   Several people can edit one project, and AI can lend a hand.
 </p>
 
+<p align="center"><sub>BAE is short for BetterEffects. Works with After Effects projects. BAE is an independent program and is not affiliated with Adobe. After Effects is a trademark of Adobe.</sub></p>
+
 <!-- Point "See how it works" at the film once it is out. -->
-<h3 align="center"><a href="https://github.com/FELIXDAD/betterAfterEffects/releases/tag/v0.2.6"><ins>Download BAE</ins></a> &nbsp;·&nbsp; <a href="#what-it-does"><ins>See how it works →</ins></a> &nbsp;·&nbsp; <a href="https://github.com/FELIXDAD/bae-promo-film"><ins>Promo film project</ins></a></h3>
+<h3 align="center"><a href="https://github.com/FELIXDAD/BetterEffects/releases/tag/v0.2.11"><ins>Download BAE</ins></a> &nbsp;·&nbsp; <a href="#what-it-does"><ins>See how it works →</ins></a> &nbsp;·&nbsp; <a href="https://github.com/FELIXDAD/bae-promo-film"><ins>Promo film project</ins></a></h3>
 
 <p align="center">
-  <img src="docs/images/bae-hero.jpg" alt="BAE with the blue motion project: composition, timeline and Properties panel; bottom right, the real record of Claude's MCP calls that built this project" width="960">
+  <img src="https://cdn.jsdelivr.net/gh/FELIXDAD/BetterEffects@readme-pictures/bae-hero.jpg" alt="BAE with the blue motion project: composition, timeline and Properties panel; bottom right, the real record of Claude's MCP calls that built this project" width="960">
 </p>
 
 ## Eleven times After Effects' score
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/images/score-en-dark.svg">
-  <img src="docs/images/score-en-light.svg" alt="Overall score: BAE 0.2.4 302,976, After Effects 26.2.1 28,090. 2D: 3,408 against 409; 3D: 4,172 against 404; tracking: 1,956 against 134" width="960">
+  <source media="(prefers-color-scheme: dark)" srcset="https://cdn.jsdelivr.net/gh/FELIXDAD/BetterEffects@readme-pictures/score-en-dark.svg">
+  <img src="https://cdn.jsdelivr.net/gh/FELIXDAD/BetterEffects@readme-pictures/score-en-light.svg" alt="Overall score: BAE 0.2.4 302,976, After Effects 26.2.1 28,090. 2D: 3,408 against 409; 3D: 4,172 against 404; tracking: 1,956 against 134" width="960">
 </picture>
 
 <sub>Calculated with PugetBench's published formula, on scenes of our own, on the same Mac mini M6; higher is better. [Every test and how it is calculated](docs/performance.md#跑分) (in Chinese)</sub>
@@ -38,13 +40,13 @@
 ## Renders 4 to 14 times as fast
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/images/speed-en-dark.svg">
-  <img src="docs/images/speed-en-light.svg" alt="Seconds BAE and After Effects take to render the same project, eight scenes: shapes and text 0.48 against 6.9, blur and drop shadow 0.51 against 6.4, pre-comps four deep 0.73 against 8.2, 3D layers with lights 0.99 against 10.2, color correction 0.77 against 6.1, blending modes 2.4 against 16.2, blurred track mattes 1.1 against 7.1, Sapphire S_Glow 2.0 against 8.8" width="960">
+  <source media="(prefers-color-scheme: dark)" srcset="https://cdn.jsdelivr.net/gh/FELIXDAD/BetterEffects@readme-pictures/speed-en-dark.svg">
+  <img src="https://cdn.jsdelivr.net/gh/FELIXDAD/BetterEffects@readme-pictures/speed-en-light.svg" alt="Seconds BAE and After Effects take to render the same project, eight scenes: shapes and text 0.48 against 6.9, blur and drop shadow 0.51 against 6.4, pre-comps four deep 0.73 against 8.2, 3D layers with lights 0.99 against 10.2, color correction 0.77 against 6.1, blending modes 2.4 against 16.2, blurred track mattes 1.1 against 7.1, Sapphire S_Glow 2.0 against 8.8" width="960">
 </picture>
 
 The same project on the same Mac mini M6, from starting the program to the last frame written, the median of three rounds; the pictures differ from AE's by 0.44 of 255 levels on average at most. BAE 0.2.4, measured on 2026-12-25. Other computers give other numbers.
 
-<img src="docs/images/export-en.webp" alt="Screen recordings of both programs exporting the same project, 60 times as fast: BAE 0.2.4 takes 1:13, After Effects 26.2.1 takes 20:30" width="960">
+<img src="https://cdn.jsdelivr.net/gh/FELIXDAD/BetterEffects@readme-pictures/export-en.webp" alt="Screen recordings of both programs exporting the same project, 60 times as fast: BAE 0.2.4 takes 1:13, After Effects 26.2.1 takes 20:30" width="960">
 
 Adobe's multi-frame rendering benchmark project, enlarged to 4K at 60 fps, 1,033 frames, exported from both programs' own windows. BAE is version 0.2.4. [How it was recorded](docs/performance.md#导出-adobe-的基准工程) (in Chinese)
 
@@ -64,7 +66,7 @@ Open your AE project in BAE with its layers, keyframes, expressions, masks and e
 
 </td>
 <td width="50%">
-<picture><source srcset="docs/images/feat-aep.webp" type="image/webp"><img src="docs/images/feat-aep.jpg" alt="An .aep made in AE opens in BAE; the title keyframes, a dot expression, the panel mask and the background effect are revealed one by one" width="100%"></picture>
+<picture><source srcset="https://cdn.jsdelivr.net/gh/FELIXDAD/BetterEffects@readme-pictures/feat-aep.webp" type="image/webp"><img src="https://cdn.jsdelivr.net/gh/FELIXDAD/BetterEffects@readme-pictures/feat-aep.jpg" alt="An .aep made in AE opens in BAE; the title keyframes, a dot expression, the panel mask and the background effect are revealed one by one" width="100%"></picture>
 </td>
 </tr>
 <tr>
@@ -78,7 +80,7 @@ Third-party effect plug-ins in the AE plug-ins folder just work, and so do .jsx 
 
 </td>
 <td width="50%">
-<picture><source srcset="docs/images/feat-script.webp" type="image/webp"><img src="docs/images/feat-script.jpg" alt="After rainbow-labels.jsx runs, the layer bars change from one colour to a different colour per layer and the script reports what it did" width="100%"></picture>
+<picture><source srcset="https://cdn.jsdelivr.net/gh/FELIXDAD/BetterEffects@readme-pictures/feat-script.webp" type="image/webp"><img src="https://cdn.jsdelivr.net/gh/FELIXDAD/BetterEffects@readme-pictures/feat-script.jpg" alt="After rainbow-labels.jsx runs, the layer bars change from one colour to a different colour per layer and the script reports what it did" width="100%"></picture>
 </td>
 </tr>
 <tr>
@@ -92,7 +94,7 @@ Drag a keyframe's Bezier handle and the curve and the picture follow live.
 
 </td>
 <td width="50%">
-<picture><source srcset="docs/images/feat-graph.webp" type="image/webp"><img src="docs/images/feat-graph.jpg" alt="Dragging a keyframe's Bezier handle in the Graph Editor while the curve and the viewer follow" width="100%"></picture>
+<picture><source srcset="https://cdn.jsdelivr.net/gh/FELIXDAD/BetterEffects@readme-pictures/feat-graph.webp" type="image/webp"><img src="https://cdn.jsdelivr.net/gh/FELIXDAD/BetterEffects@readme-pictures/feat-graph.jpg" alt="Dragging a keyframe's Bezier handle in the Graph Editor while the curve and the viewer follow" width="100%"></picture>
 </td>
 </tr>
 <tr>
@@ -106,7 +108,7 @@ Use glTF, GLB, OBJ and FBX files as layers. They share one composition with text
 
 </td>
 <td width="50%">
-<picture><source srcset="docs/images/feat-model.webp" type="image/webp"><img src="docs/images/feat-model.jpg" alt="A marble bust turns in front of the big letters BAE while a line of text passes in front of it and turns black where it crosses the bust" width="100%"></picture>
+<picture><source srcset="https://cdn.jsdelivr.net/gh/FELIXDAD/BetterEffects@readme-pictures/feat-model.webp" type="image/webp"><img src="https://cdn.jsdelivr.net/gh/FELIXDAD/BetterEffects@readme-pictures/feat-model.jpg" alt="A marble bust turns in front of the big letters BAE while a line of text passes in front of it and turns black where it crosses the bust" width="100%"></picture>
 </td>
 </tr>
 <tr>
@@ -120,7 +122,7 @@ Put the project in a shared folder (a NAS, for example) and open it: you see whi
 
 </td>
 <td width="50%">
-<picture><source srcset="docs/images/feat-collab.webp" type="image/webp"><img src="docs/images/feat-collab.jpg" alt="In the viewer, the text someone else is editing carries their name" width="100%"></picture>
+<picture><source srcset="https://cdn.jsdelivr.net/gh/FELIXDAD/BetterEffects@readme-pictures/feat-collab.webp" type="image/webp"><img src="https://cdn.jsdelivr.net/gh/FELIXDAD/BetterEffects@readme-pictures/feat-collab.jpg" alt="In the viewer, the text someone else is editing carries their name" width="100%"></picture>
 </td>
 </tr>
 <tr>
@@ -134,7 +136,7 @@ BAE has an MCP endpoint. The clip shows Claude's MCP calls building this blue an
 
 </td>
 <td width="50%">
-<picture><source srcset="docs/images/feat-agent.webp" type="image/webp"><img src="docs/images/feat-agent.jpg" alt="Claude adds tiles to the composition over MCP; a claude-code tag shows the step it is doing" width="100%"></picture>
+<picture><source srcset="https://cdn.jsdelivr.net/gh/FELIXDAD/BetterEffects@readme-pictures/feat-agent.webp" type="image/webp"><img src="https://cdn.jsdelivr.net/gh/FELIXDAD/BetterEffects@readme-pictures/feat-agent.jpg" alt="Claude adds tiles to the composition over MCP; a claude-code tag shows the step it is doing" width="100%"></picture>
 </td>
 </tr>
 <tr>
@@ -148,7 +150,7 @@ Save named versions and restore one with a click; start a branch to try another 
 
 </td>
 <td width="50%">
-<picture><source srcset="docs/images/feat-history.webp" type="image/webp"><img src="docs/images/feat-history.jpg" alt="Restoring the version "初稿：宝蓝" turns the background from purple back to royal blue" width="100%"></picture>
+<picture><source srcset="https://cdn.jsdelivr.net/gh/FELIXDAD/BetterEffects@readme-pictures/feat-history.webp" type="image/webp"><img src="https://cdn.jsdelivr.net/gh/FELIXDAD/BetterEffects@readme-pictures/feat-history.jpg" alt="Restoring the version "初稿：宝蓝" turns the background from purple back to royal blue" width="100%"></picture>
 </td>
 </tr>
 <tr>
@@ -162,7 +164,7 @@ Collect the project and its footage into one .baez; with trimming on, long clips
 
 </td>
 <td width="50%">
-<picture><source srcset="docs/images/feat-pack.webp" type="image/webp"><img src="docs/images/feat-pack.jpg" alt="The Pack Project dialog with trimming turned on, saving one .baez" width="100%"></picture>
+<picture><source srcset="https://cdn.jsdelivr.net/gh/FELIXDAD/BetterEffects@readme-pictures/feat-pack.webp" type="image/webp"><img src="https://cdn.jsdelivr.net/gh/FELIXDAD/BetterEffects@readme-pictures/feat-pack.jpg" alt="The Pack Project dialog with trimming turned on, saving one .baez" width="100%"></picture>
 </td>
 </tr>
 <tr>
@@ -176,7 +178,7 @@ Besides the AE look there are BAE, VS Code, Codex, Claude Code, Dracula and Nord
 
 </td>
 <td width="50%">
-<picture><source srcset="docs/images/feat-skins.webp" type="image/webp"><img src="docs/images/feat-skins.jpg" alt="The same corner of the window in the BAE, VS Code dark and light, Claude Code, Dracula and Nord skins" width="100%"></picture>
+<picture><source srcset="https://cdn.jsdelivr.net/gh/FELIXDAD/BetterEffects@readme-pictures/feat-skins.webp" type="image/webp"><img src="https://cdn.jsdelivr.net/gh/FELIXDAD/BetterEffects@readme-pictures/feat-skins.jpg" alt="The same corner of the window in the BAE, VS Code dark and light, Claude Code, Dracula and Nord skins" width="100%"></picture>
 </td>
 </tr>
 </table>
@@ -199,17 +201,17 @@ Besides the AE look there are BAE, VS Code, Codex, Claude Code, Dracula and Nord
 - Scripts and extensions　`.jsx` `.jsxbin`　CEP panels
 - Plug-ins　`.aex` (Windows)　`.plugin` (Mac)
 - Video　`.mov` `.mp4` `.m4v` (ProRes, H.264, HEVC, QuickTime Animation); with the optional decoder component also AV1, VP9, CineForm, DNxHD, MXF, WMV and GIF
-- Images　`.png` `.jpg` `.tif` `.exr` `.dpx` `.psd` `.psb` `.webp`
+- Images　`.png` `.jpg` `.tif` `.exr` `.dpx` `.psd` `.psb` `.webp` `.bmp` `.tga`
 - Vector　`.ai` `.pdf`
 - 3D models　`.gltf` `.glb` `.obj` `.fbx`
 - Audio　`.wav` `.aif` `.mp3` `.m4a` `.aac` `.flac`
 - Data　`.json` `.csv`
 
-Export: MP4 and MOV (H.264, HEVC, plus ProRes on the Mac), PNG / JPEG / TIFF / EXR sequences, WAV, and AE scripts (`.jsx`) and Lottie (`.json`).
+Export: MP4 and MOV (H.264, HEVC, plus ProRes on the Mac), PNG / JPEG / TIFF / TGA / EXR sequences, WAV, and AE scripts (`.jsx`) and Lottie (`.json`).
 
 ## Install
 
-Download the file for your system from the [0.2.6 release page](https://github.com/FELIXDAD/betterAfterEffects/releases/tag/v0.2.6).
+Download the file for your system from the [0.2.11 release page](https://github.com/FELIXDAD/BetterEffects/releases/tag/v0.2.11).
 
 - **Mac**: `aarch64-macos.dmg`, Apple silicon, macOS 12 or later. Drag BAE into Applications.
 - **Windows**: `x86_64-windows.zip`, Windows 10 / 11, 64-bit. Unzip everything and run `bae.exe`.
@@ -238,7 +240,7 @@ On Windows, if you see "Windows protected your PC", click More info, then Run an
 
 ## Reporting a problem
 
-[Open an issue](https://github.com/FELIXDAD/betterAfterEffects/issues/new) with your OS and BAE version (About BAE), the steps, a screenshot or recording, the log (Mac: `~/Library/Logs/BAE/`, Windows: `%LOCALAPPDATA%\BAE\Logs\`), and if you can, a small project that shows the problem.
+[Open an issue](https://github.com/FELIXDAD/BetterEffects/issues/new) with your OS and BAE version (About BAE), the steps, a screenshot or recording, the log (Mac: `~/Library/Logs/BAE/`, Windows: `%LOCALAPPDATA%\BAE\Logs\`), and if you can, a small project that shows the problem.
 
 ## For developers
 
@@ -247,3 +249,12 @@ On Windows, if you see "Windows protected your PC", click More info, then Run an
 ## License
 
 [Apache License 2.0](LICENSE). After Effects is a trademark of Adobe. BAE is an independent open-source project, not affiliated with or endorsed by Adobe.
+
+## Star History
+
+<a href="https://star-history.com/#FELIXDAD/BetterEffects&Date">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/svg?repos=FELIXDAD/BetterEffects&type=Date&theme=dark">
+    <img src="https://api.star-history.com/svg?repos=FELIXDAD/BetterEffects&type=Date" alt="Star History curve: how many stars BetterEffects has had on GitHub over time" width="800">
+  </picture>
+</a>

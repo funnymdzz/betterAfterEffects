@@ -161,7 +161,8 @@ class Desk:
     def open(self, project):
         """Opens `project` as a person does: Ctrl+O on the welcome page, else its button."""
         press("Ctrl+O")
-        dialog = until(self.bae.dialog, 8, None)
+        # (The system's window takes its time on a slow machine; a click then would land in it.)
+        dialog = until(self.bae.dialog, 30, None)
         print("RESULT", "ok " if dialog else "BAD", "Ctrl+O (opens a project) on the welcome page", flush=True)
         if not dialog:
             where = self.place("Open project")

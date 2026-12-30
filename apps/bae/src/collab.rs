@@ -322,7 +322,7 @@ pub fn start_merge_preview(
                         read_source().map_err(|e| e.to_string())?,
                         read_target().map_err(|e| e.to_string())?,
                     );
-                    let label = format!("{}“{name}”", crate::document::MERGE_LABEL);
+                    let label = format!("{}“{name}”", bae_ui_collab::MERGE_LABEL);
                     bae_sync::prepare_merge(&theirs, &s, &ours, t, &author, &label)
                         .map_err(|e| e.to_string())
                 });

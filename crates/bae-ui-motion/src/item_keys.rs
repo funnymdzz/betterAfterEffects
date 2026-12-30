@@ -149,7 +149,8 @@ pub(crate) fn run(
     };
     let copies = || {
         let before = items(stage);
-        session.lock().expect(Pending::NewItems { before });
+        let rename = false;
+        session.lock().expect(Pending::NewItems { before, rename });
     };
     let on_selected = [ids::DUPLICATE, ids::COPY, ids::CUT, ids::LABEL];
     if selected.is_empty() && on_selected.contains(&id) {

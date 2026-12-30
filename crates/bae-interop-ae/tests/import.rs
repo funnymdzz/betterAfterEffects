@@ -326,6 +326,54 @@ fn mock_project_reports_missing_footage_and_unknown_effects() {
     assert_eq!(again.folder.as_str(), "/demo_aep_2");
 }
 
+/// What the script in After Effects writes has the levels in its order, the right side first;
+/// what goes back to it has, too (AE 26.2.1).
+#[test]
+fn audio_levels_change_sides_on_the_way_in_and_out() {
+    const LEVELS: &str = "ae:ADBE_Audio_Group:ADBE_Audio_Levels";
+    fn levels(v: &mut serde_json::Value, all: &mut Vec<serde_json::Value>, set: bool) {
+        match v {
+            serde_json::Value::Object(m) => {
+                if let Some(l) = m.get_mut(LEVELS) {
+                    if set {
+                        l["value"]["value"] = serde_json::json!([0.0, -48.0]);
+                        l["expression"] = serde_json::json!({"source": "[value[0], -6]"});
+                    }
+                    all.push(l["value"]["value"].clone());
+                }
+                m.values_mut().for_each(|v| levels(v, all, set));
+            }
+            serde_json::Value::Array(a) => a.iter_mut().for_each(|v| levels(v, all, set)),
+            _ => {}
+        }
+    }
+    let dir = tempdir();
+    let path = dir.join("levels.bae-interchange.json");
+    let file = std::fs::read(golden("mock-project.bae-interchange.json")).unwrap();
+    let mut doc: serde_json::Value = serde_json::from_slice(&file).unwrap();
+    let mut had = Vec::new();
+    levels(&mut doc, &mut had, true);
+    assert!(!had.is_empty());
+    std::fs::write(&path, serde_json::to_vec(&doc).unwrap()).unwrap();
+    let mut r = Run::new();
+    let report = r.import(&path);
+    // What the expression makes of them is not heard: the report says so.
+    let told = report.of(EntryKind::Property);
+    let told = told.filter(|e| e.what == "ADBE Audio Levels").count();
+    assert_eq!(told, had.len());
+    let stored: Vec<_> = (r.stage.traverse().into_iter())
+        .filter_map(|p| r.value(p.as_str(), "audio:levels"))
+        .collect();
+    assert_eq!(stored, vec![Value::Vec2([-48.0, 0.0]); had.len()]);
+    let back = bae_interop_ae::export::export(&r.stage, &Default::default());
+    let mut has = Vec::new();
+    levels(&mut serde_json::to_value(&back).unwrap(), &mut has, false);
+    // (Every layer goes back with its levels, those that nobody set, too.)
+    has.retain(|l| *l != serde_json::json!([0.0, 0.0]));
+    assert_eq!(has, had);
+    std::fs::remove_dir_all(&dir).ok();
+}
+
 /// Cineware's effect keeps its data like any effect BAE does not have, but the
 /// report does not mention it.
 #[test]
@@ -1127,7 +1175,7 @@ fn aep_essential_graphics_of_text_animators() {
         .iter()
         .filter(|e| {
             let e = format!("{e:?}");
-            ["Offset", "Slide", "Essential", "not read from .aep"]
+            ["Offset", "Slide", "Essential", "cannot read this from .aep"]
                 .iter()
                 .any(|w| e.contains(w))
         })
@@ -1633,6 +1681,165 @@ fn aep_cameras_project_layers_where_ae_does() {
     assert!(errors.is_empty(), "{}", errors.join("\n"));
 }
 
+/// What AE 26.2.1 makes of `default_camera.aep` (`build_default_camera.jsx`) at seven times:
+/// where three corners of each layer are in the comp and what its position, rotations and
+/// orientation are. The comps have no camera layer, but default cameras of their own: of
+/// another size, of wider pixels, turned, without a point of interest, out of focus. Three
+/// layers are a rig, each the next one's parent, with a scale and keyframes for the orientation
+/// and every rotation at once; 136 loop, in every way there is, forwards, backwards and slower;
+/// eight run backwards, slower, late or on past the end of a comp that was made shorter.
+#[test]
+fn aep_default_cameras_rigs_loops_and_times_are_as_in_ae() {
+    use bae_anim::glam::{DVec2, DVec3};
+    let mut r = Run::new();
+    let report = import_aep(&mut r, "default_camera");
+    let file = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/aep/default_camera.json.gz");
+    let file = flate2::read::GzDecoder::new(std::fs::File::open(file).unwrap());
+    let ae: serde_json::Value = serde_json::from_reader(file).unwrap();
+    let numbers = |v: &serde_json::Value| -> Vec<f64> {
+        let v = v.as_array().unwrap().iter();
+        v.map(|n| n.as_f64().unwrap()).collect()
+    };
+    let times = numbers(&ae["times"]);
+    let (mut errors, mut compared) = (Vec::new(), 0);
+    for of_comp in ae["comps"].as_array().unwrap() {
+        let name = of_comp["name"].as_str().unwrap();
+        let named = |c: &&PrimPath| r.value(c.as_str(), "name") == Some(Value::String(name.into()));
+        let comp = report.comps.iter().find(named).unwrap();
+        for (k, t) in times.iter().enumerate() {
+            let ec = bae_anim::evaluate_comp(&r.stage, comp, Time::from_seconds(*t)).unwrap();
+            assert!(ec.errors.is_empty(), "{name}: {:?}", ec.errors);
+            assert_eq!(ec.camera, None);
+            let (camera, zoom) = match &ec.default_camera {
+                Some(c) => (c.world_matrix, c.zoom),
+                None => bae_anim::default_camera(ec.width, ec.height, ec.pixel_aspect),
+            };
+            let centre = DVec2::new(f64::from(ec.width), f64::from(ec.height)) / 2.0;
+            for l in of_comp["layers"].as_array().unwrap() {
+                let who = l["name"].as_str().unwrap();
+                let is = ec.layers.iter().find(|l| &*l.name == who).unwrap();
+                let size = match &is.source {
+                    bae_anim::LayerSource::Asset { info, .. } => (info.width, info.height),
+                    _ => (200, 100),
+                };
+                let (w, h) = (f64::from(size.0), f64::from(size.1));
+                let mut got = Vec::new();
+                for p in [DVec3::ZERO, DVec3::new(w, 0.0, 0.0), DVec3::new(w, h, 0.0)] {
+                    let p = is.world_matrix.transform_point3(p);
+                    let p = match is.switches.three_d {
+                        true => {
+                            let p = camera.inverse().transform_point3(p);
+                            centre + zoom * p.truncate() / p.z
+                        }
+                        false => p.truncate(),
+                    };
+                    got.extend(p.to_array());
+                }
+                let tf = &is.transform;
+                match is.switches.three_d {
+                    true => {
+                        got.extend(tf.position.to_array());
+                        got.extend(tf.rotation.to_array());
+                        got.extend(tf.orientation.to_array());
+                    }
+                    false => got.extend([tf.position.x, tf.position.y, tf.rotation.z]),
+                }
+                let want = numbers(&l["at"][k]);
+                assert_eq!(got.len(), want.len(), "{name}, {who}");
+                compared += got.len();
+                for (i, (got, want)) in got.iter().zip(&want).enumerate() {
+                    // (AE's own spread: it works on its time grid, and takes the speed a path
+                    // goes on with from two places near its end.)
+                    let near = match who {
+                        _ if who.contains("continue") => 1.0,
+                        // (A layer turned around starts half a millisecond off, and what
+                        // is on it goes 800 pixels a second.)
+                        _ if name.contains("backwards") => 0.5,
+                        _ => 0.05_f64.max(want.abs() * 1e-4),
+                    };
+                    if (got - want).abs() > near {
+                        errors.push(format!(
+                            "{name}, {who} at {t} s, {i}: {got:.4}, AE {want:.4}"
+                        ));
+                    }
+                }
+                let span = numbers(&l["span"]);
+                let timing = is.timing;
+                for (got, want) in [timing.in_point, timing.out_point].iter().zip(&span) {
+                    if k == 0 && (got.as_seconds() - want).abs() > 1e-3 {
+                        let got = got.as_seconds();
+                        errors.push(format!("{name}, {who} is on to {got:.4}, AE {want:.4}"));
+                    }
+                }
+            }
+        }
+    }
+    assert!(errors.is_empty(), "{}", errors.join("\n"));
+    assert!(compared > 5000, "{compared}");
+}
+
+/// The default camera of a comp goes back into an `.aep` as it was read, with all a camera layer
+/// has; a comp that has AE's own has none. The eases of an Orientation go back, too.
+#[test]
+fn default_cameras_go_back_into_an_aep() {
+    let turn = |r: &Run, comps: &[PrimPath]| {
+        let rig = |c: &&PrimPath| r.value(c.as_str(), "name") == Some(Value::String("rig".into()));
+        let layer = format!("{}/layers/a", comps.iter().find(rig).unwrap());
+        let layer = r.stage.prim(&PrimPath::new(&layer).unwrap()).unwrap();
+        let keys = &layer.attr("transform:orientation").unwrap().keyframes;
+        let eases = keys.values().map(|k| (k.ease_in[0], k.ease_out[0]));
+        eases
+            .map(|(a, b)| [a.speed, a.influence, b.speed, b.influence].map(|v| v.round() as i64))
+            .collect::<Vec<_>>()
+    };
+    let cameras = |r: &Run, comps: &[PrimPath]| {
+        let of = |c: &PrimPath| {
+            let view = r.stage.prim(c).unwrap();
+            let name = view.value("name").cloned();
+            let mut kept: Vec<_> = (view.attr_names().into_iter())
+                .filter(|a| a.starts_with(bae_model::schema::DEFAULT_CAMERA))
+                .map(|a| (a.to_owned(), view.value(a).cloned()))
+                .collect();
+            kept.sort_by(|a, b| a.0.cmp(&b.0));
+            (format!("{name:?}"), kept)
+        };
+        let all = comps.iter().map(of);
+        all.collect::<std::collections::BTreeMap<_, _>>()
+    };
+    let mut r = Run::new();
+    let comps = import_aep(&mut r, "default_camera").comps;
+    let turned = turn(&r, &comps);
+    // (As build_default_camera.jsx sets them, 1.5 rounded.)
+    assert_eq!(turned, [[0, 20, 0, 60], [0, 54, 2, 40], [6, 50, 0, 20]]);
+    let read = cameras(&r, &comps);
+    let count = |name: &str| {
+        let of = read
+            .iter()
+            .find(|(n, _)| n.contains(&format!("\"{name}\"")));
+        of.unwrap().1.len()
+    };
+    assert_eq!(
+        [count("as made"), count("wide pixels"), count("larger")],
+        // (The zoom and the focus distance; the position and the point of interest, too.)
+        [0, 2, 4]
+    );
+    assert_eq!([count("set"), count("one node")], [11, 7], "{read:#?}");
+
+    let dir = tempdir();
+    let file = dir.join("back.aep");
+    let written = bae_interop_ae::export::export(&r.stage, &Default::default());
+    std::fs::write(
+        &file,
+        bae_interop_ae::aep::encode(&written, &effects).unwrap(),
+    )
+    .unwrap();
+    let mut back = Run::new();
+    let comps = back.import(&file).comps;
+    std::fs::remove_dir_all(&dir).ok();
+    assert_eq!(cameras(&back, &comps), read);
+    assert_eq!(turn(&back, &comps), turned);
+}
+
 /// AE's Constrain Proportions chain (`tdsb` bit 13 when off) becomes
 /// `<attr>_unlinked`; the chains left on (AE's default) stay unset.
 #[test]
@@ -1666,6 +1873,47 @@ fn constrain_proportions_off_imports_as_unlinked() {
         assert!(r.stage.has_prim(&PrimPath::new(&path).unwrap()), "{path}");
         assert_ne!(r.value(&path, attr), unlinked, "{path} {attr}");
     }
+}
+
+/// So does Mask Feather's, there and back (AE 26.2.1 shows that chain as off by the same bit).
+#[test]
+fn a_feathers_chain_goes_to_after_effects_and_back() {
+    let mask = "/t12_aep/Path_text/layers/on_arc/masks/Arc";
+    let mut r = Run::new();
+    import_aep(&mut r, "t12");
+    assert_eq!(r.value(mask, "feather_unlinked"), None);
+    r.stage
+        .transact(&AuthorId::new("user:test").unwrap(), "chain", |tx| {
+            for (attr, value) in [
+                ("feather", Value::Vec2([6.0, 3.0])),
+                ("feather_unlinked", Value::Bool(true)),
+            ] {
+                tx.apply(bae_model::Op::SetAttr {
+                    path: PrimPath::new(mask).unwrap(),
+                    attr: attr.into(),
+                    spec: Some(bae_model::AttrSpec::with_value(value)),
+                })?;
+            }
+            Ok::<_, bae_model::ModelError>(())
+        })
+        .unwrap();
+    let written = bae_interop_ae::export::export(&r.stage, &Default::default());
+    let dir = tempdir();
+    let file = dir.join("t12.aep");
+    std::fs::write(
+        &file,
+        bae_interop_ae::aep::encode(&written, &ae_defs(&fixture_bytes("t12"))).unwrap(),
+    )
+    .unwrap();
+    let mut back = Run::new();
+    let comps = back.import(&file).comps;
+    std::fs::remove_dir_all(&dir).ok();
+    let masks = comps.iter().map(|c| format!("{c}/layers/on_arc/masks/Arc"));
+    let there = |m: &String| back.stage.has_prim(&PrimPath::new(m).unwrap());
+    let mask = masks.into_iter().find(there).unwrap();
+    assert_eq!(back.value(&mask, "feather"), Some(Value::Vec2([6.0, 3.0])));
+    let off = Some(Value::Bool(true));
+    assert_eq!(back.value(&mask, "feather_unlinked"), off);
 }
 
 /// An Illustrator or PDF item of an `.aep` comes in as vector footage, drawn
@@ -2518,7 +2766,7 @@ fn what_cannot_be_written_yet_is_listed_with_its_place() {
         let odd = bae_model::Op::SetValue {
             path: effect,
             attr: "param:0004".into(),
-            value: Some(Value::Bytes(vec![1, 2, 3])),
+            value: Some(Value::Bytes(vec![1, 2, 3].into())),
         };
         let author = r.author.clone();
         (r.stage.transact(&author, "Mesh", |tx| tx.apply(odd))).unwrap();
@@ -2556,6 +2804,132 @@ fn what_cannot_be_written_yet_is_listed_with_its_place() {
 #[test]
 fn mesh_warps_mesh_round_trips() {
     assert_fresh_aep_round_trip("mesh_warp");
+}
+
+/// The effects `match_name`, by layer, with the keyframes of parameter `attr`
+/// but for the one in the middle, which After Effects 26.2.1 added with what it has there:
+/// its time and value.
+fn between_keys(
+    r: &Run,
+    comp: &PrimPath,
+    match_name: &str,
+    attr: &str,
+) -> Vec<(PrimPath, bae_model::AttrSpec, bae_model::Time, Value)> {
+    let layers = PrimPath::new(&format!("{comp}/layers")).unwrap();
+    let mut out = Vec::new();
+    for layer in r.stage.children(&layers) {
+        let effects = PrimPath::new(&format!("{layer}/effects")).unwrap();
+        let effect = r.stage.children(&effects)[0].clone();
+        let view = r.stage.prim(&effect).unwrap();
+        let this = view.value("match_name").and_then(Value::as_str) == Some(match_name);
+        let spec = view.attr(attr).filter(|a| this && a.keyframes.len() == 3);
+        if let Some(mut spec) = spec.cloned() {
+            let at = *spec.keyframes.keys().nth(1).unwrap();
+            let ae = spec.keyframes.remove(&at).unwrap().value;
+            out.push((effect, spec, at, ae));
+        }
+    }
+    out
+}
+
+/// Between two keyframes Curves has After Effects' levels, each one, with as many points
+/// or not, drawn with the pencil or not, straight on or eased (keys_between).
+#[test]
+fn curves_go_from_key_to_key_as_in_ae() {
+    let mut r = Run::new();
+    let report = import_aep(&mut r, "keys_between");
+    let pairs = between_keys(&r, &report.comps[0], "ADBE CurvesCustom", "param:0001");
+    assert_eq!(pairs.len(), 7);
+    for (effect, spec, at, ae) in pairs {
+        let view = r.stage.prim(&effect).unwrap();
+        let bae = bae_anim::keyed_value(&view, "param:0001", &spec, at);
+        assert_eq!(bae.as_ref(), Some(&ae), "{effect}");
+        // And in the frame that is drawn.
+        let op = bae_model::Op::SetAttr {
+            path: effect.clone(),
+            attr: "param:0001".into(),
+            spec: Some(spec),
+        };
+        let author = r.author.clone();
+        (r.stage.transact(&author, "Two keys", |tx| tx.apply(op))).unwrap();
+        let frame = bae_anim::evaluate_comp(&r.stage, &report.comps[0], at).unwrap();
+        let mut drawn = frame.layers.iter().flat_map(|l| &l.effects);
+        let drawn = drawn.find(|e| e.path == effect).unwrap();
+        assert_eq!(drawn.param(1), Some(&ae), "{effect}");
+    }
+}
+
+/// The keyframes of Mesh Warp's mesh are read, between two of them it is where After Effects
+/// has it, straight on or eased, and they come back from BAE's own `.aep` (keys_between).
+#[test]
+fn mesh_warp_goes_from_key_to_key_as_in_ae() {
+    use bae_model::effect::mesh::{MESHES, Mesh};
+    fn bytes(v: Option<&Value>) -> &[u8] {
+        match v {
+            Some(Value::Bytes(b)) => b,
+            other => panic!("{other:?}"),
+        }
+    }
+    let mut r = Run::new();
+    let report = import_aep(&mut r, "keys_between");
+    let pairs = between_keys(&r, &report.comps[0], "ADBE MESH WARP", "param:0004");
+    assert_eq!(pairs.len(), 2);
+    for (effect, spec, at, ae) in pairs {
+        let view = r.stage.prim(&effect).unwrap();
+        // After Effects' own meshes, and which keyframe's each is.
+        let kept = Mesh::all(bytes(view.value(MESHES)));
+        assert_eq!(kept.len(), 3);
+        let of = |grid: &[u8]| kept.iter().find(|m| m.makes(grid)).unwrap();
+        let mut ends = spec.keyframes.values().map(|k| of(bytes(Some(&k.value))));
+        let (from, to) = (ends.next().unwrap(), ends.next().unwrap());
+        assert_ne!(from, to);
+        let ae = bytes(Some(&ae));
+        let bae = bae_anim::keyed_value(&view, "param:0004", &spec, at);
+        let bae = bytes(bae.as_ref());
+        assert_eq!((bae.len(), &bae[..2]), (ae.len(), &ae[..2]));
+        let numbers = |g: &[u8]| {
+            let each = g[2..].as_chunks::<4>().0.iter();
+            each.map(|b| f32::from_le_bytes(*b)).collect::<Vec<_>>()
+        };
+        for (a, b) in numbers(bae).into_iter().zip(numbers(ae)) {
+            assert!((a - b).abs() < 1e-5, "{effect}: {a} {b}");
+        }
+        // And the mesh between them, as the viewer shows it.
+        let mesh = from.on_the_way(to, bae).unwrap();
+        let all = |m: &Mesh| m.vertices.clone().into_iter().flatten().flatten();
+        for (a, b) in all(&mesh).zip(all(of(ae))) {
+            assert!((a - b).abs() < 1e-5, "{effect}: {a} {b}");
+        }
+    }
+    assert_fresh_aep_round_trip("keys_between");
+}
+
+/// Between two keyframes Lumetri's split toning, wheels and HSL key are where After Effects
+/// has them (lumetri_keys): hues go the short way round, the rest straight on.
+#[test]
+fn lumetris_wheels_go_from_key_to_key_as_in_ae() {
+    use bae_model::effect::lumetri::{hsl, wheel};
+    let mut r = Run::new();
+    let report = import_aep(&mut r, "lumetri_keys");
+    // Split toning's colours, the wheels' with how light they are, the key's with its widths
+    // and falloff. (Of the correction's wheel After Effects adds a keyframe of a new effect.)
+    for id in (1001..=1009).chain(1013..=1015).chain([70]) {
+        let attr = bae_model::effect::param_attr(id);
+        let pairs = between_keys(&r, &report.comps[0], "ADBE Lumetri", &attr);
+        assert_eq!(pairs.len(), 2, "{attr}");
+        for (effect, spec, at, ae) in pairs {
+            let view = r.stage.prim(&effect).unwrap();
+            let bae = bae_anim::keyed_value(&view, &attr, &spec, at).unwrap();
+            let numbers = |v: Value| match (v, id) {
+                (Value::Color(c), 70) => hsl(c).to_vec(),
+                (Value::Color(c), _) => wheel(c).to_vec(),
+                (v, _) => vec![v.as_f64().unwrap()],
+            };
+            let (bae, ae) = (numbers(bae), numbers(ae));
+            let near = bae.iter().zip(&ae).all(|(a, b)| (a - b).abs() < 1e-3);
+            assert!(near, "{effect} {attr}: {bae:?}, not {ae:?}");
+        }
+    }
 }
 
 /// Liquify's mesh (build_liquify.py: pushed, at half, with keys) is BAE's grid
@@ -2640,6 +3014,228 @@ fn the_obsolete_texts_round_trip() {
     assert_eq!(of(103), None);
 }
 
+/// After Effects has a text of its own between the name of a Roto Brush and the effect
+/// (roto: an empty one, before a stroke is drawn), and says that data of the file is missing
+/// where there is none (26.2.1). BAE does not know it: it is put back whenever a file is saved,
+/// into a new one, into After Effects' own whose brush was changed, and into one saved before.
+#[test]
+fn roto_brush_does_not_damage_the_aep() {
+    use bae_interop_ae::aep::{encode, mended, patch};
+    // What follows each time the effect's name is said.
+    fn after(bytes: &[u8]) -> Vec<[u8; 4]> {
+        let mut name = b"tdmn\0\0\0\x28ADBE Samurai".to_vec();
+        name.resize(48, 0);
+        let at = (0..bytes.len() - 52).filter(|i| bytes[*i..].starts_with(&name));
+        at.map(|i| bytes[i + 48..i + 52].try_into().unwrap())
+            .collect()
+    }
+    let theirs = fixture_bytes("roto");
+    assert_eq!(after(&theirs), [*b"Utf8", *b"Utf8"]);
+    assert_eq!(mended(&theirs), None);
+    let doc = bae_interop_ae::aep::read_aep(&theirs, "roto.aep").unwrap();
+    let mut r = Run::new();
+    let path = Path::new("roto.aep");
+    bae_interop_ae::open_document_into(&doc, path, &mut r.stage, &effects).unwrap();
+    let defs = ae_defs(&theirs);
+    let write = |r: &Run| {
+        let doc = bae_interop_ae::export::export(&r.stage, &Default::default());
+        encode(&doc, &defs).unwrap()
+    };
+    let new = write(&r);
+    assert_eq!(after(&new), [*b"LIST"]);
+    let whole = mended(&new).expect("mended");
+    assert_eq!(after(&whole), [*b"Utf8"]);
+    assert_eq!(mended(&whole), None);
+
+    let layers = PrimPath::new("/Roto/layers").unwrap();
+    let parade = r.stage.children(&layers)[0].child("effects").unwrap();
+    let off = bae_model::Op::SetValue {
+        path: r.stage.children(&parade)[0].clone(),
+        attr: "enabled".into(),
+        value: Some(Value::Bool(false)),
+    };
+    let author = r.author.clone();
+    r.stage
+        .transact(&author, "test", |tx| tx.apply(off))
+        .unwrap();
+    let changed = patch(&theirs, &new, &write(&r)).unwrap();
+    // (The text is the file's own, not one put in when it is saved.)
+    assert_eq!(after(&changed), [*b"Utf8", *b"Utf8"]);
+    assert_eq!(mended(&changed), None);
+
+    // It is read back as it was changed.
+    let doc = bae_interop_ae::aep::read_aep(&changed, "roto.aep").unwrap();
+    let mut back = Run::new();
+    bae_interop_ae::open_document_into(&doc, path, &mut back.stage, &effects).unwrap();
+    let brush = |r: &Run| {
+        let all = r.stage.children(&parade);
+        assert_eq!(all.len(), 1);
+        ["match_name", "name", "enabled"].map(|attr| r.value(all[0].as_str(), attr))
+    };
+    assert_eq!(brush(&back), brush(&r));
+    assert_eq!(brush(&back)[2], Some(Value::Bool(false)));
+    assert_fresh_aep_round_trip("roto");
+}
+
+/// A Roto Brush's parameters have names, not numbers: each goes into After Effects' own file
+/// and leaves all else there, and what BAE cannot write leaves the effect as it was.
+#[test]
+fn the_parameters_of_a_roto_brush_are_put_into_aes_file() {
+    use bae_interop_ae::aep;
+    use bae_model::effect::param_attr;
+    let theirs = fixture_bytes("roto");
+    let path = Path::new("roto.aep");
+    let open = |bytes: &[u8]| {
+        let doc = aep::read_aep(bytes, "roto.aep").unwrap();
+        let mut r = Run::new();
+        bae_interop_ae::open_document_into(&doc, path, &mut r.stage, &effects).unwrap();
+        r
+    };
+    let mut r = open(&theirs);
+    let layer = r
+        .stage
+        .children(&PrimPath::new("/Roto/layers").unwrap())
+        .remove(0);
+    let brush = r.stage.children(&layer.child("effects").unwrap()).remove(0);
+    // Edge Detection, as the script that made the file set it.
+    let value = |r: &Run, id: u32| {
+        let value = r.value(brush.as_str(), &param_attr(id));
+        value.and_then(|v| v.as_f64())
+    };
+    assert_eq!(value(&r, 9), Some(3.));
+    assert_eq!(r.value(layer.as_str(), aep::UNREAD), None);
+    let author = r.author.clone();
+    let set = |r: &mut Run, attr: &str, value: Value| {
+        let op = bae_model::Op::SetValue {
+            path: brush.clone(),
+            attr: attr.into(),
+            value: Some(value),
+        };
+        r.stage
+            .transact(&author, "test", |tx| tx.apply(op))
+            .unwrap();
+    };
+    let defs = ae_defs(&theirs);
+    let model = |r: &Run| bae_interop_ae::export::export(&r.stage, &Default::default());
+    let opened = model(&r);
+    // Every one that has a number, at another value than its own.
+    let brushes = defs("ADBE Samurai").unwrap();
+    let mut given = Vec::new();
+    for p in &brushes.params {
+        let now = p.default.as_ref().and_then(|v| v.as_f64()).unwrap_or(0.);
+        let other = match &p.kind {
+            ParamKind::Checkbox => 1. - now,
+            ParamKind::Popup { options } => (now % options.len() as f64) + 1.,
+            ParamKind::Slider { valid_max, .. } if now + 1. > *valid_max => now - 1.,
+            ParamKind::Slider { .. } => now + 1.,
+            _ => continue,
+        };
+        set(&mut r, &param_attr(p.id), Value::Float(other));
+        given.push((p.id, other));
+    }
+    assert!(given.len() > 25, "{given:?}");
+    let changed = model(&r);
+    let file = aep::encode_edits(&theirs, &opened, &changed, &defs).unwrap();
+    let file = aep::mended(&file).unwrap_or(file);
+    let back = open(&file);
+    for (id, wanted) in &given {
+        let found = value(&back, *id);
+        // (A switch comes back as one.)
+        let found = found.or_else(|| {
+            let v = back.value(brush.as_str(), &param_attr(*id))?.as_bool()?;
+            Some(f64::from(u8::from(v)))
+        });
+        assert_eq!(found, Some(*wanted), "{id}");
+    }
+    let strokes = |bytes: &[u8]| {
+        let name = b"ADBE Samurai Strokes Group";
+        let at = bytes.windows(name.len()).rposition(|w| w == name).unwrap() + 40;
+        let size = u32::from_be_bytes(bytes[at + 4..at + 8].try_into().unwrap()) as usize;
+        bytes[at..at + 8 + size].to_vec()
+    };
+    assert_eq!(strokes(&file), strokes(&theirs));
+
+    // Something no Roto Brush has: the effect stays as it is in the file, but for its name.
+    set(&mut r, &param_attr(15), Value::String("soft".into()));
+    set(&mut r, "name", Value::String("another name".into()));
+    let odd = model(&r);
+    assert!(aep::encode_edits(&file, &changed, &odd, &defs).is_err());
+    let (kept, stayed) = aep::unwritable_as_before(&changed, &odd, &defs).expect("stays");
+    assert_eq!(stayed, [("Roto › solid".into(), "another name".into())]);
+    let file = aep::encode_edits(&file, &changed, &kept, &defs).unwrap();
+    let file = aep::mended(&file).unwrap_or(file);
+    let back = open(&file);
+    // (Its place is by its name.)
+    let brush = back
+        .stage
+        .children(&layer.child("effects").unwrap())
+        .remove(0);
+    let now = |attr: &str| back.value(brush.as_str(), attr);
+    let feather = given.iter().find(|g| g.0 == 15).map(|g| g.1);
+    assert_eq!(now(&param_attr(15)).and_then(|v| v.as_f64()), feather);
+    assert_eq!(now("name"), Some(Value::String("another name".into())));
+    assert_eq!(strokes(&file), strokes(&theirs));
+    assert!(aep::unwritable_as_before(&changed, &changed, &defs).is_none());
+}
+
+/// The colors of guides are BAE's own and After Effects does not know them: an `.aep` of a
+/// project that has them is to the byte the one without, with every guide where it is.
+#[test]
+fn an_aep_of_colored_guides_is_that_of_plain_ones() {
+    use bae_interop_ae::{aep, export};
+    let bytes = fixture_bytes("settings");
+    let open = |bytes: &[u8]| {
+        let doc = aep::read_aep(bytes, "p.aep").unwrap();
+        let mut stage = Stage::new();
+        bae_interop_ae::open_document_into(&doc, Path::new("p.aep"), &mut stage, &effects).unwrap();
+        stage
+    };
+    let guides = |stage: &Stage| -> Vec<(PrimPath, Vec<f64>)> {
+        let all = stage.traverse().into_iter();
+        let of = |path: PrimPath| match stage.prim(&path)?.value("guides")? {
+            Value::FloatList(list) if !list.is_empty() => Some((path.clone(), list.clone())),
+            _ => None,
+        };
+        all.filter_map(of).collect()
+    };
+    let mut stage = open(&bytes);
+    let theirs = guides(&stage);
+    assert!(theirs.len() >= 2, "a comp and a film have some: {theirs:?}");
+    let (defs, before) = (ae_defs(&bytes), export::export(&stage, &Default::default()));
+    let written = |stage: &Stage| {
+        let now = export::export(stage, &Default::default());
+        let into_theirs = aep::encode_edits(&bytes, &before, &now, &defs).unwrap();
+        (aep::encode(&now, &defs).unwrap(), into_theirs)
+    };
+    let plain = written(&stage);
+    let red = |(path, list): &(PrimPath, Vec<f64>)| bae_model::Op::SetValue {
+        path: path.clone(),
+        attr: "guide_colors".into(),
+        value: Some(Value::FloatList(vec![list[0], list[1], 1.0, 0.0, 0.0])),
+    };
+    let ops: Vec<_> = theirs.iter().map(red).collect();
+    stage
+        .transact(&AuthorId::system(), "Color", |tx| {
+            ops.into_iter().try_for_each(|op| tx.apply(op))
+        })
+        .unwrap();
+    let colored = written(&stage);
+    assert!(colored == plain, "nothing of the colors is in either file");
+    let places = |bytes: &[u8]| -> Vec<Vec<f64>> {
+        guides(&open(bytes))
+            .into_iter()
+            .map(|(_, list)| list)
+            .collect()
+    };
+    for bytes in [&colored.0, &colored.1] {
+        let mut now = places(bytes);
+        let mut then: Vec<_> = theirs.iter().map(|(_, list)| list.clone()).collect();
+        now.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        then.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        assert_eq!(now, then);
+    }
+}
+
 /// A layer of a 3D model's file (model_layer: a GLB After Effects imported) is one
 /// of a model, and stays one in BAE's own `.aep`: AE shows it as a flat picture where
 /// its record does not say so. What BAE notes of the model is no loss.
@@ -2682,6 +3278,78 @@ fn layers_of_3d_models_round_trip() {
         file[at + 8 + 131]
     };
     assert_eq!((kind(&fixture_bytes("model_layer")), kind(&ours)), (5, 5));
+    // Its anchor point is the middle of the model, and in pixels in AE's file
+    // too, not a fraction of a picture; AE has its shadows on.
+    let layers = PrimPath::new(&format!("{}/layers", report.comps[0])).unwrap();
+    let layer = r.stage.children(&layers)[0].clone();
+    let place = r.value(layer.as_str(), "transform:anchor_point");
+    assert!(
+        place.is_none() || place == Some(Value::Vec3([0.; 3])),
+        "{place:?}"
+    );
+    // (What follows the name `what` of the group `group`.)
+    let after = |file: &[u8], group: &str, what: &str| -> Option<Vec<u8>> {
+        let find = |from: usize, name: &str| {
+            let at = file[from..]
+                .windows(name.len())
+                .position(|w| w == name.as_bytes());
+            at.map(|at| from + at)
+        };
+        let from = find(0, "Layr")?;
+        let from = find(from, group)?;
+        let end = find(from, "ADBE Appears in Reflections")?;
+        let at = find(from, what).filter(|at| *at <= end)?;
+        let value = find(at, "cdat")? + 8;
+        Some(file[value..value + 24].to_vec())
+    };
+    // Casts Shadows, Accepts Shadows, Accepts Lights, Appears in Reflections.
+    let switches = |file: &[u8]| {
+        let names = ["Casts Shadows", "Accepts Shadows", "Accepts Lights"];
+        let names = names.into_iter().chain(["Appears in Reflections"]);
+        let said = names.map(|name| {
+            let name = format!("ADBE {name}");
+            let value = after(file, "ADBE Compositing Options Group", &name)?;
+            Some(f64::from_be_bytes(value[..8].try_into().unwrap()))
+        });
+        said.collect::<Vec<_>>()
+    };
+    let on = [Some(1.), None, None, Some(1.)];
+    assert_eq!(switches(&fixture_bytes("model_layer")), on);
+    assert_eq!(switches(&ours), on);
+    assert_eq!(r.value(layer.as_str(), "ae:modelOptions"), None);
+    let options = Value::FloatList(vec![2., 0., 1., 0.]);
+    for (attr, value) in [
+        ("transform:anchor_point", Value::Vec3([10., 20., 30.])),
+        ("ae:modelOptions", options.clone()),
+    ] {
+        let op = bae_model::Op::SetValue {
+            path: layer.clone(),
+            attr: attr.into(),
+            value: Some(value),
+        };
+        r.stage
+            .transact(&author, "test", |tx| tx.apply(op))
+            .unwrap();
+    }
+    let doc = bae_interop_ae::export::export(&r.stage, &Default::default());
+    let moved = bae_interop_ae::aep::encode(&doc, &defs).unwrap();
+    assert_eq!(switches(&moved), [Some(2.), Some(0.), None, Some(0.)]);
+    let place = after(&moved, "ADBE Transform Group", "ADBE Anchor Point");
+    let pixels = [10f64, 20., 30.].map(f64::to_be_bytes).concat();
+    assert_eq!(place, Some(pixels));
+    let dir = tempdir();
+    let file = dir.join("moved.aep");
+    std::fs::write(&file, &moved).unwrap();
+    let mut back = Run::new();
+    let again = back.import(&file);
+    std::fs::remove_dir_all(&dir).ok();
+    let layers = PrimPath::new(&format!("{}/layers", again.comps[0])).unwrap();
+    let there = back.stage.children(&layers)[0].clone();
+    assert_eq!(
+        back.value(there.as_str(), "transform:anchor_point"),
+        Some(Value::Vec3([10., 20., 30.]))
+    );
+    assert_eq!(back.value(there.as_str(), "ae:modelOptions"), Some(options));
     // The animation a layer plays goes there and back by its number.
     let layers = PrimPath::new(&format!("{}/layers", report.comps[0])).unwrap();
     let layer = r.stage.children(&layers)[0].clone();
@@ -2999,6 +3667,42 @@ fn properties_of_comps_further_in_are_published() {
     };
     assert_eq!(text.text, "other");
     assert_fresh_aep_round_trip("essential_nested");
+}
+
+/// AE plays the keys a layer has for its comp's published property also where it
+/// does not say that the value is the layer's own (AE 26.2.1; bit 0 of `tdsb`).
+#[test]
+fn keys_of_a_published_property_count_without_its_flag() {
+    let mut bytes = fixture_bytes("essential_nested");
+    let find = |bytes: &[u8], from: usize, name: &[u8]| {
+        let at = bytes[from..].windows(name.len()).position(|w| w == name);
+        at.map(|at| from + at)
+    };
+    let (mut at, mut taken) = (0, 0);
+    while let Some(list) = find(&bytes, at, b"ADBE Layer Overrides\0") {
+        at = list + 20;
+        let end = find(&bytes, at, b"ADBE Group End").unwrap();
+        let Some(name) = find(&bytes, at, b"ADBE Slider Control-0001").filter(|n| *n < end) else {
+            continue;
+        };
+        let flags = find(&bytes, name, b"tdsb\0\0\0\x04").unwrap() + 8;
+        bytes[flags + 3] &= !1;
+        taken += 1;
+    }
+    assert_eq!(taken, 2);
+    let dir = tempdir();
+    let file = dir.join("essential_nested.aep");
+    std::fs::write(&file, &bytes).unwrap();
+    let mut r = Run::new();
+    let report = r.import(&file);
+    std::fs::remove_dir_all(&dir).ok();
+    let folder = report.comps[0].parent().unwrap();
+    for layer in ["Middle/layers/inner_layer", "Outer/layers/middle_layer"] {
+        let layer = PrimPath::new(&format!("{folder}/{layer}")).unwrap();
+        let view = r.stage.prim(&layer).unwrap();
+        let level = view.attr("essential:Property_1").expect("its keys");
+        assert_eq!(level.keyframes.len(), 2, "{layer}");
+    }
 }
 
 /// Groups (with what is in them) and comments of the list go into AE's own
@@ -4833,6 +5537,46 @@ fn tracking_types_and_index_offsets_are_aes() {
     std::fs::remove_dir_all(&dir).ok();
 }
 
+/// build_adjustment_points.jsx: the points of effects on adjustment layers of
+/// another size than their comp are the numbers AE shows, keyframes and defaults
+/// too, and still are after a way through BAE's own `.aep`.
+#[test]
+fn points_on_adjustment_layers_import_and_round_trip() {
+    fn check(r: &Run, report: &ImportReport) {
+        let comp = report.comps[0].as_str();
+        for (layer, middle) in [
+            ("large", [320.0, 180.0]),
+            ("small", [320.0, 180.0]),
+            ("3d", [320.0, 180.0]),
+            ("plain", [640.0, 360.0]),
+        ] {
+            let at = |t: f64| {
+                let comp =
+                    bae_anim::evaluate_comp(&r.stage, &report.comps[0], Time::from_seconds(t));
+                let layers = comp.unwrap().layers;
+                let layer = layers.iter().find(|l| &*l.name == layer).unwrap();
+                let points = layer.effects.iter().map(|e| e.param(1).cloned());
+                points.collect::<Vec<_>>()
+            };
+            let want = |last| [middle, [100.0, 50.0], last].map(|p| Some(Value::Vec2(p)));
+            assert_eq!(at(0.0), want([10.0, 20.0]), "{comp}: {layer}");
+            assert_eq!(at(1.0), want([300.0, 200.0]), "{comp}: {layer}");
+        }
+    }
+    let mut r = Run::new();
+    let report = import_aep(&mut r, "adjustment_points");
+    check(&r, &report);
+    let doc = bae_interop_ae::export::export(&r.stage, &Default::default());
+    let defs = ae_defs(&fixture_bytes("adjustment_points"));
+    let dir = tempdir();
+    let file = dir.join("adjustment_points_bae.aep");
+    std::fs::write(&file, bae_interop_ae::aep::encode(&doc, &defs).unwrap()).unwrap();
+    let mut back = Run::new();
+    let again = back.import(&file);
+    check(&back, &again);
+    std::fs::remove_dir_all(&dir).ok();
+}
+
 /// build_wiggle_transform.jsx: AE's Wiggle Transform (its matchName says
 /// Wiggler) and Wiggle Paths (Roughen) come in as themselves, with all their
 /// settings and no report line, and come back from BAE's own `.aep`.
@@ -5430,7 +6174,7 @@ fn puppets_made_in_bae_go_to_ae() {
                     t.spec.attrs.insert(key.to_owned().into(), v);
                 };
                 set("param:0001", Value::Float(engine));
-                set("param:0007", Value::Bytes(vec![]));
+                set("param:0007", Value::Bytes(vec![].into()));
                 set(
                     "param:0006",
                     Value::FloatList(if traced { cells.clone() } else { vec![] }),
@@ -5789,6 +6533,48 @@ fn psd_layers_are_read_and_round_trip_through_a_new_aep() {
     want.sort_by_key(|s| format!("{s:?}"));
     assert_eq!(seen, want);
     assert_fresh_aep_round_trip("t29");
+}
+
+/// build_art_layers.jsx: an Illustrator file imported as a composition, once with each layer on
+/// the page and once at its own size, and whole. Each item is the layer AE has, two of one name
+/// by their place; BAE's own `.aep` has the same.
+#[test]
+fn illustrator_layers_are_read_and_round_trip_through_a_new_aep() {
+    use bae_model::art_layer::ArtLayer;
+    let mut r = Run::new();
+    let report = import_aep(&mut r, "art_layers");
+    let item = |a: &PrimPath| {
+        let asset = r.stage.prim(a).unwrap();
+        let text = |key: &str| asset.value(key).and_then(|v| v.as_str().map(str::to_owned));
+        assert_eq!(text("kind").as_deref(), Some("vector"));
+        (ArtLayer::from_asset(&asset), text("name").unwrap())
+    };
+    let items: Vec<_> = report.assets.iter().map(item).collect();
+    assert_eq!(items.len(), 33);
+    // The whole file is not one of its layers.
+    let whole: Vec<_> = items.iter().filter(|(l, _)| l.is_none()).collect();
+    assert_eq!(whole, [&(None, "whole".to_owned())]);
+    let named = |name: &str, own: bool| -> Vec<&ArtLayer> {
+        let layers = items.iter().filter_map(|(l, _)| l.as_ref());
+        let mut all: Vec<_> = layers
+            .filter(|l| l.name == name && l.area.is_some() == own)
+            .collect();
+        all.sort_by_key(|l| l.index);
+        all
+    };
+    for own in [false, true] {
+        let same = named("Same", own);
+        assert_eq!(same.iter().map(|l| l.index).collect::<Vec<_>>(), [3, 4]);
+        assert!(same.iter().all(|l| l.of == Some(16)));
+        assert_eq!(named("背景", own)[0].index, 0);
+        assert_eq!(named("Stroke/线", own)[0].index, 13);
+    }
+    let area = named("Same", true)[1].area;
+    assert_eq!(area, Some([89.75, 249.75, 140.25, 280.25]));
+    let area = named("背景", true)[0].area;
+    assert_eq!(area, Some([-0.25, -0.25, 400.25, 300.25]));
+    assert!(items.iter().any(|(_, name)| name == "Clip/art_layers.ai"));
+    assert_fresh_aep_round_trip("art_layers");
 }
 
 /// The project's settings can be in an agent's sublayer (it set one of them): an
@@ -6152,9 +6938,11 @@ fn empty_paths_and_variable_feather_round_trip() {
     assert!(empty.vertices.is_empty(), "{empty:?}");
     // AE writes no path for a mask nobody has drawn.
     assert_eq!(paths(&r, "empty_mask"), []);
-    let point = |segment, t, radius| bae_model::FeatherPoint {
+    // (AE says which part of the way along the segment, here of straight ones: a BAE point's
+    // `t` is that of the curve.)
+    let point = |segment, part: f64, radius| bae_model::FeatherPoint {
         segment,
-        t,
+        t: 0.5 - ((1.0 - 2.0 * part).asin() / 3.0).sin(),
         radius,
         ..Default::default()
     };
@@ -6409,7 +7197,7 @@ fn a_plug_in_that_is_not_installed_is_told_before_it_is_written() {
     assert_eq!(own(&aep::encode(&doc, &defs).unwrap()), [b"new"]);
     let kept = set(
         bae_model::effect::STATE_ATTR,
-        Some(Value::Bytes(b"old".to_vec())),
+        Some(Value::Bytes(b"old".to_vec().into())),
     );
     r.stage
         .transact(&r.author, "Kept", |tx| tx.apply(kept))
@@ -6624,7 +7412,7 @@ fn what_a_plug_in_keeps_besides_its_parameters_stays() {
         panic!("one effect: {keeps:?}");
     };
     let value = |r: &Run| r.value(effect.as_str(), "state");
-    assert_eq!(value(&r), Some(Value::Bytes(state.to_vec())));
+    assert_eq!(value(&r), Some(Value::Bytes(state.to_vec().into())));
 
     let aes = ae_defs(&bytes);
     let write = |r: &Run| {
@@ -6651,7 +7439,7 @@ fn what_a_plug_in_keeps_besides_its_parameters_stays() {
         .replacen(report.comps[0].as_str(), comp.as_str(), 1);
     assert_eq!(
         read.value(&there, "state"),
-        Some(Value::Bytes(state.to_vec()))
+        Some(Value::Bytes(state.to_vec().into()))
     );
 
     // The project opened and saved into its file: untouched with another edit,
@@ -6683,7 +7471,11 @@ fn what_a_plug_in_keeps_besides_its_parameters_stays() {
     let there = at(&bytes, &chunk).len();
     set(&mut open, "enabled", Value::Bool(false));
     assert_eq!(at(&saved(&open), &chunk).len(), there);
-    set(&mut open, "state", Value::Bytes(b"another scene".to_vec()));
+    set(
+        &mut open,
+        "state",
+        Value::Bytes(b"another scene".to_vec().into()),
+    );
     let saved = saved(&open);
     assert_eq!(at(&saved, b"sdat\0\0\0\x0danother scene").len(), 1);
     assert_eq!(at(&saved, &chunk).len(), there - 1);
@@ -6728,7 +7520,7 @@ fn a_plug_ins_custom_data_has_its_default() {
         category: String::new(),
         plugin: None,
         params: vec![EffectParamDef {
-            default: Some(Value::Bytes(b"default data".to_vec())),
+            default: Some(Value::Bytes(b"default data".to_vec().into())),
             ..param(1, "Data", ParamKind::ArbitraryData)
         }],
         thread_safe: true,
@@ -6813,8 +7605,7 @@ fn footage_of_any_format_goes_into_a_new_aep() {
 /// without a file is AE's placeholder.
 #[test]
 fn footage_without_a_file_goes_into_a_new_aep() {
-    // An image sequence in alphabetical order (`build_sequences.jsx`): its
-    // first frame here.
+    // An image sequence in alphabetical order (`build_sequences.jsx`).
     let mut r = Run::new();
     let report = import_aep(&mut r, "sequences");
     let folder = "/private/tmp/bae-aep-sequences/";
@@ -6829,6 +7620,20 @@ fn footage_without_a_file_goes_into_a_new_aep() {
     assert_eq!(files, names.map(|n| text(format!("{folder}{n}"))));
     let kept = "ae:footage_source";
     assert_eq!(of(&r, kept).iter().flatten().count(), 1);
+    // All of its frames, as long as in AE, and AE's name for it: its folder's (#2795).
+    let ordered = (report.assets.iter()).find(|a| r.value(a.as_str(), kept).is_some());
+    let ordered = ordered.unwrap().as_str().to_owned();
+    let expected = [
+        ("name", Value::String("bae-aep-sequences".into())),
+        ("kind", Value::Enum("sequence".into())),
+        ("sequence:pattern", Value::String("*.png".into())),
+        ("sequence:first_frame", Value::Int(0)),
+        ("frame_rate", Value::FrameRate(FrameRate::from_fps(30.0))),
+        ("duration", Value::Time(Time::from_seconds(0.2))),
+    ];
+    for (attr, value) in expected {
+        assert_eq!(r.value(&ordered, attr), Some(value), "{attr}");
+    }
     assert_fresh_aep_round_trip("sequences");
 
     // The frames' names go back; not once it is another file.
@@ -6864,6 +7669,72 @@ fn footage_without_a_file_goes_into_a_new_aep() {
     );
     let bytes = write(&r);
     assert!(!has(&bytes, "bird 2.png") && has(&bytes, "other.png"));
+
+    // One that BAE made: the names of all that is in the folder, in the order it is played.
+    let out = std::env::var_os("BAE_NEW_AEP_OUT").map(std::path::PathBuf::from);
+    let dir = out
+        .as_ref()
+        .map_or_else(tempdir, |out| out.join("alphabet"));
+    std::fs::create_dir_all(&dir).unwrap();
+    let played = [
+        "a.PNG",
+        "b 10.png",
+        "b 2.png",
+        "c.png",
+        "d.png",
+        "\u{4e2d}.png",
+    ];
+    for name in played.iter().rev().chain(&["notes.txt"]) {
+        std::fs::write(dir.join(name), b"").unwrap();
+    }
+    let first = dir.join("a.PNG").to_string_lossy().into_owned();
+    change(&mut r, vec![("file:original", text(first)), (kept, None)]);
+    let bytes = write(&r);
+    // Written while the folder is not there, with only its first frame, which is said; put into
+    // that file once it is.
+    let away = dir.with_extension("away");
+    std::fs::rename(&dir, &away).unwrap();
+    let doc = bae_interop_ae::export::export(&r.stage, &Default::default());
+    let doc = bae_interop_ae::aep::with_ids(doc, None);
+    let short = bae_interop_ae::aep::encode(&doc, &|_: &str| None).unwrap();
+    let first_only = |file: &[u8]| bae_interop_ae::aep::only_first_frames(file, &doc);
+    let sequence = "bae-aep-sequences".to_owned();
+    assert_eq!(first_only(&short), [(sequence.clone(), false)]);
+    assert!(has(&short, "a.PNG") && !has(&short, "b 10.png"));
+    let edit =
+        |file: &[u8]| bae_interop_ae::aep::encode_edits(file, &doc, &doc, &|_: &str| None).unwrap();
+    assert_eq!(first_only(&edit(&short)), [(sequence.clone(), false)]);
+    std::fs::rename(&away, &dir).unwrap();
+    assert_eq!(first_only(&short), [(sequence, true)]);
+    let whole = edit(&short);
+    assert!(first_only(&whole).is_empty() && has(&whole, "b 10.png"));
+    // (And one that is whole stays so when the folder goes again.)
+    std::fs::remove_dir_all(&dir).ok();
+    let still = edit(&whole);
+    assert!(first_only(&still).is_empty() && has(&still, "b 10.png"));
+    if let Some(out) = &out {
+        std::fs::write(out.join("alphabet.aep"), &bytes).unwrap();
+        std::fs::write(out.join("alphabet_later.aep"), &whole).unwrap();
+    }
+    for bytes in [bytes, whole] {
+        let at = bytes.windows(4).position(|w| w == b"StVS").expect("a list");
+        // That it is one in order, not by number, and its time.
+        let sspc = bytes[..at].windows(4).rposition(|w| w == b"sspc").unwrap() + 8;
+        assert_eq!(bytes[sspc + 116], 1);
+        assert_ne!(bytes[sspc + 118..sspc + 122], [0; 4]);
+        let mut rest = &bytes[at..];
+        let mut chunk = || {
+            let size = u32::from_be_bytes(rest[4..8].try_into().unwrap()) as usize;
+            let data = &rest[8..8 + size];
+            rest = &rest[8 + size + size % 2..];
+            data
+        };
+        let count = u32::from_le_bytes(chunk().try_into().unwrap());
+        let names: Vec<&str> = (0..count)
+            .map(|_| std::str::from_utf8(chunk()).unwrap())
+            .collect();
+        assert_eq!(names, played);
+    }
 
     // Nothing known of it but its name.
     change(
@@ -7720,4 +8591,76 @@ fn what_the_controls_of_levels_and_hue_saturation_show_is_in_their_data() {
         let rest = aep::without_unwritable(&after, &defs);
         aep::encode(&rest, &defs).unwrap();
     }
+}
+
+/// A text animator's font axis (AE 26, `tests/aep/build_font_axis.jsx`), which BAE keeps: a project that
+/// is written anew has After Effects' name of the property after it. Without that After Effects 26.2.1
+/// says that the file is damaged, and opens nothing of it.
+#[test]
+fn a_kept_font_axis_does_not_damage_the_aep() {
+    use bae_interop_ae::{aep, export};
+    let bytes = fixture_bytes("font_axis");
+    let doc = aep::read_aep(&bytes, "p.aep").unwrap();
+    let mut stage = Stage::new();
+    bae_interop_ae::open_document_into(&doc, Path::new("p.aep"), &mut stage, &effects).unwrap();
+    let now = export::export(&stage, &Default::default());
+    let anew = aep::encode(&now, &ae_defs(&bytes)).unwrap();
+    // From the property's name to the next one.
+    let after = |bytes: &[u8]| -> Vec<u8> {
+        let name = b"ADBE Text VF Axis 1";
+        let at = bytes.windows(name.len()).position(|w| w == name).unwrap();
+        let rest = &bytes[at..];
+        let end = rest.windows(4).position(|w| w == b"tdmn").unwrap();
+        rest[..end].to_vec()
+    };
+    for (bytes, name) in [(&bytes, "字体轴 Weight"), (&anew, "Font Axis wght")] {
+        let property = after(bytes);
+        let has = |what: &[u8]| property.windows(what.len()).any(|w| w == what);
+        assert!(has(b"vfdn") && has(name.as_bytes()), "{name}");
+        assert!(has(b"value+50"), "with its expression");
+    }
+
+    // A file BAE wrote without the names is whole once saved again.
+    fn without_names(chunks: &[u8]) -> Vec<u8> {
+        let (mut at, mut out) = (0, Vec::new());
+        while at + 8 <= chunks.len() {
+            let size = u32::from_be_bytes(chunks[at + 4..at + 8].try_into().unwrap()) as usize;
+            let (tag, data) = (&chunks[at..at + 4], &chunks[at + 8..at + 8 + size]);
+            at += 8 + size.next_multiple_of(2);
+            let data = match tag {
+                b"vfdn" => continue,
+                b"LIST" if !data.starts_with(b"btdk") => {
+                    [&data[..4], &without_names(&data[4..])].concat()
+                }
+                _ => data.to_vec(),
+            };
+            out.extend(tag);
+            out.extend((data.len() as u32).to_be_bytes());
+            out.extend(&data);
+            out.resize(out.len().next_multiple_of(2), 0);
+        }
+        out
+    }
+    let size = u32::from_be_bytes(anew[4..8].try_into().unwrap()) as usize;
+    let inside = without_names(&anew[12..8 + size]);
+    let length = ((inside.len() + 4) as u32).to_be_bytes();
+    let damaged = [
+        b"RIFX",
+        &length[..],
+        &anew[8..12],
+        &inside,
+        &anew[8 + size..],
+    ]
+    .concat();
+    assert!(!damaged.windows(4).any(|w| w == b"vfdn"));
+    let whole = aep::mended(&damaged).expect("mended");
+    let property = after(&whole);
+    let has = |what: &[u8]| property.windows(what.len()).any(|w| w == what);
+    assert!(has(b"vfdn") && has(b"Font Axis "));
+    // Nothing else of it is changed.
+    let size = u32::from_be_bytes(whole[4..8].try_into().unwrap()) as usize;
+    assert!(without_names(&whole[12..8 + size]) == inside);
+    assert_eq!(aep::mended(&whole), None);
+    assert_eq!(aep::mended(&anew), None);
+    assert_eq!(aep::mended(&bytes), None);
 }

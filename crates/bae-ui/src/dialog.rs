@@ -50,6 +50,11 @@
 //! }
 //! ```
 
+#[cfg(target_os = "android")]
+pub(crate) mod mobile;
+#[cfg(any(target_os = "android", test))]
+mod phone_layout;
+
 use bae_app::Resources;
 use egui::{
     Align, Align2, Color32, CornerRadius, FontId, Id, Layout, Order, Pos2, Rect, Sense, Stroke, Ui,
@@ -139,13 +144,27 @@ pub(crate) const ALERT_ERROR: Color32 = Color32::from_rgb(0xe3, 0x4a, 0x3c);
 const BUTTON_BORDER: Color32 = Color32::from_rgb(0x4b, 0x4b, 0x4b);
 const BUTTON_BORDER_HOVER: Color32 = Color32::from_rgb(0x6a, 0x6a, 0x6a);
 
-fn control_height(ui: &Ui) -> f32 {
+pub(crate) fn phone() -> bool {
     #[cfg(target_os = "android")]
-    if crate::workbench::touch::enabled() {
-        return crate::workbench::touch::HIT;
+    {
+        crate::workbench::touch::enabled()
     }
-    let _ = ui;
-    CONTROL_H
+    #[cfg(not(target_os = "android"))]
+    {
+        false
+    }
+}
+
+/// Only promote inline controls in a sheet or an options form. Fixed-height
+/// panel cells, e.g. a timeline row, retain their original layout.
+pub(crate) fn touch_controls(ui: &Ui) -> bool {
+    phone()
+        && ui.spacing().interact_size.y >= 44.0
+        && matches!(ui.style().wrap_mode, Some(egui::TextWrapMode::Wrap))
+}
+
+fn control_height(_: &Ui) -> f32 {
+    if phone() { 48.0 } else { CONTROL_H }
 }
 
 /// Draw a modal dialog window titled `title` (translate it first). The window
@@ -218,6 +237,11 @@ fn show_window<R>(
     out.filter(|_| keep)
 }
 
+/// The dialog `id` is in the middle of the app's window again, wherever it was moved.
+pub fn center_again(ctx: &egui::Context, id: Id) {
+    ctx.data_mut(|d| d.remove::<Pos2>(id.with("center")));
+}
+
 /// [`show_window`]'s body, compiled once for every dialog (not once per
 /// contents closure). Whether the contents' result counts: not when the title
 /// bar closed the window or the window was not shown.
@@ -229,6 +253,10 @@ fn show_window_dyn(
     close_button: bool,
     add_contents: &mut dyn FnMut(&mut Ui),
 ) -> bool {
+    #[cfg(target_os = "android")]
+    if phone() {
+        return mobile::window(ctx, id, title, close_button, add_contents);
+    }
     // Newly opened (not shown in the previous pass): center it again and put
     // it on top.
     let pass = ctx.cumulative_pass_nr();
@@ -264,18 +292,6 @@ fn show_window_dyn(
         ctx.data_mut(|d| d.insert_temp(menu_escape_id(), pass));
     }
     let mut closed = false;
-    // Keep the title, content and action row reachable on short phone screens,
-    // including while Android's soft keyboard covers the bottom of the window.
-    #[cfg(target_os = "android")]
-    let w = if crate::workbench::touch::enabled() {
-        let mut room = ctx.content_rect();
-        room.max.y = (room.bottom() - crate::workbench::touch::ime_height()).max(room.top() + 96.0);
-        w.max_size((room.size() - Vec2::splat(12.0)).max(Vec2::splat(80.0)))
-            .scroll([true, true])
-            .current_pos(room.center())
-    } else {
-        w
-    };
     let shown = w.show(ctx, |ui| {
         ui.spacing_mut().item_spacing = Vec2::ZERO;
         let top = ui.cursor().min;
@@ -375,6 +391,7 @@ fn blocker_layer(id: Id) -> egui::LayerId {
 /// work, and nothing says so.
 pub fn block_background(ctx: &egui::Context, id: Id) {
     let rect = ctx.content_rect();
+    crate::panel::set_see_through(ctx, blocker_layer(id).id);
     egui::Area::new(blocker_layer(id).id)
         .order(Order::Foreground)
         .fixed_pos(rect.min)
@@ -392,6 +409,10 @@ pub fn buttons(ui: &mut Ui, ok_enabled: bool) -> Outcome {
 
 /// [`buttons`] with other labels (e.g. "Import" / "Cancel").
 pub fn buttons_labeled(ui: &mut Ui, ok_enabled: bool, ok: &str, cancel: &str) -> Outcome {
+    #[cfg(target_os = "android")]
+    if phone() {
+        return mobile::actions(ui, ok_enabled, ok, cancel);
+    }
     ui.add_space(9.0);
     button_row(ui, ok_enabled, ok, cancel)
 }
@@ -399,6 +420,10 @@ pub fn buttons_labeled(ui: &mut Ui, ok_enabled: bool, ok: &str, cancel: &str) ->
 /// [`buttons_labeled`] without the space above, for a row that has something
 /// at its left.
 pub fn button_row(ui: &mut Ui, ok_enabled: bool, ok: &str, cancel: &str) -> Outcome {
+    #[cfg(target_os = "android")]
+    if phone() {
+        return mobile::actions(ui, ok_enabled, ok, cancel);
+    }
     let mut out = Outcome::None;
     // One row high: a right-to-left layout straight in a vertical one would
     // take all the height the window offers and leave a gap above the row.
@@ -438,6 +463,11 @@ pub fn pill_width(
     enabled: bool,
     min_width: f32,
 ) -> egui::Response {
+    #[cfg(target_os = "android")]
+    if phone() {
+        let width = min_width.max(64.0).min(mobile::width(ui));
+        return mobile::action(ui, label, width, enabled, default);
+    }
     let font = theme::bold(ui.ctx(), theme::metrics::FONT_SIZE).unwrap_or_else(theme::body);
     let galley = ui
         .painter()
@@ -493,6 +523,16 @@ pub fn pill_width(
 /// AE 26's square-cornered dialog button ("Format Options...", "Edit..."):
 /// the dropdown's dark well with the label centered. `width` 0 fits the label.
 pub fn button(ui: &mut Ui, label: &str, width: f32) -> egui::Response {
+    #[cfg(target_os = "android")]
+    if phone() {
+        let room = mobile::width(ui);
+        let width = if width == 0.0 && mobile::at_start(ui) {
+            room
+        } else {
+            width.max(64.0).min(room)
+        };
+        return mobile::action(ui, label, width, true, false);
+    }
     let galley = ui
         .painter()
         .layout_no_wrap(label.to_owned(), theme::body(), color::TEXT);
@@ -544,7 +584,7 @@ fn well(p: &egui::Painter, rect: Rect, enabled: bool, hovered: bool, open: bool)
 /// A square button with a chevron that opens a menu (AE: the frame rate
 /// presets after the Frame Rate field), named `label` for accessibility.
 pub fn chevron_button(ui: &mut Ui, label: &str) -> egui::Response {
-    let (rect, resp) = ui.allocate_exact_size(Vec2::splat(CONTROL_H), Sense::click());
+    let (rect, resp) = ui.allocate_exact_size(Vec2::splat(control_height(ui)), Sense::click());
     let resp = resp.labeled(egui::WidgetType::Button, label);
     if ui.is_rect_visible(rect) {
         let p = widgets::unfaded(ui);
@@ -674,14 +714,14 @@ fn with_contents<R>(
 /// From here on the `ui`'s rows, dropdowns, numbers and [`name_field`]s are
 /// [`CONTROL_H`] high, as in AE's dialogs (a panel's are lower).
 pub fn tall(ui: &mut Ui) {
-    ui.spacing_mut().interact_size.y = CONTROL_H;
+    ui.spacing_mut().interact_size.y = control_height(ui);
 }
 
 /// A text field [`CONTROL_H`] high and `width` wide.
 pub fn text_edit(text: &mut String, width: f32) -> egui::TextEdit<'_> {
     egui::TextEdit::singleline(text)
         .desired_width(width)
-        .margin(vec2(8.0, 5.0))
+        .margin(vec2(8.0, if phone() { 14.0 } else { 5.0 }))
         .text_color(color::TEXT_STRONG)
 }
 
@@ -739,12 +779,18 @@ pub fn ask_name(
     let mut valid = Some(valid);
     let shown = window(ctx, id, title, |ui| {
         tall(ui);
-        ui.set_width(ASK_NAME_W);
-        ui.horizontal(|ui| {
+        if phone() {
             ui.label(label);
             let width = ui.available_width();
             name_field(ui, id.with("name"), name, width, label, &mut focused);
-        });
+        } else {
+            ui.set_width(ASK_NAME_W);
+            ui.horizontal(|ui| {
+                ui.label(label);
+                let width = ui.available_width();
+                name_field(ui, id.with("name"), name, width, label, &mut focused);
+            });
+        }
         if let Some(error) = error {
             ui.colored_label(ui.visuals().error_fg_color, error);
         }
@@ -772,13 +818,19 @@ pub fn busy(ctx: &egui::Context, id: Id, title: &str, text: &str, cancel: bool) 
 /// clicked.
 pub fn busy_row(ui: &mut Ui, text: &str, cancel: bool) -> bool {
     tall(ui);
-    ui.set_width(ASK_NAME_W);
+    if !phone() {
+        ui.set_width(ASK_NAME_W);
+    }
     ui.horizontal(|ui| {
         ui.spinner();
         ui.label(text);
     });
     let mut cancelled = false;
     if cancel {
+        #[cfg(target_os = "android")]
+        if phone() {
+            return mobile::action(ui, tr("Cancel"), ui.available_width(), true, false).clicked();
+        }
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             cancelled = pill(ui, tr("Cancel"), false, true).clicked();
         });
@@ -793,6 +845,17 @@ pub fn row<R>(ui: &mut Ui, label_width: f32, label: &str, add: impl FnOnce(&mut 
 }
 
 fn row_dyn(ui: &mut Ui, label_width: f32, label: &str, add: &mut dyn FnMut(&mut Ui)) {
+    #[cfg(target_os = "android")]
+    if phone() {
+        ui.vertical(|ui| {
+            ui.set_width(mobile::width(ui));
+            if !label.is_empty() {
+                ui.label(label);
+            }
+            ui.horizontal_wrapped(add);
+        });
+        return;
+    }
     let height = ui.spacing().interact_size.y.max(18.0);
     ui.horizontal(|ui| {
         let (rect, _) = ui.allocate_exact_size(vec2(label_width, height), Sense::hover());
@@ -815,6 +878,14 @@ pub fn line<R>(ui: &mut Ui, height: f32, add: impl FnOnce(&mut Ui) -> R) -> R {
 }
 
 fn line_dyn(ui: &mut Ui, height: f32, add: &mut dyn FnMut(&mut Ui)) {
+    #[cfg(target_os = "android")]
+    if phone() {
+        ui.vertical(|ui| {
+            ui.set_width(mobile::width(ui));
+            ui.horizontal_wrapped(add);
+        });
+        return;
+    }
     ui.allocate_ui_with_layout(
         vec2(ui.available_width(), height),
         Layout::left_to_right(Align::Center),
@@ -829,6 +900,9 @@ fn line_dyn(ui: &mut Ui, height: f32, add: &mut dyn FnMut(&mut Ui)) {
 /// Moves a [`line`]'s cursor to `x` pt from the line's left edge (no-op when
 /// it is already past it).
 pub fn at_x(ui: &mut Ui, x: f32) {
+    if phone() {
+        return;
+    }
     let dx = ui.max_rect().left() + x - ui.cursor().left();
     if dx > 0.0 {
         ui.add_space(dx);
@@ -838,6 +912,9 @@ pub fn at_x(ui: &mut Ui, x: f32) {
 /// A label in a [`line`] ending `right` pt from the line's left edge (AE's
 /// right-aligned "Format:" column), greyed in a disabled `ui`.
 pub fn label_to(ui: &mut Ui, right: f32, text: &str) -> egui::Response {
+    if phone() {
+        return ui.label(text);
+    }
     let w = (ui.max_rect().left() + right - ui.cursor().left()).max(0.0);
     let (rect, resp) = ui.allocate_exact_size(vec2(w, 18.0), Sense::hover());
     ui.painter().text(
@@ -925,6 +1002,36 @@ pub fn group_box<R>(ui: &mut Ui, title: GroupTitle<'_>, add: impl FnOnce(&mut Ui
 }
 
 fn group_box_dyn(ui: &mut Ui, title: GroupTitle<'_>, add: &mut dyn FnMut(&mut Ui)) {
+    #[cfg(target_os = "android")]
+    if phone() {
+        ui.vertical(|ui| {
+            ui.set_width(mobile::width(ui));
+            ui.separator();
+            let enabled = match title {
+                GroupTitle::None => true,
+                GroupTitle::Text(text) => {
+                    ui.label(egui::RichText::new(text).strong());
+                    true
+                }
+                GroupTitle::Check(text, on) => {
+                    widgets::checkbox(ui, on, text);
+                    *on
+                }
+                GroupTitle::FixedCheck(text, on) => {
+                    fixed_check(ui, on, text);
+                    on
+                }
+                GroupTitle::Dropdown {
+                    id_salt, selected, choices, width,
+                } => {
+                    dropdown(ui, id_salt, selected, choices, width);
+                    true
+                }
+            };
+            enabled_ui(ui, enabled, add);
+        });
+        return;
+    }
     let outer = ui.available_rect_before_wrap();
     let left = outer.left();
     let right = left + ui.available_width();
@@ -1046,6 +1153,24 @@ fn group_border(p: &egui::Painter, frame: Rect, gap: (f32, f32)) -> egui::Shape 
 /// AE 26's dialog tabs ("Main Options", "Color"): plain text, the selected
 /// one brighter and underlined. Returns whether the selection changed.
 pub fn tabs(ui: &mut Ui, selected: &mut usize, names: &[&str]) -> bool {
+    #[cfg(target_os = "android")]
+    if phone() {
+        let before = *selected;
+        ui.vertical(|ui| {
+            ui.set_width(mobile::width(ui));
+            ui.horizontal_wrapped(|ui| {
+                for (i, name) in names.iter().enumerate() {
+                    let button = egui::Button::new(*name)
+                        .selected(i == *selected)
+                        .min_size(Vec2::splat(48.0));
+                    if ui.add(button).clicked() {
+                        *selected = i;
+                    }
+                }
+            });
+        });
+        return before != *selected;
+    }
     const ROW_H: f32 = 26.0;
     const GAP: f32 = 22.0;
     let mut changed = false;
@@ -1140,6 +1265,18 @@ pub fn dropdown_sized(
     choices: &[Choice<'_>],
     size: Vec2,
 ) -> egui::Response {
+    let id = ui.id().with(id_salt);
+    choice_dropdown(ui, id, selected, choices, size)
+}
+
+/// What every [`dropdown_sized`] does: one for them all.
+fn choice_dropdown(
+    ui: &mut Ui,
+    id: egui::Id,
+    selected: &mut usize,
+    choices: &[Choice<'_>],
+    size: Vec2,
+) -> egui::Response {
     let width = size.x;
     let entries: Vec<(&str, bool)> = choices
         .iter()
@@ -1149,9 +1286,33 @@ pub fn dropdown_sized(
             Choice::Separator => None,
         })
         .collect();
-    let id = ui.id().with(id_salt);
-    let (rect, mut resp) = ui.allocate_exact_size(size, Sense::click());
     let current = entries.get(*selected).map_or("", |e| e.0);
+    #[cfg(target_os = "android")]
+    if phone() {
+        let mut resp = mobile::field(ui, current, current, width);
+        let mut next = 0;
+        let rows = choices.iter().map(|choice| {
+            let index = next;
+            let text = choice.label();
+            if text.is_some() {
+                next += 1;
+            }
+            mobile::Entry {
+                index,
+                text,
+                enabled: matches!(choice, Choice::Item(_)),
+                source: None,
+            }
+        });
+        if let Some(index) = mobile::picker(&resp, id, Some(*selected), rows)
+            && index != *selected
+        {
+            *selected = index;
+            resp.mark_changed();
+        }
+        return resp;
+    }
+    let (rect, mut resp) = ui.allocate_exact_size(size, Sense::click());
     resp = resp.labeled_value(egui::WidgetType::ComboBox, current, current);
     let open = egui::Popup::is_id_open(ui.ctx(), id);
     if ui.is_rect_visible(rect) {
@@ -1734,6 +1895,10 @@ fn alert_label(b: &AlertButton) -> String {
 /// Draws `alert` (modal, centred over the window); the index of the button
 /// chosen, by click or key, when one was.
 pub fn alert(ctx: &egui::Context, id: Id, alert: &Alert) -> Option<usize> {
+    #[cfg(target_os = "android")]
+    if phone() {
+        return mobile::alert(ctx, id, alert);
+    }
     block_background(ctx, id);
     let mut chosen = alert.pressed(ctx);
     let frame = egui::Frame::window(&ctx.global_style())
@@ -1827,7 +1992,10 @@ pub fn alert(ctx: &egui::Context, id: Id, alert: &Alert) -> Option<usize> {
             );
         });
     if let Some(shown) = shown {
+        // The alert is right above its blocker wherever that is, so that goes to the
+        // top too: a page opened in the same frame (Home at the start) would cover both.
         let layer = shown.response.layer_id;
+        ctx.move_to_top(blocker_layer(id));
         ctx.move_to_top(layer);
         ctx.set_sublayer(blocker_layer(id), layer);
     }

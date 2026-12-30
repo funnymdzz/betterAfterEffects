@@ -318,6 +318,23 @@ pub struct ColorInfo {
 }
 
 impl ColorInfo {
+    /// The matrix of a movie with these colours: it follows the primaries where it is left open
+    /// (frames are RGB).
+    pub(crate) fn movie_matrix(&self) -> MatrixCoefficients {
+        match self.matrix {
+            MatrixCoefficients::Identity | MatrixCoefficients::Unspecified => {
+                match self.primaries {
+                    ColorPrimaries::Bt2020 => MatrixCoefficients::Bt2020Ncl,
+                    ColorPrimaries::Bt601Pal | ColorPrimaries::Bt601Ntsc => {
+                        MatrixCoefficients::Bt601
+                    }
+                    _ => MatrixCoefficients::Bt709,
+                }
+            }
+            other => other,
+        }
+    }
+
     /// sRGB-tagged RGB.
     pub fn srgb() -> Self {
         ColorInfo {

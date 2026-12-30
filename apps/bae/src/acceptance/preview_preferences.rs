@@ -4,6 +4,13 @@ use std::time::{Duration, Instant};
 
 #[test]
 fn idle_cache_waits_and_fills_the_selected_range_in_the_viewer() {
+    // In a process of its own. All viewers of one share the memory for frames, and with
+    // the other tests' viewers there was no room for this one's for minutes. Alone, a frame
+    // that is not there or goes away is a fault.
+    const TEST: &str = "acceptance::preview_preferences::idle_cache_waits_and_fills_the_selected_range_in_the_viewer";
+    if !in_child(TEST, &[]) {
+        return;
+    }
     let mut app = Gui::new();
     if !app.with_gpu() {
         return;
@@ -59,19 +66,14 @@ fn idle_cache_waits_and_fills_the_selected_range_in_the_viewer() {
     await_spans(&mut h, &[(0, 1)]);
     std::thread::sleep(Duration::from_millis(350));
     frame(&mut h);
-    let beyond: Vec<_> = h
-        .state()
-        .session()
-        .lock()
-        .cached_frames(&comp, h.state().stage().revision())
-        .iter()
-        .filter(|span| span.end > at(1))
-        .copied()
-        .collect();
-    assert!(beyond.is_empty(), "cached before the delay: {beyond:?}");
-    // The frame itself may have gone meanwhile (the viewers of all tests share
-    // the memory for frames): then it is drawn again, and still alone.
-    await_spans(&mut h, &[(0, 1)]);
+    assert_eq!(
+        h.state()
+            .session()
+            .lock()
+            .cached_frames(&comp, h.state().stage().revision()),
+        &[TimeRange::new(at(0), at(1))],
+        "before the delay is over: the frame shown, and it alone"
+    );
     let menu = h
         .state()
         .menu_items()

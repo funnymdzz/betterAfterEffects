@@ -1,6 +1,6 @@
-//! The AEGP Collection suite (version 2): lists of things a plug-in
-//! selects or hands over (the Comp suite's selections), owned by the plug-in
-//! until it disposes of them.
+//! The AEGP Collection suite: lists of things a plug-in selects or hands over
+//! (the Comp suite's selections), owned by the plug-in until it disposes of
+//! them. An item of version 1 is one of version 2 without its last field.
 
 use std::sync::Mutex;
 
@@ -123,6 +123,49 @@ unsafe extern "C" fn push(
     }
 }
 
+const _: () = assert!(
+    std::mem::offset_of!(ae::AEGP_CollectionItem, u)
+        == std::mem::offset_of!(ae::AEGP_CollectionItemV2, u)
+        && size_of::<ae::AEGP_CollectionItem>() <= size_of::<ae::AEGP_CollectionItemV2>()
+);
+
+/// AEGP_GetCollectionItemByIndex (version 1).
+unsafe extern "C" fn item_1(
+    h: ae::AEGP_Collection2H,
+    index: ae::A_u_long,
+    out: *mut ae::AEGP_CollectionItem,
+) -> ae::A_Err {
+    // SAFETY: all-zero is an item: numbers and pointers alone.
+    let mut whole: ae::AEGP_CollectionItemV2 = unsafe { std::mem::zeroed() };
+    // SAFETY: the plug-in's collection and out value.
+    let (err, out) = unsafe { (item(h, index, &mut whole), fresh(out)) };
+    match out {
+        // SAFETY: the same fields, in the same places (checked above).
+        Some(out) if err == ok() => *out = unsafe { std::mem::transmute_copy(&whole) },
+        Some(_) => return err,
+        None => return bad(),
+    }
+    ok()
+}
+
+/// AEGP_CollectionPushBack (version 1).
+unsafe extern "C" fn push_1(
+    h: ae::AEGP_Collection2H,
+    item: *const ae::AEGP_CollectionItem,
+) -> ae::A_Err {
+    // SAFETY: all-zero is an item: numbers and pointers alone.
+    let mut whole: ae::AEGP_CollectionItemV2 = unsafe { std::mem::zeroed() };
+    if item.is_null() {
+        return bad();
+    }
+    // SAFETY: the plug-in's item; the same fields, in the same places
+    // (checked above).
+    unsafe {
+        *(&raw mut whole).cast::<ae::AEGP_CollectionItem>() = *item;
+        push(h, &whole)
+    }
+}
+
 /// AEGP_CollectionErase: items `first` up to (not including) `last`.
 unsafe extern "C" fn erase(
     h: ae::AEGP_Collection2H,
@@ -139,9 +182,32 @@ unsafe extern "C" fn erase(
     }
 }
 
-fn implemented() -> Vec<(&'static str, Stub)> {
+fn implemented(version: i32) -> Vec<(&'static str, Stub)> {
     type H = ae::AEGP_Collection2H;
     type E = ae::A_Err;
+    let (item, push) = if version < ae::kAEGPCollectionSuiteVersion2 as i32 {
+        (
+            slot!(
+                item_1,
+                unsafe extern "C" fn(H, ae::A_u_long, *mut ae::AEGP_CollectionItem) -> E
+            ),
+            slot!(
+                push_1,
+                unsafe extern "C" fn(H, *const ae::AEGP_CollectionItem) -> E
+            ),
+        )
+    } else {
+        (
+            slot!(
+                item,
+                unsafe extern "C" fn(H, ae::A_u_long, *mut ae::AEGP_CollectionItemV2) -> E
+            ),
+            slot!(
+                push,
+                unsafe extern "C" fn(H, *const ae::AEGP_CollectionItemV2) -> E
+            ),
+        )
+    };
     vec![
         (
             "AEGP_NewCollection",
@@ -155,20 +221,8 @@ fn implemented() -> Vec<(&'static str, Stub)> {
             "AEGP_GetCollectionNumItems",
             slot!(count, unsafe extern "C" fn(H, *mut ae::A_u_long) -> E),
         ),
-        (
-            "AEGP_GetCollectionItemByIndex",
-            slot!(
-                item,
-                unsafe extern "C" fn(H, ae::A_u_long, *mut ae::AEGP_CollectionItemV2) -> E
-            ),
-        ),
-        (
-            "AEGP_CollectionPushBack",
-            slot!(
-                push,
-                unsafe extern "C" fn(H, *const ae::AEGP_CollectionItemV2) -> E
-            ),
-        ),
+        ("AEGP_GetCollectionItemByIndex", item),
+        ("AEGP_CollectionPushBack", push),
         (
             "AEGP_CollectionErase",
             slot!(
@@ -181,10 +235,56 @@ fn implemented() -> Vec<(&'static str, Stub)> {
 
 static TABLES: Mutex<Vec<(i32, &'static [Stub; STUB_SLOTS])>> = Mutex::new(Vec::new());
 
-/// The suite at `version` 2 (version 1's collections hold other items).
+/// The suite at `version`.
 pub(super) fn suite(version: i32) -> Option<*const std::ffi::c_void> {
-    if version != ae::kAEGPCollectionSuiteVersion2 as i32 {
-        return None;
+    by_name(
+        ae::kAEGPCollectionSuite,
+        version,
+        &implemented(version),
+        &TABLES,
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A collection one version of the suite made, read and changed by the other.
+    #[test]
+    fn both_versions_have_the_same_collections() {
+        // SAFETY: the suites at those versions; every pointer is a local, layers are not read.
+        unsafe {
+            let one = &*suite(1).unwrap().cast::<ae::AEGP_CollectionSuite1>();
+            let two = &*suite(2).unwrap().cast::<ae::AEGP_CollectionSuite2>();
+            let mut h = std::ptr::null_mut();
+            assert_eq!(one.AEGP_NewCollection.unwrap()(0, &mut h), ok());
+            let layer = |n: usize| std::ptr::without_provenance_mut(n * 16);
+            let mut item: ae::AEGP_CollectionItem = std::mem::zeroed();
+            item.type_ = ae::AEGP_CollectionItemType_EFFECT as _;
+            item.u.effect = ae::AEGP_EffectCollectionItem {
+                layerH: layer(1),
+                index: 3,
+            };
+            assert_eq!(one.AEGP_CollectionPushBack.unwrap()(h, &item), ok());
+            let later: ae::AEGP_Collection2H = h.cast();
+            let push = two.AEGP_CollectionPushBack.unwrap();
+            assert_eq!(push(later, &layer_item(layer(2))), ok());
+
+            let mut n = 0;
+            assert_eq!(two.AEGP_GetCollectionNumItems.unwrap()(later, &mut n), ok());
+            assert_eq!(n, 2);
+            let mut whole: ae::AEGP_CollectionItemV2 = std::mem::zeroed();
+            let get = two.AEGP_GetCollectionItemByIndex.unwrap();
+            assert_eq!(get(later, 0, &mut whole), ok());
+            assert_eq!(whole.type_, item.type_);
+            assert_eq!({ whole.u.effect.index }, 3);
+            assert!(whole.stream_refH.is_null());
+            let get = one.AEGP_GetCollectionItemByIndex.unwrap();
+            assert_eq!(get(h, 1, &mut item), ok());
+            assert_eq!({ item.u.layer.layerH }, layer(2));
+            assert_ne!(get(h, 2, &mut item), ok());
+            assert_eq!(layers(later), Some(vec![layer(2)]));
+            assert_eq!(one.AEGP_DisposeCollection.unwrap()(h), ok());
+        }
     }
-    by_name(ae::kAEGPCollectionSuite, version, &implemented(), &TABLES)
 }

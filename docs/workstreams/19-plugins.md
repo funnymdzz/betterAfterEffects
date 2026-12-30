@@ -56,10 +56,10 @@
 - 文件 > 脚本可打开脚本编辑器、运行当前源码，或再次运行最近十个脚本。最近脚本随用户设置保存，安装目录支持带空格的文件名。
 - 最近脚本启动时先显示，后台检查后将找不到的文件置灰。已安装脚本保留以文件名命名的菜单 ID，已有快捷键仍可使用。
 
-- betterAfterEffects 脚本在同次运行里复用项目条目、合成图层和关键帧列表，按索引创建所取的对象。增删或移动图层、修改关键帧后，脚本持有的集合会反映新的顺序和值。
-- betterAfterEffects 的原生插件子进程直接进入渲染协议。Windows 用分页文件支持的内存映射，Unix 在创建共享内存后立即删除名字，通过描述符交给子进程。后续帧复用这段内存，容量不足时重新分配。
-- betterAfterEffects 原生渲染直接读写共享内存，复用上传缓冲。宿主按行转换像素，并复用输入范围一致的预渲染查询。声明可并发的效果可在两个 runner 中同时处理帧。
-- betterAfterEffects 脚本插件安装时编译，调用时使用应用命令注册表并检查文件权限。脚本支持读写合成播放头、读取表达式结果和使用属性类型与混合模式枚举。SDK 示例包含只读合成摘要和选中图层淡入。
+- BetterEffects 脚本在同次运行里复用项目条目、合成图层和关键帧列表，按索引创建所取的对象。增删或移动图层、修改关键帧后，脚本持有的集合会反映新的顺序和值。
+- BetterEffects 的原生插件子进程直接进入渲染协议。Windows 用分页文件支持的内存映射，Unix 在创建共享内存后立即删除名字，通过描述符交给子进程。后续帧复用这段内存，容量不足时重新分配。
+- BetterEffects 原生渲染直接读写共享内存，复用上传缓冲。宿主按行转换像素，并复用输入范围一致的预渲染查询。声明可并发的效果可在两个 runner 中同时处理帧。
+- BetterEffects 脚本插件安装时编译，调用时使用应用命令注册表并检查文件权限。脚本支持读写合成播放头、读取表达式结果和使用属性类型与混合模式枚举。SDK 示例包含只读合成摘要和选中图层淡入。
 - JSX 的 ScriptUI 对话框可以等待用户输入并继续执行，停靠面板能保留回调的局部变量。「窗口」列出 Scripts/ScriptUI Panels 目录下的面板；两个应用验收覆盖弹窗按钮和面板连续点击。
 - 桌面 JSX 可在用户选定的目录内读写文件、导入素材和保存工程。应用验收重新打开脚本保存的工程、跨会话读取设置、用 AE 菜单编号 2161 将合成入队，并验证两个输出模块都写出 PNG 后脚本才继续。已安装的停靠面板在启动时后台编译，打开和点击时复用编译结果。
 - [x] 设计规格 `docs/spec/plugin-architecture.md`（v0.1，已对齐合并后的 `bae_render::Effect` 和 `bae_model::EffectDef`）
@@ -104,7 +104,7 @@
 - **关键设计**：一次运行 = 一个 `Stage` 事务 = 一个撤销步骤；所有修改都在同一事务里调用已注册命令（`cmd.run_json(tx, …)`，和 MCP 同一套）；读取走 `tx.stage()`，能看到本次运行自己的修改；出错时保留之前的修改并报告行号（AE 行为）；`script.run` 返回报告（log / alerts / error / result），界面在 `script.run` 后排一个 `motion.file.script_report` 动作，从 `ScriptConsole` 资源取报告弹窗；JS 对象模型写在 prelude 里，Rust 侧只有一个 `__host(method, json)`；每次运行一个独立 QuickJS 运行时（128 MiB、默认 30 s 中断）；经 `script.run` 时撤销名称是命令标题“运行脚本”，直接调 `bae_script::run` 时用第一个 `beginUndoGroup` 的名字。
 - **文件**：`crates/bae-script/src/{lib.rs（ScriptModule、RunScript、ScriptConsole、run/run_in）, engine.rs（运行时、限制、错误行号）, host.rs（__host 方法 → 读取 / 命令）, convert.rs（值 ⇄ AE 单位）, prelude.js（AE 对象模型）}`、`crates/bae-script/tests/scripts.rs`、`crates/bae-ui-motion/src/scripts.rs`（菜单和动作）、`apps/bae/src/main.rs`（加 `ScriptModule`）。
 
-### betterAfterEffects 脚本插件（2026-11-25，PR #329）
+### BetterEffects 脚本插件（2026-11-25，PR #329）
 
 - 清单里的脚本命令和自动化脚本均注册到应用命令表，所有者是插件 ID。菜单、快捷键和 MCP 使用同一条命令。重新加载会替换该插件的入口，卸载会移除它们。
 - 安装和热更新时先检查清单中的每个导出名。缺少导出会报告脚本文件和名称，旧入口继续可用。插件顶层代码只在调用时执行。

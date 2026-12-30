@@ -15,6 +15,7 @@ pub(crate) mod delete_items;
 pub(crate) mod fields;
 pub(crate) mod go_to_time;
 pub(crate) mod gradient_editor;
+pub(crate) mod guide;
 pub(crate) mod interpret_footage;
 mod layer_time;
 mod light_settings;
@@ -36,13 +37,14 @@ pub(crate) mod scene_edit;
 pub(crate) mod simulate_output;
 mod slider_value;
 mod solid_settings;
+pub(crate) mod styles_lacking;
 mod transform_value;
 pub(crate) mod unlabeled_alpha;
 
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use bae_app::Resources;
-use bae_model::PrimPath;
+use bae_model::{PrimPath, Time};
 use bae_motion::query;
 use bae_ui::PanelContext;
 
@@ -130,6 +132,10 @@ pub enum Dialog {
     },
     /// View ▸ Simulate Output ▸ Custom….
     SimulateOutput(simulate_output::SimulateOutputDialog),
+    /// A guide's place and color (its right-click menu).
+    EditGuide(Box<guide::EditGuide>),
+    /// Guide Templates ▸ Save Guides as Template….
+    GuideTemplate(guide::GuideTemplate),
     /// Tools ▸ Puppet ▸ Record Options…
     PuppetRecordOptions(crate::tools::PuppetRecord),
     /// Layer ▸ Auto-trace… (its options, then its progress).
@@ -144,6 +150,8 @@ pub enum Dialog {
     PhotoshopLayers(photoshop_layers::PhotoshopLayersDialog),
     /// Render's question for files that are already there.
     ReplaceFiles(replace_files::ReplaceFiles),
+    /// Render's question for layer styles that will not be in the files.
+    StylesLacking(styles_lacking::StylesLacking),
     /// Delete's question for project items in use (Project panel, Flowchart).
     DeleteItems(Box<delete_items::DeleteItems>),
     /// AE's warning after a paint or Roto Brush drag in the Composition panel
@@ -167,6 +175,7 @@ pub struct Dialogs {
     pending_footage: bool,
     recent_fonts: Vec<String>,
     pub(crate) decoder_queue: std::collections::VecDeque<crate::import::DecoderDialog>,
+    pub(crate) decoder: crate::import::Decoder,
     pub(crate) photoshop_queue: std::collections::VecDeque<photoshop::PhotoshopDialog>,
     /// Files File ▸ Import asks about (unlabeled alpha, Ask User).
     pub(crate) unlabeled_queue: std::collections::VecDeque<unlabeled_alpha::UnlabeledAlpha>,
@@ -524,6 +533,7 @@ pub(crate) fn precompose(cx: &PanelContext<'_>, layers: Vec<PrimPath>) {
     if d.open.is_some() || layers.is_empty() {
         return;
     }
+    remember(cx.resources, &mut d);
     if let Some(p) = PrecomposeDialog::new(cx.stage, layers, &d.precompose) {
         d.open = Some(Dialog::Precompose(Box::new(p)));
     }
@@ -556,14 +566,29 @@ pub(crate) fn interpret_footage(cx: &PanelContext<'_>, session: &SharedSession, 
     }
 }
 
-/// Open Time Stretch for the selected layers.
-pub(crate) fn time_stretch(cx: &PanelContext<'_>, session: &SharedSession) {
+/// Open Time Stretch for `layers`.
+pub(crate) fn time_stretch(cx: &PanelContext<'_>, session: &SharedSession, layers: &[PrimPath]) {
     let dialogs = shared(cx.resources);
     let mut d = dialogs.lock();
     if d.open.is_none()
-        && let Some(t) = layer_time::TimeStretch::new(cx.stage, session)
+        && let Some(t) = layer_time::TimeStretch::new(cx.stage, session, layers)
     {
         d.open = Some(Dialog::TimeStretch(Box::new(t)));
+    }
+}
+
+/// Open Layer In Time or Layer Out Time, at `current`.
+pub(crate) fn layer_edge_time(
+    cx: &PanelContext<'_>,
+    info: &query::CompInfo,
+    of: go_to_time::Of,
+    current: Time,
+) {
+    let dialogs = shared(cx.resources);
+    let mut d = dialogs.lock();
+    if d.open.is_none() {
+        let dialog = go_to_time::GoToTime::of_layers(info, of, current);
+        d.open = Some(Dialog::GoToTime(Box::new(dialog)));
     }
 }
 
@@ -839,6 +864,7 @@ impl bae_ui::DialogHost for MotionDialogs {
             }
             cx.open_panel("render_queue");
         }
+        dialogs.lock().decoder.tell(ctx, cx);
         // Draw without holding the lock (a dialog may read the memory).
         let open = {
             let mut d = dialogs.lock();
@@ -854,6 +880,7 @@ impl bae_ui::DialogHost for MotionDialogs {
                         .pop_front()
                         .map(|d| Dialog::Decoder(Box::new(d)))
                 })
+                .or_else(|| d.decoder.next(ctx).map(Dialog::Decoder))
                 .or_else(|| {
                     d.photoshop_queue
                         .pop_front()
@@ -904,6 +931,8 @@ impl bae_ui::DialogHost for MotionDialogs {
                 crate::viewer::view_options::custom_resolution_ui(ctx, cx, steps, *nested)
             }
             Dialog::SimulateOutput(d) => d.ui(ctx, cx),
+            Dialog::EditGuide(d) => d.ui(ctx, cx),
+            Dialog::GuideTemplate(d) => d.ui(ctx, cx),
             Dialog::PuppetRecordOptions(r) => crate::viewer::puppet_record_options_ui(ctx, cx, r),
             Dialog::AutoTrace(d) => d.ui(ctx, cx),
             Dialog::SceneEdit(d) => d.ui(ctx, cx),
@@ -912,6 +941,7 @@ impl bae_ui::DialogHost for MotionDialogs {
             Dialog::PhotoshopLayers(d) => d.ui(ctx, cx),
             Dialog::DeleteItems(d) => d.ui(ctx, cx),
             Dialog::ReplaceFiles(d) => d.ui(ctx, cx),
+            Dialog::StylesLacking(d) => d.ui(ctx, cx),
             Dialog::LayerPanelTools { never, layer } => {
                 layer_panel_tools_ui(ctx, cx, never, layer.as_ref(), &dialogs)
             }
@@ -936,6 +966,7 @@ pub(crate) fn register(_app: &mut bae_app::AppBuilder) {
     bae_ui::i18n::register(package_project::ZH);
     bae_ui::i18n::register(delete_items::ZH);
     bae_ui::i18n::register(replace_files::ZH);
+    bae_ui::i18n::register(styles_lacking::ZH);
 }
 
 #[cfg(test)]

@@ -28,7 +28,12 @@ impl Plan {
             "work_area" => PreviewRange::WorkArea,
             _ => PreviewRange::WorkAreaExtended,
         }
-        .bounds(info, time);
+        .within(
+            info.work_area,
+            (info.duration, info.frame_duration()),
+            time,
+            false,
+        );
         let order = match prefs.str("previews.cache_frames_order") {
             "from_start_of_range" => Order::FromStart,
             "from_current_time" => Order::FromCurrent,

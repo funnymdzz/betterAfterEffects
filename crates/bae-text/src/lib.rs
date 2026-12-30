@@ -26,6 +26,8 @@ pub mod animator;
 pub mod blur;
 pub mod fonts;
 pub mod layout;
+#[cfg(feature = "render")]
+mod look;
 mod named;
 pub mod outline;
 pub mod path;

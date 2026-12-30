@@ -61,7 +61,7 @@ dev 上的全量 job 被取消时（dev 的运行不会被 concurrency 取消，
 ## 通知谁
 
 - **负责 agent**：在 `orca worktree ps --json` 里按 PR 分支找对应的工作树，本机和 `config.toml` 里 `orca_environments` 列出的配对机器（`5090D2`、`MacMiniM4`，名字以协调人 Mac 上 `orca host list` 显示的为准）都找；取最近活动的那个 agent。远端的 agent 发消息时自动加 `--on <机器名>`。
-  - 每台机器给仓库起的名字不一样（协调人 Mac 上叫 `betterAfterEffects`，两台配对机器上叫 `betterAfterEffect`），所以 `orca_repo` 写成列表，哪个名字都算。
+  - 每台机器给仓库起的名字不一样，是当时克隆下来时项目的名字，所以 `orca_repo` 用通配：`*` 代表任意字，不分大小写，也可以写成列表。
   - 每次调用 orca 最多等 `orca_timeout_seconds`（60 秒）。配对机器关机或连不上时，这台机器上的工作树就跳过，日志里记一行，脚本照常跑。
 - **领导**：按 `leaders.toml` 的 `rules` 从上往下匹配，第一条匹配的生效，都不匹配就用 `default`。可以按机器（`host`）、分支前缀、工作树名前缀、标签来匹配。
 - 脚本发消息用 `orca orchestration send --from merge-train`。不在 agent 终端里运行时必须带 `--from`，否则 orca 报 `no_active_sender_terminal`；`merge-train` 只是发件人标签。
@@ -131,7 +131,7 @@ dev CI 变红时，脚本会自己暂停：写暂停文件，给看板 issue 打
 
 合并脚本和看板同一时间只能在一台机器上跑：两台都跑的话，同一个 PR 会被两边各处理一遍，看板也会被两边轮流改写。换机的顺序：
 
-1. 新机器上改好配置（`orca_environments` 用新机器上 `orca host list` 的名字，`orca_repo` 加上新机器上的仓库名，`leaders.toml` 的领导地址），只做离线测试和 `merge_train.py run --once --dry-run`、`board --dry-run`，不运行 `install.sh`（`install.sh --dry-run` 也会真的改写看板）。
+1. 新机器上改好配置（`orca_environments` 用新机器上 `orca host list` 的名字，`orca_repo` 要认得新机器上的仓库名，`leaders.toml` 的领导地址），只做离线测试和 `merge_train.py run --once --dry-run`、`board --dry-run`，不运行 `install.sh`（`install.sh --dry-run` 也会真的改写看板）。
 2. 旧机器上运行 `uninstall.sh`，确认 `launchctl print gui/$(id -u)/com.bae.merge-train` 和 `com.bae.progress-board` 都查不到了。
 3. 新机器上运行 `install.sh`。新配置还没合进 `dev` 时加 `--ref origin/<分支>`，合进去以后脚本自己跟到 `origin/dev`。
 

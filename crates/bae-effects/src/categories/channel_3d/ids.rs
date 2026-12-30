@@ -98,6 +98,12 @@ pub(super) fn entries() -> [Builtin; 4] {
     [matte, crypto, extract, id]
 }
 
+/// Whether the footage has the Cryptomatte pass the effect is set to.
+pub(super) fn has_pass(channels: &FootageChannels, params: Params<'_>) -> bool {
+    let sel: CryptoSelection = settings::read(params.value(1));
+    channels.info.crypto_pass(&sel.layer).is_some()
+}
+
 pub(super) fn uniforms(
     method: Method,
     channels: &FootageChannels,
@@ -143,13 +149,7 @@ pub(super) fn uniforms(
         }
         Method::Crypto => {
             let sel: CryptoSelection = settings::read(params.value(1));
-            let groups = &channels.info.crypto;
-            let layer = if sel.layer.is_empty() {
-                groups.first()
-            } else {
-                groups.iter().find(|l| l.name == sel.layer)
-            };
-            if let Some(layer) = layer {
+            if let Some(layer) = channels.info.crypto_pass(&sel.layer) {
                 ranks = &layer.ranks;
                 objects.extend(sel.objects);
                 u.u32(256, objects.len() as u32)

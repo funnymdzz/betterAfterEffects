@@ -97,7 +97,9 @@ pub(super) fn nodes(p: Params<'_>, spectrum: bool, radius: f32, reach: f32) -> V
     // Without sound AE draws every band and sample at 0: a flat line.
     let silence;
     let values = match p.value(bae_render::effect::AUDIO_VISUAL_VALUES) {
-        Some(Value::FloatList(values)) if !values.is_empty() => values,
+        // (Of a layer that is played backwards: AE 26.2.1 draws nothing.)
+        Some(Value::FloatList(values)) if values.is_empty() => return Vec::new(),
+        Some(Value::FloatList(values)) => values,
         _ => {
             let count = if spectrum {
                 p.f(8).round().clamp(1.0, 4096.0)

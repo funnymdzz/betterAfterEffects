@@ -371,6 +371,114 @@ fn per_character_3d_turns_each_character_in_3d() {
     );
 }
 
+/// The characters stay where they are in 3D under a mask of the layer (AE 26.2.1): the mask
+/// is in the layer's plane, here the comp's, and leaves of them what is seen through it.
+/// Also while the shutter is open on a layer that moves, the mask with it.
+#[test]
+fn a_mask_leaves_the_characters_in_3d() {
+    use bae_model::{FrameRate, Value};
+    use bae_render::fixture::{SceneBuilder, rect_path};
+    use bae_render::{AnimEvaluator, CompEvaluator as _, OutputAlpha, RenderRequest, Renderer};
+    let Some(gpu) = gpu() else { return };
+    if FontSystem::new().resolve("ArialMT") == FontMatch::Missing {
+        eprintln!("skipping: no Arial");
+        return;
+    }
+    let mut r = Renderer::new(gpu);
+    r.providers_mut().register(Arc::new(TextProvider::new()));
+    let mut frame = |mask: Option<[f64; 4]>, moves: bool| {
+        let mut b = SceneBuilder::new();
+        let comp = b
+            .comp("main", 480, 200, FrameRate::FPS_30, Time::ONE_SECOND)
+            .unwrap();
+        b.set(&comp, "motion_blur", Value::Bool(moves)).unwrap();
+        let layer = b.layer(&comp, "title", "text", None).unwrap();
+        let mut text = TextDocument::new("BAE 3D", "ArialMT", 110.0);
+        text.style.fill_color = [1., 1., 1., 1.];
+        b.set(&layer, "text:source", Value::TextDocument(Box::new(text)))
+            .unwrap();
+        for switch in ["three_d", "text:per_char_3d"] {
+            b.set(&layer, switch, Value::Bool(true)).unwrap();
+        }
+        b.set(&layer, "motion_blur", Value::Bool(moves)).unwrap();
+        let at = |x: f64| Value::Vec3([x, 140., 0.]);
+        b.set(&layer, "transform:position", at(40.)).unwrap();
+        if moves {
+            let position = "transform:position";
+            b.key(&layer, position, Time::ZERO, at(40.)).unwrap();
+            let end = Time::ONE_SECOND;
+            b.key(&layer, position, end, at(1240.)).unwrap();
+        }
+        if let Some([x0, y0, x1, y1]) = mask {
+            b.mask(&layer, "m", rect_path(x0, y0, x1, y1), "add")
+                .unwrap();
+        }
+        let mut stage = b.into_stage();
+        let registry = bae_model::CommandRegistry::with_builtins();
+        let author = bae_model::AuthorId::new("user:test").unwrap();
+        let mut run = |id: &str, params: serde_json::Value| {
+            registry
+                .execute(&mut stage, &author, id, params)
+                .unwrap()
+                .output
+        };
+        let animator = run(
+            "text.create_animator",
+            serde_json::json!({"layer": layer, "name": "turn"}),
+        )["path"]
+            .clone();
+        for (attr, value) in [
+            ("animator:rotation_y", Value::Float(60.0)),
+            ("animator:position", Value::Vec3([0., 0., -80.])),
+        ] {
+            run(
+                "attr.set",
+                serde_json::json!({"path": animator, "attr": attr, "value": value}),
+            );
+        }
+        let rc = AnimEvaluator::new(None)
+            .evaluate(&stage, &comp, Time::ZERO)
+            .unwrap();
+        let frame = r.render_frame(&rc, &RenderRequest::full()).unwrap();
+        r.read_rgba8(&frame, OutputAlpha::Straight).unwrap()
+    };
+    let whole = frame(None, false);
+    // 100 to 260 and 60 to 120 of the comp.
+    let cut = frame(Some([60., -80., 220., -20.]), false);
+    let alpha =
+        |img: &bae_gpu::transfer::ImageData, x: usize, y: usize| img.data[(y * 480 + x) * 4 + 3];
+    let mut ink = 0;
+    for y in 0..200 {
+        for x in 0..480 {
+            let inside = (100..260).contains(&x) && (60..120).contains(&y);
+            let (all, left) = (alpha(&whole, x, y), alpha(&cut, x, y));
+            ink += usize::from(inside && all > 128);
+            let expected = if inside { all } else { 0 };
+            assert!(
+                left.abs_diff(expected) <= 1,
+                "{x}, {y}: {left}, not {expected}"
+            );
+        }
+    }
+    assert!(ink > 500, "characters under the mask: {ink}");
+    // 40 pixels a frame, the shutter open for half of it: 100 to 280, and in full only
+    // where the mask is all the time.
+    let (all, left) = (
+        frame(None, true),
+        frame(Some([60., -80., 220., -20.]), true),
+    );
+    for y in 60..120 {
+        for x in 0..480 {
+            let (all, left) = (alpha(&all, x, y), alpha(&left, x, y));
+            if !(80..282).contains(&x) {
+                assert_eq!(left, 0, "{x}, {y}");
+            } else if (122..238).contains(&x) {
+                assert!(left.abs_diff(all) <= 6, "{x}, {y}: {left}, not {all}");
+            }
+        }
+    }
+}
+
 /// Animate Text > Blur: the selected characters (here the second half) are
 /// blurred, softening their edges into wide ramps; the others stay sharp.
 #[test]
@@ -641,6 +749,50 @@ fn enormous_text_casts_its_shadow() {
     );
 }
 
+/// Text with more characters than Vello has room for in one render is drawn in parts, each with
+/// the characters that show there: all of them come out, as each is where it stands alone.
+#[test]
+fn text_that_is_too_much_for_one_render_is_all_there() {
+    let Some(gpu) = gpu() else { return };
+    let line = "Many small letters, @&%$ and more of them 0123456789 ".repeat(8);
+    let text = |lines: usize| {
+        let mut doc = TextDocument::new(vec![line.trim(); lines].join("\r"), "ArialMT", 9.0);
+        doc.style.fill_color = [1., 0., 0., 1.];
+        doc.style.stroke_color = Some([0., 0., 1., 1.]);
+        doc.style.stroke_width = 0.5;
+        doc.style.leading = Some(9.0);
+        TextSource::new(Arc::new(layout_text(&mut FontSystem::new(), &doc)))
+    };
+    let (few, many) = (text(20), text(230));
+    let rows = |source: &TextSource, from: i32| {
+        let b = source.bounds();
+        let roi = IRect::new(b.x0, from, b.x1, from + 9 * 12);
+        render(&gpu, source, roi).0
+    };
+    let whole = many.bounds();
+    let request = SourceRequest {
+        roi: whole,
+        scale: 1.0,
+        time: Time::ZERO,
+    };
+    let image = testing::render_source(&gpu, &many, &request).expect("drawn in parts");
+    let pixels = testing::read_pixels(&gpu, &image).unwrap();
+    let wide = image.texel_size()[0] as usize;
+    // Twelve lines of a text that fits, and the same lines further down in the one that does not.
+    let from = few.bounds().y0;
+    let alone = rows(&few, from + 9);
+    for line in [1, 100, 210] {
+        let at = (from + 9 * line - whole.y0) as usize * wide;
+        let there = &pixels[at..at + alone.len()];
+        let shown = |p: &[f32; 4]| [p[0] * p[3], p[1] * p[3], p[2] * p[3], p[3]];
+        let off = there.iter().zip(&alone).filter(|(a, b)| {
+            let (a, b) = (shown(a), shown(b));
+            (0..4).any(|i| (a[i] - b[i]).abs() > 0.02)
+        });
+        assert_eq!(off.count(), 0, "from line {line}");
+    }
+}
+
 /// Animated characters are blurred like layers that go as far, by up to 128 places, not by the
 /// comp's 16 samples: no copies of them can be told apart (AE 26.2.1). Their opacity is the one
 /// they have as the shutter opens.
@@ -716,4 +868,49 @@ fn animated_characters_leave_no_copies() {
     // Fading in from the frame before to the one after: 25 % as the shutter opens.
     let faded = light(&column(Some([0., 100.]))) / light(&moved);
     assert!((faded - 0.25).abs() < 0.08, "{faded}");
+}
+
+/// A font with black and white bitmaps for small text (as SimSun has) draws as the same font
+/// without them, at any size and however it is set (AE draws outlines).
+#[test]
+fn a_font_with_bitmaps_draws_as_without_them() {
+    let Some(gpu) = gpu() else { return };
+    let mut fonts = FontSystem::without_system_fonts();
+    let mut font = |data: &[u8]| {
+        let faces = fonts.register_font_data(data.to_vec());
+        faces[0].postscript_name.clone()
+    };
+    let names = [
+        font(include_bytes!("fonts/bitmaps.ttf")),
+        font(include_bytes!("fonts/outlines.ttf")),
+    ];
+    // (Not both bold and italic: Vello slants what it has made bold, ours is slanted first,
+    // a fifth of a pixel apart at 200 px.)
+    type Way = (&'static str, fn(&mut TextDocument));
+    let ways: [Way; 5] = [
+        ("plain", |_| {}),
+        ("stroked", |d| {
+            d.style.stroke_color = Some([1.0, 1.0, 1.0, 1.0]);
+            d.style.stroke_width = 3.0;
+        }),
+        ("bold", |d| d.style.faux_bold = true),
+        ("italic", |d| d.style.faux_italic = true),
+        ("scaled", |d| d.style.horizontal_scale = 150.0),
+    ];
+    for (way, set) in ways {
+        for size in [9.0, 12.0, 16.0, 40.0, 200.0] {
+            let sources = names.each_ref().map(|name| {
+                let mut doc = TextDocument::new("AB DA", name.clone(), size);
+                set(&mut doc);
+                TextSource::new(Arc::new(layout_text(&mut fonts, &doc)))
+            });
+            let bounds = sources[1].bounds();
+            assert_eq!(sources[0].bounds(), bounds, "{way} at {size}");
+            let [with, without] = sources.each_ref().map(|s| render(&gpu, s, bounds).0);
+            assert!(coverage(&without) > 0.05, "{way} at {size}: nothing drawn");
+            let apart = with.iter().zip(&without).map(|(a, b)| (a[3] - b[3]).abs());
+            let most = apart.fold(0.0, f32::max);
+            assert!(most <= 8.0 / 255.0, "{way} at {size}: {most} apart");
+        }
+    }
 }

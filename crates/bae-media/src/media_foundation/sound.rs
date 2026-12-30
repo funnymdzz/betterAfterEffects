@@ -12,11 +12,13 @@ use std::path::{Path, PathBuf};
 
 use windows::Win32::Media::MediaFoundation::*;
 
+use super::edits::packet;
 use super::platform::Platform;
 use crate::system_sound::{Block, SBR_DELAY, aac_stream_lead};
 use crate::{AudioInfo, MediaError};
 
 const AUDIO: u32 = MF_SOURCE_READER_FIRST_AUDIO_STREAM.0 as u32;
+const VIDEO: u32 = MF_SOURCE_READER_FIRST_VIDEO_STREAM.0 as u32;
 /// Media Foundation says how long a file is in 100 ns.
 const SECOND: i64 = 10_000_000;
 
@@ -113,6 +115,24 @@ fn says_sbr(reader: &IMFSourceReader) -> bool {
     matches!(kind, Some(5 | 29))
 }
 
+/// How much later the sound begins than the picture (before it: negative), in 100 ns, by the
+/// times of their first samples, which a reader of its own takes as they are in the file.
+/// `None` without a picture.
+fn after_the_picture(platform: &Platform, path: &Path) -> Option<i64> {
+    let reader = platform
+        .open_reader(path, &platform.attributes().ok()?)
+        .ok()?;
+    // SAFETY: the reader keeps what it is given.
+    unsafe {
+        let every = MF_SOURCE_READER_ALL_STREAMS.0 as u32;
+        reader.SetStreamSelection(every, false).ok()?;
+        reader.SetStreamSelection(VIDEO, true).ok()?;
+        reader.SetStreamSelection(AUDIO, true).ok()?;
+    }
+    let (picture, _) = packet(&reader, VIDEO)?;
+    Some(packet(&reader, AUDIO)?.0 - picture)
+}
+
 impl Decoder {
     pub(crate) fn open(
         path: &Path,
@@ -150,7 +170,8 @@ impl Decoder {
         let sbr = core.map_or_else(|| says_sbr(&decoder.reader), |core| core * 2 == rate);
         let trim = crate::mp4::audio_trim(path, rate);
         // How many sample frames come before the first one that counts.
-        let lead = if crate::mp4::read_moov(path).is_some() {
+        let movie = crate::mp4::read_moov(path).is_some();
+        let lead = if movie {
             // (The delay of band replication is not in what the file says; AE and
             // macOS leave it out.)
             let encoder = trim.map_or(0, |trim| trim.priming as i64);
@@ -160,14 +181,28 @@ impl Decoder {
         } else {
             0
         };
-        first.start -= lead;
-        decoder.at -= lead;
+        // (What an MP4 or QuickTime file says of it is in `trim`.)
+        let late = match movie {
+            true => trim.map_or(0, |trim| trim.delay as i64),
+            false => {
+                let late = after_the_picture(&decoder._platform, path).unwrap_or(0);
+                (i128::from(late) * i128::from(rate) / i128::from(SECOND)) as i64
+            }
+        };
+        first.start += late - lead;
+        decoder.at += late - lead;
         let info = AudioInfo {
             sample_rate: rate,
             channels: channels as u16,
-            frame_count: trim.and_then(|t| t.valid).or_else(|| {
+            frame_count: trim.and_then(|t| t.frames(None)).or_else(|| {
+                // (Of a transport stream it is a guess, which can be too short: the sound of a
+                // movie ends where the decoder ends.)
+                if !movie && !crate::audio::is_audio_file(path) {
+                    return None;
+                }
+                // (Of all of the file: without what it has before the picture.)
                 let whole = i128::from(duration?) * i128::from(rate) / i128::from(SECOND);
-                Some((whole as u64).saturating_sub(lead as u64))
+                Some((whole as u64).saturating_sub((lead - late.min(0)) as u64))
             }),
             codec: "system".into(),
         };

@@ -445,7 +445,7 @@ impl<T> FrameCache<T> {
         event: &StageEvent,
         span: impl Fn(&PrimPath) -> Option<TimeRange>,
     ) -> usize {
-        let hit = self.affected(event, span);
+        let hit = self.affected(event, span, |_| false);
         let mut freed = 0;
         for key in &hit {
             if let Some(entry) = self.entries.remove(key) {
@@ -464,12 +464,16 @@ impl<T> FrameCache<T> {
     /// checked again ([`FrameCache::suspect`], [`FrameCache::confirm`]). An
     /// edit that changed nothing drawn (an empty layer, a hidden one) keeps
     /// every frame. The others are dropped. Returns how many were affected.
+    ///
+    /// `heard` says of a change that it is only heard: it affects the frames alone whose
+    /// expressions read it.
     pub fn suspect_with(
         &mut self,
         event: &StageEvent,
         span: impl Fn(&PrimPath) -> Option<TimeRange>,
+        heard: impl Fn(&Change) -> bool,
     ) -> usize {
-        let hit = self.affected(event, span);
+        let hit = self.affected(event, span, heard);
         self.suspect_keys(&hit);
         hit.len()
     }
@@ -550,6 +554,7 @@ impl<T> FrameCache<T> {
         &self,
         event: &StageEvent,
         span: impl Fn(&PrimPath) -> Option<TimeRange>,
+        heard: impl Fn(&Change) -> bool,
     ) -> Vec<FrameKey> {
         if event.changes.is_empty() {
             return Vec::new();
@@ -579,6 +584,7 @@ impl<T> FrameCache<T> {
         for (i, (path, ..)) in created.iter().enumerate() {
             new.entry(path.as_str()).or_insert(i);
         }
+        let shown: Vec<bool> = event.changes.iter().map(|c| !heard(c)).collect();
         // What each change means to a list of prims, by the list.
         let mut lists: FxHashMap<*const PrimPath, Vec<Touch>> = FxHashMap::default();
         let touches = |paths: &[PrimPath]| -> Vec<Touch> {
@@ -600,7 +606,11 @@ impl<T> FrameCache<T> {
                     },
                 }
             };
-            event.changes.iter().map(on).collect()
+            let shown = shown.iter().zip(&event.changes);
+            shown
+                .filter(|(shown, _)| **shown)
+                .map(|(_, c)| on(c))
+                .collect()
         };
         let mut hit = Vec::new();
         for (key, entry) in &self.entries {
@@ -971,7 +981,7 @@ mod tests {
             let start = std::time::Instant::now();
             let mut hit = 0;
             for _ in 0..50 {
-                hit = cache.suspect_with(&edit, |_| None);
+                hit = cache.suspect_with(&edit, |_| None, |_| false);
             }
             eprintln!(
                 "{frames} frames of {layers} layers: {:.3} ms per edit, {hit} frames; {:.4} ms per frame stored",
@@ -1015,6 +1025,26 @@ mod tests {
             cache.insert(key(t), t as u32, 10, deps(t), 0);
         }
         cache
+    }
+
+    /// What is only heard changes no frame, but those whose expressions may read it.
+    #[test]
+    fn what_is_only_heard_leaves_the_frames() {
+        let set = |attr: &str| Change::AttrChanged {
+            path: p("/comps/main/layers/a"),
+            attr: attr.into(),
+            range: TimeRange::ALL,
+        };
+        let heard = |c: &Change| *c == set("audio:levels");
+        let mut cache = filled();
+        let quieter = event(vec![set("audio:levels")]);
+        assert_eq!(cache.suspect_with(&quieter, |_| None, heard), 0);
+        let untracked = bae_anim::FrameReads::untracked();
+        cache.set_reads(&key(100), std::sync::Arc::new(untracked));
+        assert_eq!(cache.suspect_with(&quieter, |_| None, heard), 1);
+        let mut cache = filled();
+        let both = event(vec![set("audio:levels"), set("transform:opacity")]);
+        assert_eq!(cache.suspect_with(&both, |_| None, heard), 5);
     }
 
     #[test]

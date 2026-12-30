@@ -304,12 +304,12 @@ def commit_ident():
 # --------------------------------------------------------------------------- orca
 
 
-def orca_repos():
-    """Orca repo names that mean BAE. Each Orca host names its own copy of the repo
-    (betterAfterEffects on one Mac, betterAfterEffect on others), so `orca_repo` may be
-    one name or a list of names."""
+def is_orca_repo(name):
+    """Whether an Orca repo of this name is BAE. Each Orca host names its own copy of the
+    repo, so `orca_repo` may be one name or a list of names, with `*` for anything."""
     names = CFG.get("orca_repo") or []
-    return {names} if isinstance(names, str) else set(names)
+    return any(fnmatch.fnmatchcase((name or "").lower(), n.lower())
+               for n in ([names] if isinstance(names, str) else names))
 
 
 def orca_timeout():
@@ -322,7 +322,6 @@ def orca_worktrees():
     """All BAE worktrees on this host and the paired hosts: list of dicts with
     host, name, branch, comment, status, agents (newest last)."""
     hosts = [("local", [])] + [(e, ["--environment", e]) for e in CFG.get("orca_environments", [])]
-    repos = orca_repos()
     out = []
     for host, extra in hosts:
         try:
@@ -332,7 +331,7 @@ def orca_worktrees():
             log("orca worktree ps on %s failed: %s" % (host, e), "orca")
             continue
         for w in data.get("result", {}).get("worktrees", []):
-            if w.get("repo") not in repos or w.get("isArchived"):
+            if not is_orca_repo(w.get("repo")) or w.get("isArchived"):
                 continue
             agents = sorted(w.get("agents") or [], key=lambda a: a.get("updatedAt") or 0)
             out.append({

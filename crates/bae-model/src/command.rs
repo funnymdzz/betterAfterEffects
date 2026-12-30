@@ -17,6 +17,10 @@ use crate::event::StageEvent;
 use crate::ids::AuthorId;
 use crate::stage::{Stage, Transaction};
 
+mod schemas;
+#[doc(hidden)]
+pub use schemas::schema_in;
+
 /// A statically typed command.
 ///
 /// Parameter doc comments become descriptions in the generated JSON Schema, which is
@@ -72,9 +76,14 @@ pub struct CommandInfo {
 /// The JSON Schema of a command's parameters (reads as a [`serde_json::Value`]), made when
 /// somebody first asks: only agents and scripts do, and there are two hundred commands to
 /// register at every start.
+///
+/// A debug build makes it from the parameters' type. What makes them all is 0.7 MiB of code,
+/// so a release build has them as text ([`schemas`]), and a test (`command_schemas` of
+/// `bae-agent`) that the text says what the types do.
 #[derive(Clone)]
 pub struct ParamsSchema {
     value: OnceLock<serde_json::Value>,
+    id: &'static str,
     of: Option<Maker>,
 }
 
@@ -85,10 +94,12 @@ type Maker = (
 );
 
 impl ParamsSchema {
-    fn of<T: JsonSchema>() -> Self {
+    /// Of the command, or the tool of `bae-agent`, `id`, which takes a `T`.
+    pub fn of<T: JsonSchema>(id: &'static str) -> Self {
         Self {
             value: OnceLock::new(),
-            of: Some((T::schema_name, T::json_schema)),
+            id,
+            of: cfg!(debug_assertions).then_some((T::schema_name, T::json_schema)),
         }
     }
 }
@@ -97,6 +108,7 @@ impl From<serde_json::Value> for ParamsSchema {
     fn from(value: serde_json::Value) -> Self {
         Self {
             value: OnceLock::from(value),
+            id: "",
             of: None,
         }
     }
@@ -106,9 +118,12 @@ impl std::ops::Deref for ParamsSchema {
     type Target = serde_json::Value;
 
     fn deref(&self) -> &serde_json::Value {
-        self.value.get_or_init(|| {
-            let (name, of) = self.of.expect("either the schema or what makes it");
-            serde_json::to_value(root_schema(name, of)).expect("schema serializes")
+        self.value.get_or_init(|| match self.of {
+            // (Said here too, so that nothing of `schemars` is left in a release build.)
+            Some((name, of)) if cfg!(debug_assertions) => {
+                serde_json::to_value(root_schema(name, of)).expect("schema serializes")
+            }
+            _ => schemas::given(self.id),
         })
     }
 }
@@ -146,6 +161,19 @@ pub struct CommandOutput {
     pub event: StageEvent,
 }
 
+/// What runs at the end of every command ([`after_each_command`]).
+type AfterEach = fn(&mut Transaction<'_>, usize) -> Result<(), CommandError>;
+
+static AFTER_EACH: std::sync::OnceLock<AfterEach> = std::sync::OnceLock::new();
+
+/// `f` runs at the end of every command, in the same step: for what goes with a change whoever
+/// makes it, a person, a script or an agent, by whatever command and from whatever registry. It
+/// gets where in [`Transaction::changes`] those of the command begin (a step can have several).
+/// There is one; later ones do not count.
+pub fn after_each_command(f: AfterEach) {
+    let _ = AFTER_EACH.set(f);
+}
+
 struct Typed<C: Command> {
     cmd: C,
     info: CommandInfo,
@@ -170,7 +198,11 @@ impl<C: Command> DynCommand for Typed<C> {
                 command: C::ID.to_owned(),
                 message: e.to_string(),
             })?;
+        let since = tx.changes().len();
         let out = self.cmd.run(tx, params)?;
+        if let Some(after) = AFTER_EACH.get() {
+            after(tx, since)?;
+        }
         serde_json::to_value(out).map_err(|e| CommandError::Failed(e.to_string()))
     }
 }
@@ -247,7 +279,7 @@ impl CommandRegistry {
         owner: Option<&str>,
     ) -> Result<(), CommandError> {
         let text = [C::ID, C::TITLE, C::DESCRIPTION];
-        let info = command_info(text, ParamsSchema::of::<C::Params>(), owner);
+        let info = command_info(text, ParamsSchema::of::<C::Params>(C::ID), owner);
         self.register_dyn(Arc::new(Typed { cmd, info }))
     }
 
@@ -308,7 +340,7 @@ impl CommandRegistry {
         } else {
             author
         };
-        let label = cmd.info().title.clone();
+        let label = take_undo_label(&mut params).unwrap_or_else(|| cmd.info().title.clone());
         let group = take_undo_group(&mut params);
         let (output, event) = stage.transact(author, &label, |tx| {
             if let Some(group) = group {
@@ -329,6 +361,20 @@ pub const UNDO_GROUP: &str = "undo_group";
 pub fn take_undo_group(params: &mut serde_json::Value) -> Option<crate::UndoGroup> {
     let value = params.as_object_mut()?.remove(UNDO_GROUP)?;
     serde_json::from_value(value).ok()
+}
+
+/// The parameter (an English title) that names the undo step a command makes
+/// or begins, where the command's own title says less than what the user did
+/// ("Toggle Keyframes" for the first of the commands Alt+Shift+P runs). Not a
+/// parameter of the command itself.
+pub const UNDO_LABEL: &str = "undo_label";
+
+/// Removes [`UNDO_LABEL`] from `params`; the name it gives the step, if any.
+pub fn take_undo_label(params: &mut serde_json::Value) -> Option<String> {
+    match params.as_object_mut()?.remove(UNDO_LABEL)? {
+        serde_json::Value::String(name) if !name.is_empty() => Some(name),
+        _ => None,
+    }
 }
 
 /// The parameter (`true`) of a command BAE runs by itself (footage of an After

@@ -275,6 +275,28 @@ public final class BaeActivity extends NativeActivity {
     }
 
     /**
+     * Turns the screen: 0 landscape, 1 portrait, 2 follow the system sensor. One APK
+     * holds both layouts; the workspace recomputes on the resize that follows, so the
+     * project, the selection and the playhead stay where they were.
+     */
+    static void setOrientation(int mode) {
+        BaeActivity activity = current;
+        if (activity == null) {
+            return;
+        }
+        final int requested = switch (mode) {
+            case 1 -> android.content.pm.ActivityInfo.SCREEN_ORIENTATION_PORTRAIT;
+            case 2 -> android.content.pm.ActivityInfo.SCREEN_ORIENTATION_FULL_USER;
+            default -> android.content.pm.ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE;
+        };
+        activity.runOnUiThread(() -> {
+            if (activity.getRequestedOrientation() != requested) {
+                activity.setRequestedOrientation(requested);
+            }
+        });
+    }
+
+    /**
      * What the on-screen keyboard types into. A NativeActivity alone hears only single keys,
      * so no Chinese could be entered. Text arrives when it is committed; the keyboard shows
      * what is being composed itself.

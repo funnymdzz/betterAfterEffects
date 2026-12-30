@@ -229,11 +229,11 @@ impl<'a> Index<'a> {
         let pair = |(w, h): (u16, u16)| [f64::from(w), f64::from(h), f64::from(h)];
         let source = reference(layer, "source").and_then(|p| self.trees.get(p));
         let source = source.map(|s| pair(size(s)));
-        let kind = string(layer, "kind").unwrap_or("solid");
-        let collapsed = flag(layer, "collapse_transformation", false);
-        let own = source.filter(|_| !bae_model::effect::effects_in_comp_space(kind, collapsed));
+        let own = source.filter(|_| !super::effects_in_comp_space(layer));
         Ok([
-            source.unwrap_or([1.; 3]),
+            source
+                .filter(|_| !self.shows_model(layer))
+                .unwrap_or([1.; 3]),
             match own {
                 Some(s) => s,
                 None => pair(size(comp)),
@@ -735,6 +735,7 @@ impl Index<'_> {
             base: 24_576,
             start: 0.,
             stretch: 100.,
+            preset: false,
         };
         let size = ([1.; 3], false);
         let none = |_: &str| None;

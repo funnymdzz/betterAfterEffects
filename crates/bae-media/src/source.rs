@@ -8,8 +8,9 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use bae_gpu::GpuError;
+use bae_model::ColdSort;
 
-use crate::compact::Compact;
+use crate::compact::{Compact, Part};
 use crate::frame::{CpuFrame, FrameRequest, GpuFrame};
 use crate::gpu::MediaGpu;
 use crate::meta::{MediaInfo, MediaKind};
@@ -65,6 +66,14 @@ pub enum MediaError {
         /// What went wrong.
         message: String,
     },
+    /// The Photoshop file is read, and has no such layer.
+    #[error("cannot decode {path}: {message}")]
+    NoLayer {
+        /// The file.
+        path: PathBuf,
+        /// Which.
+        message: String,
+    },
     /// The requested frame index is outside the source.
     #[error("frame {index} is outside the source (0..{count})")]
     FrameOutOfRange {
@@ -99,9 +108,7 @@ pub enum MediaError {
     #[error("This media requires the optional FFmpeg decoder component.")]
     DecoderComponentRequired,
     /// The system cannot decode the requested HEVC video.
-    #[error(
-        "HEVC decoding is unsupported. Check that Windows HEVC Video Extensions are installed."
-    )]
+    #[error("This H.265 (HEVC) video needs a decoder that this computer does not have.")]
     HevcDecoderUnavailable,
     /// The operation was cancelled (render queue).
     #[error("cancelled")]
@@ -118,6 +125,31 @@ pub enum MediaError {
 }
 
 impl MediaError {
+    /// Whether the decoder component ([`crate::component`]) would read it.
+    pub fn needs_component(&self) -> bool {
+        matches!(
+            self,
+            Self::HevcDecoderUnavailable
+                | Self::DecoderComponentRequired
+                | Self::UnsupportedH264422TenBit
+        )
+    }
+
+    /// Whether the file is only held by another program now: it is being saved, or put in the
+    /// place of the one before.
+    pub fn is_held(&self) -> bool {
+        /// `ERROR_SHARING_VIOLATION`, `ERROR_LOCK_VIOLATION`.
+        const HELD: [i32; 2] = [32, 33];
+        let Self::Io { source, .. } = self else {
+            return false;
+        };
+        cfg!(windows)
+            && source
+                .raw_os_error()
+                .is_some_and(|code| HELD.contains(&code))
+            || source.kind() == std::io::ErrorKind::NotFound
+    }
+
     /// A [`MediaError::Decode`] for `path`.
     pub fn decode(path: &Path, message: impl fmt::Display) -> Self {
         MediaError::Decode {
@@ -181,6 +213,14 @@ pub trait MediaSource: Send {
     /// The still picture as [`MediaGpu::upload`] takes it, for a source whose
     /// [`Self::decode_gpu`] does just that: it can be uploaded again without decoding it.
     fn decode_picture(&mut self, full: bool) -> Option<Result<CpuFrame, MediaError>> {
+        let _ = full;
+        None
+    }
+
+    /// [`Self::decode_picture`] of only a part of the picture: outside that there is nothing,
+    /// nor in its outermost pixels, unless the picture ends there. `None`: the source has no
+    /// such part to tell of. (These are drawn from half floats, as deeper pictures are.)
+    fn decode_part(&mut self, full: bool) -> Option<Result<(CpuFrame, Part), MediaError>> {
         let _ = full;
         None
     }
@@ -360,7 +400,7 @@ impl MediaFormats {
     pub fn from_formats(formats: impl IntoIterator<Item = Arc<dyn MediaFormat>>) -> Self {
         let mut formats: Vec<_> = formats.into_iter().collect();
         // Stable: equal priorities keep registration order.
-        formats.sort_by_key(|format| std::cmp::Reverse(format.priority()));
+        formats.cold_sort_by_key(|format| std::cmp::Reverse(format.priority()));
         MediaFormats { formats }
     }
 

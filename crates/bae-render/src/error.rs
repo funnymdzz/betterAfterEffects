@@ -9,6 +9,10 @@ use bae_model::PrimPath;
 /// ([`crate::FailedEffect`]).
 pub const TOO_MANY_SHAPES: &str = "too many shapes to be drawn at a time";
 
+/// What a frame says of a layer whose styles are not all in it, as `effect`
+/// ([`crate::FailedEffect`]): there is no graphics card, and Windows' software one is old.
+pub const STYLES_NEED_A_CARD: &str = "without a graphics card only some layer styles are drawn (drop shadow, colour overlay, stroke)";
+
 /// Errors from evaluation, graph building, GPU execution and output.
 ///
 /// `Debug` prints the message (see the impl below), not a field dump.
@@ -84,6 +88,18 @@ pub enum RenderError {
     /// at a time. Nothing of it was kept.
     #[error("the graphics card has too little free memory for this frame{0}")]
     NoMemory(String),
+    /// [`Self::NoMemory`] of a frame of an export, which stops there.
+    #[error(
+        "frame {frame}: the graphics card has too little free memory{who}. Close other programs \
+         that use it, lower the resolution, or turn off Multi-Frame Rendering \
+         (Preferences > Memory & CPU)"
+    )]
+    NoMemoryAt {
+        /// The frame.
+        frame: i64,
+        /// Who has it, or empty.
+        who: String,
+    },
     /// A GPU-layer error (device lost, readback …).
     #[error(transparent)]
     Gpu(#[from] bae_gpu::GpuError),

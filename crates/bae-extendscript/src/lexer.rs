@@ -375,9 +375,15 @@ impl<'s> Lexer<'s> {
         &self.src[start..self.pos]
     }
 
+    /// Also ExtendScript's `"""…"""` and `'''…'''`, which go on over lines and can have quotes in
+    /// them.
     fn string(&mut self, quote: char) -> Result<JsStr, LexError> {
         let line = self.line;
-        self.bump();
+        let quotes = |s: &Self| (0..3).all(|n| s.peek_at(n) == Some(quote));
+        let three = quotes(self);
+        for _ in 0..if three { 3 } else { 1 } {
+            self.bump();
+        }
         let mut out: Vec<u16> = Vec::new();
         let unterminated = || LexError {
             message: "Unterminated string constant".into(),
@@ -385,12 +391,28 @@ impl<'s> Lexer<'s> {
         };
         loop {
             let c = self.peek().ok_or_else(unterminated)?;
-            if is_line_break(c) {
-                return Err(unterminated());
-            }
-            self.bump();
-            if c == quote {
-                return Ok(out.into());
+            if three {
+                // (Of more quotes the last three end it.)
+                if c == quote && quotes(self) && self.peek_at(3) != Some(quote) {
+                    self.pos += 3 * quote.len_utf8();
+                    return Ok(out.into());
+                }
+                self.bump();
+                if is_line_break(c) {
+                    if c == '\r' && self.peek() == Some('\n') {
+                        self.bump();
+                    }
+                    out.push(10);
+                    continue;
+                }
+            } else {
+                if is_line_break(c) {
+                    return Err(unterminated());
+                }
+                self.bump();
+                if c == quote {
+                    return Ok(out.into());
+                }
             }
             if c != '\\' {
                 let mut buf = [0u16; 2];
@@ -405,14 +427,23 @@ impl<'s> Lexer<'s> {
                 'v' => 11,
                 'f' => 12,
                 'r' => 13,
-                'x' => self.hex(2).ok_or_else(|| self.error("Bad escape"))? as u16,
-                'u' => self.hex(4).ok_or_else(|| self.error("Bad escape"))? as u16,
-                // A line continuation.
+                // (Without its digits it is the letter, and what follows stays.)
+                'x' | 'u' => {
+                    let at = self.pos;
+                    match self.hex(if e == 'x' { 2 } else { 4 }) {
+                        Some(unit) => unit as u16,
+                        None => {
+                            self.pos = at;
+                            e as u16
+                        }
+                    }
+                }
+                // A string that goes on in the next line has the line's end in it.
                 c if is_line_break(c) => {
                     if c == '\r' && self.peek() == Some('\n') {
                         self.bump();
                     }
-                    continue;
+                    10
                 }
                 // Legacy octal escapes (`\0`, `\101`).
                 '0'..='7' => {

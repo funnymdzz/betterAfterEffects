@@ -83,6 +83,57 @@ fn entries_say_what_was_done_where() {
     );
 }
 
+/// By the names given in the window, never as they are stored: a layer made
+/// and one deleted, a marker (it has none), several settings that go by one
+/// name; and an entry's label in the words of Edit ▸ Undo.
+#[test]
+fn entries_go_by_the_names_people_gave() {
+    let mut stage = stage();
+    let named = |path: &str, name: &str| Op::SetValue {
+        path: p(path),
+        attr: "name".into(),
+        value: Some(Value::String(name.into())),
+    };
+    let layer = "/Intro/layers/Text_1";
+    let new = vec![create(layer, Some("Layer")), named(layer, "mountain tea")];
+    edit(&mut stage, "user:alice", new);
+    let marker = "/Intro/layers/Text_1/markers";
+    let one = format!("{marker}/marker_1");
+    let new = vec![create(marker, None), create(&one, Some("Marker"))];
+    edit(&mut stage, "user:alice", new);
+    let both = ["transform:opacity", "opacity"].map(|attr| Op::SetValue {
+        path: p(layer),
+        attr: attr.into(),
+        value: Some(Value::Float(5.0)),
+    });
+    edit(&mut stage, "user:alice", both.into());
+    let gone = vec![Op::DeletePrim { path: p(layer) }];
+    edit(&mut stage, "user:alice", gone);
+    let mut activity = Activity::new();
+    activity.update(&stage);
+    let entries = activity.entries();
+    let said: Vec<String> = (entries.iter().take(4))
+        .map(|e| sentence(&stage, e))
+        .collect();
+    assert_eq!(
+        said,
+        [
+            "Deleted layer mountain tea",
+            "Changed Opacity on mountain tea",
+            "Added Marker",
+            "Added layer mountain tea",
+        ]
+    );
+    for (label, shown) in [
+        ("claude-code: Create Layer", "claude-code: Create Layer"),
+        ("merge “Cut 2”", "Merge “Cut 2”"),
+        ("revert to Cut 2", "Restore “Cut 2”"),
+        ("My script: step 1", "My script: step 1"),
+    ] {
+        assert_eq!(crate::shown_label(label), shown);
+    }
+}
+
 /// Show: one person's entries, or the agents'.
 #[test]
 fn the_list_shows_one_person_or_the_agents() {

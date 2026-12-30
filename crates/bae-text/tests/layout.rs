@@ -232,6 +232,26 @@ fn chinese_falls_back_to_a_system_cjk_font() {
     );
 }
 
+/// Latin text, laid out first, asks the system for a Han font without saying for which language: on
+/// an English or a Japanese Windows that is a Japanese one, without "边".
+#[test]
+fn chinese_after_latin_text_is_drawn_with_a_chinese_font() {
+    let mut fonts = FontSystem::new();
+    if !has_cjk(&mut fonts) {
+        return;
+    }
+    let Some(font) = latin(&mut fonts) else {
+        return;
+    };
+    layout_text(&mut fonts, &doc("BAE", &font));
+    let l = layout_text(&mut fonts, &doc("山那边，天亮了", &font));
+    let glyphs = l.runs.iter().flat_map(|r| r.glyphs.iter());
+    assert!(glyphs.clone().all(|g| g.id != 0), "a box in {glyphs:?}");
+    // All of it with one font.
+    let used = |r: &bae_text::GlyphRun| (r.font.data.id(), r.font.index);
+    assert!(l.runs.iter().all(|r| used(r) == used(&l.runs[0])));
+}
+
 #[test]
 fn chinese_paragraph_text_wraps_with_kinsoku() {
     let mut fonts = FontSystem::new();

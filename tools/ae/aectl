@@ -139,6 +139,10 @@ VERSION=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$APP/C
 MAJMIN=$(echo "$VERSION" | cut -d. -f1-2)
 PREFS_DIR="$HOME/Library/Preferences/Adobe/After Effects/$MAJMIN"
 PREFS_FILE="$PREFS_DIR/Adobe After Effects $MAJMIN Prefs.txt"
+# AE writes "Prefs" in its own language (Chinese: 设置). The names with a hyphen are its other files.
+for f in "$PREFS_DIR/Adobe After Effects $MAJMIN "*.txt; do
+  [[ -e "$f" && "${f##*/}" != *-* ]] && [[ ! -e "$PREFS_FILE" || "$f" -nt "$PREFS_FILE" ]] && PREFS_FILE="$f"
+done
 STARTUP_DIR="$PREFS_DIR/Scripts/Startup"
 DEFAULTS_VER="com.Adobe.After Effects.$MAJMIN"
 DEFAULTS_APP="com.Adobe.After Effects"
@@ -165,8 +169,24 @@ crash_reporters() {
 }
 owned() { [[ -f "$STATE/aectl.pid" && "$(cat "$STATE/aectl.pid")" == "$1" ]]; }
 
+# What `sample` says of process `pid`; nothing, and status 1, when it does not return. That has
+# happened to the whole Mac, for every process (a system service of its hung, 2026-12-28), so
+# it gets a few seconds and is then left alone for a minute.
+SAMPLE="${BAE_AE_SAMPLE:-sample}"
+SAMPLE_LIMIT="${BAE_AE_SAMPLE_LIMIT:-5}"
+sampled() {
+  local none="$STATE/no-samples"
+  [[ -f "$none" ]] && (( $(date +%s) - $(stat -f %m "$none") < 60 )) && return 1
+  { perl -e 'alarm shift; exec @ARGV' "$SAMPLE_LIMIT" "$SAMPLE" "$1" 1 -mayDie; } 2>/dev/null
+  if [[ $? == 142 ]]; then
+    : > "$none"
+    log "'sample' does not return; going on without it"
+    return 1
+  fi
+}
+
 main_stack() {
-  sample "$1" 1 -mayDie 2>/dev/null | sed -n '/com.apple.main-thread/,/mach_msg2_trap/p' \
+  sampled "$1" | sed -n '/com.apple.main-thread/,/mach_msg2_trap/p' \
     | grep -oE '[A-Za-z_][A-Za-z0-9_:~<>]*\(|-\[[A-Za-z0-9_]+ [A-Za-z0-9_:]+\]' \
     | grep -v -E '^(start|main|_|mach)' | awk '!seen[$0]++' | tail -24
 }
@@ -192,7 +212,7 @@ FROZEN_CHECKS=10
 
 # Main-thread section of one `sample`.
 main_thread() {
-  sample "$1" 1 -mayDie 2>/dev/null \
+  sampled "$1" \
     | awk '/com.apple.main-thread/ {m=1; next} m && /^    [0-9]+ Thread_/ {m=0} m'
 }
 
@@ -206,13 +226,22 @@ stuck() {
   return 0
 }
 
+# Whether AE, which has to be running, takes events. The question runs no script: one that is
+# sent while another runs ends in an error dialog.
+answers() {
+  "${BAE_AE_OSASCRIPT:-osascript}" -e 'with timeout of 3 seconds' \
+    -e "tell application id \"$BUNDLE_ID\" to get version" -e 'end timeout' >/dev/null 2>&1
+}
+
 # What AE process `pid` is doing: "modal", "script" (one that was sent still runs: another
-# one sent now ends in an error dialog; a caller that gave up leaves one behind) or "idle".
+# one sent now ends in an error dialog; a caller that gave up leaves one behind), "idle", or,
+# where its stack cannot be seen and it does not answer either, "busy".
 doing() {
   local text; text=$(main_thread "$1")
   if grep -E "$MODAL_RE" >/dev/null <<<"$text"; then echo modal
   elif grep -E 'AEDoScript(File)?Command' >/dev/null <<<"$text"; then echo script
-  else echo idle; fi
+  elif [[ -n "$text" ]] || answers; then echo idle
+  else echo busy; fi
 }
 
 # The open project and what AE's dialogs say, a line each (nothing without Accessibility).
@@ -328,7 +357,7 @@ save_evidence() {
     echo "--- crash flags"
     defaults read "$DEFAULTS_VER" 2>/dev/null | grep -E 'CrashOccurred|ForceQuitOccured'
     echo "--- main thread (sample)"
-    sample "$pid" 1 -mayDie 2>/dev/null | sed -n '/com.apple.main-thread/,/mach_msg2_trap/p'
+    sampled "$pid" | sed -n '/com.apple.main-thread/,/mach_msg2_trap/p'
   } > "$f" 2>&1
   echo "$f"
 }
@@ -394,8 +423,8 @@ start() {
   pid=$(ae_pid)
   if [[ -n "$pid" ]]; then
     local now limit=$((SECONDS + 60)); now=$(doing "$pid")
-    while [[ "$now" == script ]]; do
-      (( SECONDS < limit )) || die "After Effects still runs another script; nothing was sent to it"
+    while [[ "$now" == script || "$now" == busy ]]; do
+      (( SECONDS < limit )) || die "After Effects still runs another script, or does not answer; nothing was sent to it"
       nap 1; now=$(doing "$pid")
     done
     if [[ "$now" == modal ]] && stuck "$pid" && { ! dismiss_disk_cache_warning "$pid" || stuck "$pid"; }; then
@@ -582,6 +611,8 @@ free() {
     why="waits for an answer to a dialog"
   elif [[ "$now" == script ]]; then
     why="still runs another script"
+  elif [[ "$now" == busy ]]; then
+    why="does not answer; what it is doing cannot be seen"
   elif grep -q '^open: .*\*$' <<<"$windows"; then
     why="has a project open with changes that are not saved"
   fi

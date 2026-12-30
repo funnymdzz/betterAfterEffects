@@ -390,15 +390,20 @@ impl GroupDrag {
         let (p, s, r) = self.now;
         let mut out = Vec::new();
         let path = &self.group;
-        if p != self.position {
-            out.push(json!({"path": path, "attr": "transform:position", "time": t, "value": Value::Vec2(p.to_array())}));
-        }
-        if s != self.scale {
-            out.push(json!({"path": path, "attr": "transform:scale", "time": t, "value": Value::Vec2(s.to_array())}));
-        }
-        if r != self.rotation {
-            out.push(json!({"path": path, "attr": "transform:rotation", "time": t, "value": Value::Float(r)}));
-        }
+        let v2 = |v: DVec2| Value::Vec2(v.to_array());
+        let mut push = |attr: &str, from: Value, to: Value| {
+            if from != to {
+                let v = crate::common::dragged_value(stage, path, attr, t, &from, to);
+                out.push(json!({"path": path, "attr": attr, "time": t, "value": v}));
+            }
+        };
+        push("transform:position", v2(self.position), v2(p));
+        push("transform:scale", v2(self.scale), v2(s));
+        push(
+            "transform:rotation",
+            Value::Float(self.rotation),
+            Value::Float(r),
+        );
         out
     }
 }

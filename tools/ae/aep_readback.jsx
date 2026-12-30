@@ -209,7 +209,7 @@
             frameRate: it.frameRate,
             missing: it.footageMissing,
             still: src.isStill,
-            kind: src instanceof SolidSource ? "solid" : src instanceof PlaceholderSource ? "placeholder" : "file"
+            kind: src instanceof SolidSource ? "solid" : (src instanceof PlaceholderSource ? "placeholder" : "file")
         };
         if (src instanceof FileSource) {
             f.file = src.missingFootagePath || (it.file ? it.file.fsName : null);

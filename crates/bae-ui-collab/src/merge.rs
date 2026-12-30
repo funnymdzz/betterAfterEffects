@@ -3,15 +3,14 @@
 //! does (worked out by the document on another thread, `bae_sync::prepare_merge`).
 //! Merging switches to the line merged into; Edit ▸ Undo takes it back.
 
-use bae_motion::query;
 use bae_sync::{ConflictKind, Line, MergeChoices, MergeConflict, MergeReport, Prefer};
 use bae_ui::dialog::{self, Choice, Outcome};
 use bae_ui::theme::{self, color};
 use bae_ui::{PanelContext, tr};
 use egui::Ui;
 
-use crate::conflicts::property;
-use crate::panel::{by_layer, change_row, owner};
+use crate::conflicts::{owner_called, property};
+use crate::panel::{by_layer, change_row, owner_name};
 use crate::versions::{MergePreview, SharedVersions, Versions, ids, line_name};
 
 /// The merge dialog's choices.
@@ -225,7 +224,7 @@ fn report_ui(
                 heading(ui, tr("Changes"));
                 for (layer, changes) in by_layer(&r.changes) {
                     ui.label(
-                        egui::RichText::new(query::display_name_of(cx.stage, &layer))
+                        egui::RichText::new(owner_name(cx.stage, &layer, &changes))
                             .color(color::TEXT_STRONG),
                     );
                     for d in changes {
@@ -248,11 +247,11 @@ fn conflict_text(c: &MergeConflict, source: &str, target: &str, cx: &PanelContex
         Prefer::Source => source,
         Prefer::Target => target,
     };
-    let prim = || query::display_name_of(cx.stage, &owner(&c.path));
+    let prim = || owner_called(cx.stage, &c.sublayer, c.node, &c.path);
     let (template, what) = match &c.kind {
         ConflictKind::Value { attr, .. } => (
             tr("{what}: “{kept}”’s value is used"),
-            property(cx.stage, &c.path, attr),
+            property(cx.stage, &c.sublayer, c.node, &c.path, attr),
         ),
         ConflictKind::Moved { .. } => (tr("{what}: “{kept}”’s place is used"), prim()),
         ConflictKind::RemovedOnTarget if c.kept == Prefer::Source => (

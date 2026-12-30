@@ -245,7 +245,7 @@ impl Command for ControlLightWithCamera {
             if let Some(parent) = parent_of(tx, light) {
                 set(tx, &camera, "parent", Value::PrimRef(parent))?;
             }
-            set(tx, light, "name", Value::String(light_name.clone()))?;
+            crate::rename::rename(tx, light, &light_name)?;
             let cam = quoted(&camera_name);
             let mut edits = vec![
                 (

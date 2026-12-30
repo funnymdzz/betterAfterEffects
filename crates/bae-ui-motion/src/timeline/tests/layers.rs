@@ -349,7 +349,7 @@ fn empty_outline_space_and_deselect_all_clear_the_selection() {
 }
 
 #[test]
-fn e_reveals_the_effects_group_with_its_effects() {
+fn e_reveals_the_effects() {
     use crate::actions::ids;
     let mut h = H::new();
     let layer = h.layer.clone();
@@ -371,17 +371,14 @@ fn e_reveals_the_effects_group_with_its_effects() {
         let s = s.lock();
         tl.group_rows(&h.stage, &h.comp, &s)
     };
-    // E: Effects, open, with Gaussian Blur (collapsed) under it.
+    // E: Gaussian Blur (collapsed); AE has no row Effects above it.
     let r = h.action(
         &mut tl,
         Invocation::with_params(ids::REVEAL, json!({"what": "effects", "add": false})),
     );
     assert!(r.invocations.is_empty());
     let shown = groups(&mut h, &mut tl);
-    assert_eq!(
-        shown,
-        [format!("{layer}#effects"), format!("{layer}#{blur}")]
-    );
+    assert_eq!(shown, [format!("{layer}#{blur}")]);
     // E again hides it.
     h.action(
         &mut tl,
@@ -615,8 +612,10 @@ fn time_zooms_from_the_composition_panel() {
     let mut tl = TimelinePanel::default();
     let mut viewer = crate::viewer::CompositionViewer::new(None);
     h.frame(&mut tl, Vec::new(), Modifiers::NONE);
-    tl.zoom = 0.5;
-    for (id, zoom) in [(ids::ZOOM_IN_TIME, 0.6), (ids::ZOOM_OUT_TIME, 0.5)] {
+    tl.zoom = 0.2;
+    h.frame(&mut tl, Vec::new(), Modifiers::NONE);
+    let span = tl.last_axis.unwrap().span.0 as f64;
+    for (id, shown) in [(ids::ZOOM_IN_TIME, span / 2.0), (ids::ZOOM_OUT_TIME, span)] {
         let mut requests = PanelRequests::default();
         let panel = PanelId::new("viewer");
         let mut cx = PanelContext::new(
@@ -630,8 +629,63 @@ fn time_zooms_from_the_composition_panel() {
         cx.focused = true;
         assert!(viewer.on_action(&Invocation::new(id), &mut cx), "{id}");
         h.frame(&mut tl, Vec::new(), Modifiers::NONE);
-        assert!((tl.zoom - zoom).abs() < 1e-6, "{id}: {}", tl.zoom);
+        let span = tl.last_axis.unwrap().span.0 as f64;
+        assert!(
+            (span / shown - 1.0).abs() < 1e-4,
+            "{id}: {span}, not {shown}"
+        );
     }
+}
+
+/// The two mountains under the time graph zoom it, each click by 2, the same as = and -: the
+/// current time stays where it is on the screen, or what is in the middle when the current
+/// time is out of view (AE 26.2.1, a comp of 100 s: 100, 50, 25, 12.5 s are shown, and back).
+#[test]
+fn the_mountains_zoom_as_the_keys_do() {
+    let mut h = H::new();
+    let long = json!({"comp": h.comp, "duration": Time::from_seconds(100.0)});
+    h.run("comp.set_settings", long);
+    let mut tl = h.bars();
+    let info = bae_motion::query::comp_info(&h.stage, &h.comp).unwrap();
+    let now = |h: &H, seconds: f64| {
+        let time = Time::from_seconds(seconds);
+        h.session().lock().set_time(&info, time);
+    };
+    now(&h, 30.0);
+    let shows = |h: &mut H, tl: &mut TimelinePanel, button: usize| {
+        if button < 2 {
+            let at = tl.last_mountains[button].center();
+            h.click(tl, at, Modifiers::NONE);
+        }
+        h.frame(tl, Vec::new(), Modifiers::NONE);
+        let axis = tl.last_axis.unwrap();
+        let end = axis.start + axis.span;
+        [axis.start.as_seconds(), end.as_seconds()]
+    };
+    let near = |got: [f64; 2], from: f64, to: f64, what: &str| {
+        let off = (got[0] - from).abs().max((got[1] - to).abs());
+        assert!(off < 0.05, "{what}: {got:?}, not {from} to {to}");
+    };
+    let (out, zoom_in, look) = (0, 1, 2);
+    near(shows(&mut h, &mut tl, look), 0.0, 100.0, "all");
+    near(shows(&mut h, &mut tl, zoom_in), 15.0, 65.0, "once");
+    near(shows(&mut h, &mut tl, zoom_in), 22.5, 47.5, "twice");
+    near(shows(&mut h, &mut tl, zoom_in), 26.25, 38.75, "three times");
+    near(shows(&mut h, &mut tl, out), 22.5, 47.5, "and out");
+    now(&h, 90.0);
+    near(
+        shows(&mut h, &mut tl, zoom_in),
+        28.75,
+        41.25,
+        "90 s is not in view",
+    );
+    near(shows(&mut h, &mut tl, out), 22.5, 47.5, "out again");
+    for _ in 0..3 {
+        shows(&mut h, &mut tl, out);
+    }
+    near(shows(&mut h, &mut tl, look), 0.0, 100.0, "no more than all");
+    let hints = ["缩小（时间）", "放大（时间）"];
+    assert_eq!(["Zoom Out (Time)", "Zoom In (Time)"].map(zh_of), hints);
 }
 
 /// ; zooms to frames and back, Shift+; to the whole comp and back, Ctrl+`
@@ -1284,6 +1338,33 @@ fn return_renames_the_selected_group() {
     h.apply(&r);
     assert_eq!(query::display_name_of(&h.stage, &group), "Box");
     assert_ne!(query::display_name_of(&h.stage, &layer), "Box");
+}
+
+/// AE 26.2.1: Shift-click selects from the layer clicked last to this one, and in that order,
+/// upwards too: Sequence Layers goes by it.
+#[test]
+fn a_range_of_layers_begins_with_the_one_clicked_first() {
+    let mut h = H::new();
+    let comp = h.comp.clone();
+    for _ in 0..3 {
+        h.run("layer.create", json!({"comp": comp, "kind": "null"}));
+    }
+    let layers = query::comp_layers(&h.stage, &comp);
+    let click = |n: usize, mods: Modifiers| -> Vec<usize> {
+        let session = h.session();
+        crate::timeline::select_layer(&session, &h.stage, &layers[n], mods);
+        let picked = session.lock().selected_layers.clone();
+        (picked.iter())
+            .map(|p| layers.iter().position(|l| l == p).unwrap())
+            .collect()
+    };
+    assert_eq!(click(3, Modifiers::NONE), [3]);
+    assert_eq!(click(0, Modifiers::SHIFT), [3, 2, 1, 0]);
+    assert_eq!(click(1, Modifiers::COMMAND), [3, 2, 0]);
+    // The next range goes on from the same end.
+    assert_eq!(click(2, Modifiers::SHIFT), [3, 2]);
+    assert_eq!(click(1, Modifiers::NONE), [1]);
+    assert_eq!(click(3, Modifiers::SHIFT), [1, 2, 3]);
 }
 
 /// AE: in the Timeline Shift-click selects the masks from the one clicked last

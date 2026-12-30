@@ -5,6 +5,7 @@ use super::super::{
 use super::*;
 use crate::export::{GRAD_COLORS, GRAD_OPACITY_STOPS, GRAD_STOPS};
 use bae_model::ColdSort as _;
+use bae_model::effect::curves;
 use bae_model::gradient::GradientColors;
 use bae_model::{Keyframe, Time};
 
@@ -71,9 +72,9 @@ pub(super) fn custom_data(param: &str, v: &Value) -> Result<Vec<u8>> {
         // As BAE 0.2.0 kept a palette.
         ("APC Colorama-0012", Value::Bytes(b)) if b.first() == Some(&b'[') => colorama_data(b),
         (liquify::PARAM, Value::FloatList(n)) => liquify::data(n),
-        ("ADBE MESH WARP-0004", Value::Bytes(b)) => mesh_warp::is_aes(b).then(|| b.clone()),
+        (mesh_warp::PARAM, Value::Bytes(b)) => mesh_warp::is_aes(b).then(|| b.to_vec()),
         ("Cryptomatte-0001" | "EXtractoR-0013", v) => exr_effects::encode(param, v),
-        (_, Value::Bytes(b)) => Some(b.clone()),
+        (_, Value::Bytes(b)) => Some(b.to_vec()),
         _ => None,
     };
     data.ok_or_else(|| format_error(format!("effect data {param}")))
@@ -158,7 +159,7 @@ fn curves_data(n: &[f64]) -> Option<Vec<u8>> {
             if !(2..=16).contains(&p.len()) {
                 return None;
             }
-            for (i, v) in curve(p).into_iter().enumerate() {
+            for (i, v) in curves::through(p).into_iter().enumerate() {
                 tables[ch][i] = level(v);
             }
         }
@@ -181,49 +182,19 @@ fn curves_data(n: &[f64]) -> Option<Vec<u8>> {
     Some(out)
 }
 
-/// A curve through sorted `points` at 256 levels, as AE computes it (and
-/// BAE draws it, `bae_effects`' Curves): a natural cubic spline, flat
-/// outside the points. Matches the levels AE keeps exactly.
-fn curve(points: &[[f64; 2]]) -> [f64; 256] {
-    let n = points.len();
-    let mut second = vec![0.; n];
-    let mut rhs = vec![0.; n];
-    for i in 1..n - 1 {
-        let [x, y] = points[i];
-        let [x0, y0] = points[i - 1];
-        let [x1, y1] = points[i + 1];
-        let t = (x - x0) / (x1 - x0);
-        let den = t * second[i - 1] + 2.;
-        second[i] = (t - 1.) / den;
-        rhs[i] =
-            (6. * ((y1 - y) / (x1 - x) - (y - y0) / (x - x0)) / (x1 - x0) - t * rhs[i - 1]) / den;
-    }
-    for i in (0..n - 1).rev() {
-        second[i] = second[i] * second[i + 1] + rhs[i];
-    }
-    let mut i = 0;
-    std::array::from_fn(|k| {
-        let x = k as f64 / 255.;
-        while i + 1 < n && x >= points[i + 1][0] {
-            i += 1;
-        }
-        let [x0, y0] = points[i];
-        if i + 1 == n || x <= x0 {
-            return y0;
-        }
-        let [x1, y1] = points[i + 1];
-        let dx = x1 - x0;
-        let b = (x - x0) / dx;
-        let a = 1. - b;
-        a * y0
-            + b * y1
-            + ((a * a * a - a) * second[i] + (b * b * b - b) * second[i + 1]) * dx * dx / 6.
-    })
-}
-
 /// Whether the property `key` of `t` has Constrain Proportions off.
 pub(super) fn unlinked(t: &PrimTree, key: &str) -> bool {
     flag(t, &format!("{key}{}", super::super::UNLINKED), false)
+}
+
+/// The name of the font axis `axis`, for after it: without one After Effects 26.2.1 says that the whole
+/// file is damaged. (The number is the axis' four letters.)
+pub(in crate::aep) fn font_axis_name(axis: Option<f64>) -> Vec<u8> {
+    let axis = axis.and_then(|n| String::from_utf8((n as u32).to_be_bytes().into()).ok());
+    let (mut name, mut out) = (Chunks::default(), Chunks::default());
+    name.text(&format!("Font Axis {}", axis.unwrap_or_default()));
+    out.leaf(b"vfdn", &name.0);
+    out.0
 }
 
 impl Chunks {
@@ -354,6 +325,7 @@ impl Chunks {
             base,
             start: 0.,
             stretch: 100.,
+            preset: false,
         };
         let mut stream = Self::split(timing, &[], None);
         // As AE 26.2.1 has it (`tdsb`).
@@ -603,13 +575,18 @@ impl Chunks {
     ) -> Result<()> {
         let mut shapes = Self::default();
         let aspect = units[0] / units[1];
+        let place = if timing.preset {
+            Place::Pixels(preset_origin(mn, units, stroke))
+        } else {
+            Place::Box(units)
+        };
         let keys = timing.in_layer_order(&a.keyframes);
         let mut tdbs = if keys.is_empty() {
-            shapes.list(b"shap", shape(a.value.as_ref(), units, roto, stroke)?);
+            shapes.list(b"shap", shape(a.value.as_ref(), place, roto, stroke)?);
             Self::split(timing, &[], Some(aspect))
         } else {
             for (_, k) in &keys {
-                shapes.list(b"shap", shape(Some(&k.value), units, roto, stroke)?);
+                shapes.list(b"shap", shape(Some(&k.value), place, roto, stroke)?);
             }
             Self::path_keys(timing, &keys, aspect)?
         };
@@ -659,12 +636,14 @@ impl Chunks {
                 "ADBE Mask Opacity",
                 "ADBE Mask Offset",
             ] {
-                if let Some(a) = m.spec.attrs.get(&names::encode_names(&[mn])) {
+                let key = names::encode_names(&[mn]);
+                if let Some(a) = m.spec.attrs.get(&key) {
                     if mn == "ADBE Mask Shape" {
                         let roto = flag(m, "ae:rotoBezier", false);
                         let roto = if roto { Roto::Mask } else { Roto::Off };
                         props.path(mn, a, timing, units, roto)?;
                     } else {
+                        let start = props.0.len();
                         props.property(
                             mn,
                             a,
@@ -675,6 +654,9 @@ impl Chunks {
                                 [1.; 3]
                             },
                         )?;
+                        if unlinked(m, &key) {
+                            props.unlink(start);
+                        }
                     }
                 }
             }
@@ -763,6 +745,14 @@ impl Chunks {
         self.subgroup(mesh::MATERIALS, all);
         Ok(())
     }
+    fn font_axis_name(&mut self, a: &AttrSpec) {
+        let value = a.value.iter().chain(a.keyframes.values().map(|k| &k.value));
+        let axis = value.into_iter().find_map(|v| match v {
+            Value::Vec2([_, axis]) => Some(*axis),
+            _ => None,
+        });
+        self.0.extend(font_axis_name(axis));
+    }
 
     pub(super) fn attributes(
         &mut self,
@@ -813,6 +803,9 @@ impl Chunks {
                 }
                 let start = self.0.len();
                 self.property(mn, a, timing, [1.; 3])?;
+                if mn.starts_with(property::FONT_AXIS) {
+                    self.font_axis_name(a);
+                }
                 if unlinked(t, k) {
                     self.unlink(start);
                 }
@@ -840,17 +833,45 @@ pub(super) enum Roto {
     ShapePath,
 }
 
+/// How the points of a path are written.
+#[derive(Clone, Copy, Debug)]
+enum Place {
+    /// In a project: their places in the box around them (0 to 1), and the box
+    /// as a share of this size.
+    Box([f64; 2]),
+    /// In a preset: pixels from this place, and so is the box. AE 26.2.1 does
+    /// not take the other ("cannot change the value, a relative shape") and
+    /// leaves out what comes after it.
+    Pixels([f64; 2]),
+}
+
+/// Where a preset's points of the path `mn` are counted from, on a layer of
+/// `size`: a shape's from its own origin, a mask's from the middle of the
+/// layer, a paint `stroke`'s from there too, with where it is moved to.
+fn preset_origin(mn: &str, size: [f64; 2], stroke: Option<&PrimTree>) -> [f64; 2] {
+    if mn == "ADBE Vector Shape" {
+        return [0.; 2];
+    }
+    let moved = |name: &str| {
+        let key = names::encode_names(&["ADBE Paint Transform", name]);
+        let spec = stroke.and_then(|t| t.spec.attrs.get(&key))?;
+        let first = spec.keyframes.values().next().map(|k| &k.value);
+        match first.or(spec.value.as_ref())? {
+            Value::Vec2([x, y]) | Value::Vec3([x, y, _]) => Some([*x, *y]),
+            _ => None,
+        }
+    };
+    let [anchor, position] =
+        ["ADBE Paint Anchor Point", "ADBE Paint Position"].map(|p| moved(p).unwrap_or_default());
+    [0, 1].map(|i| size[i] / 2. + anchor[i] - position[i])
+}
+
 /// One path value; a RotoBezier mask path also gets its vertices' tensions
 /// (AE writes 1 for each, then works the tangents out from them), a paint
 /// `stroke`'s how it was drawn, a mask its variable-width feather. A path
 /// without vertices (a shape group's or a mask's nobody has drawn yet) is an
 /// empty list in a box of 0 to 1.
-fn shape(
-    v: Option<&Value>,
-    units: [f64; 2],
-    roto: Roto,
-    stroke: Option<&PrimTree>,
-) -> Result<Chunks> {
+fn shape(v: Option<&Value>, place: Place, roto: Roto, stroke: Option<&PrimTree>) -> Result<Chunks> {
     let empty = bae_model::BezierPath::default();
     let p = match v {
         Some(Value::Bezier(p)) => &**p,
@@ -869,11 +890,9 @@ fn shape(
         ]);
     }
     let mut header = [0; 24];
-    put(
-        &mut header,
-        0,
-        [0xb3, 0xde, 2, if p.closed { 1 } else { 9 }],
-    );
+    let open = if p.closed { 0 } else { 8 };
+    let boxed = u8::from(matches!(place, Place::Box(_)));
+    put(&mut header, 0, [0xb3, 0xde, 2, open | boxed]);
     header[20] = 1;
     if n == 0 {
         put(&mut header, 12, 1f32.to_be_bytes());
@@ -885,21 +904,17 @@ fn shape(
             .iter()
             .map(|p| p[i])
             .fold(f64::NEG_INFINITY, f64::max);
-        put(
-            &mut header,
-            4 + 4 * i,
-            ((lo / units[i]) as f32).to_be_bytes(),
-        );
-        put(
-            &mut header,
-            12 + 4 * i,
-            ((hi / units[i]) as f32).to_be_bytes(),
-        );
+        let edge = |at: f64| match place {
+            Place::Box(size) => at / size[i],
+            Place::Pixels(from) => at - from[i],
+        };
+        put(&mut header, 4 + 4 * i, (edge(lo) as f32).to_be_bytes());
+        put(&mut header, 12 + 4 * i, (edge(hi) as f32).to_be_bytes());
         for pt in &mut points {
-            pt[i] = if hi == lo {
-                0.
-            } else {
-                (pt[i] - lo) / (hi - lo)
+            pt[i] = match place {
+                Place::Pixels(_) => edge(pt[i]),
+                Place::Box(_) if hi == lo => 0.,
+                Place::Box(_) => (pt[i] - lo) / (hi - lo),
             };
         }
     }
@@ -920,16 +935,16 @@ fn shape(
     };
     shape.leaf(b"omtn", &tensions);
     if !p.feather.is_empty() {
-        shape.leaf(b"fth5", &feather_points(&p.feather));
+        shape.leaf(b"fth5", &feather_points(p));
     }
     Ok(shape)
 }
 
 /// A mask's variable-width feather points, 32 bytes each ([`crate::aep`]
 /// reads them back). An inner point's radius is negative.
-fn feather_points(points: &[bae_model::FeatherPoint]) -> Vec<u8> {
-    let mut data = Vec::with_capacity(points.len() * 32);
-    for f in points {
+fn feather_points(path: &bae_model::BezierPath) -> Vec<u8> {
+    let mut data = Vec::with_capacity(path.feather.len() * 32);
+    for f in &path.feather {
         let radius = if f.inner || f.radius < 0.0 {
             // What AE keeps for an inner point of radius 0.
             -f.radius.abs().max(1e-8)
@@ -938,7 +953,8 @@ fn feather_points(points: &[bae_model::FeatherPoint]) -> Vec<u8> {
         };
         data.extend(f.segment.to_le_bytes());
         data.extend((if f.hold { 2u32 } else { 0 }).to_le_bytes());
-        data.extend(f.t.to_be_bytes());
+        let part = path.part_of_segment(f.segment, f.t);
+        data.extend(part.to_be_bytes());
         data.extend(radius.to_be_bytes());
         data.extend((f.corner_angle as f32).to_be_bytes());
         data.extend((f.tension as f32).to_be_bytes());
@@ -1013,13 +1029,13 @@ mod tests {
     #[test]
     fn a_palette_kept_as_json_is_written_as_ae_keeps_it() {
         let json = b"[[0.25,0.2,0.0,0.4,1.0],[0.5,1.0,1.0,0.0,0.5]]".to_vec();
-        let data = custom_data("APC Colorama-0012", &Value::Bytes(json)).unwrap();
+        let data = custom_data("APC Colorama-0012", &Value::Bytes(json.into())).unwrap();
         assert_eq!(data.len(), 520);
         assert_eq!(data[..8], [0, 0, 0x40, 0, 0xff, 0x33, 0, 0x66]);
         assert_eq!(data[8..16], [0, 0, 0x80, 0, 0x80, 0xff, 0xff, 0]);
         assert_eq!(data[16..512], [0; 496]);
         assert_eq!(data[512..], [0, 0, 0, 2, 0, 0, 0, 0]);
-        let own = Value::Bytes(data.clone());
+        let own = Value::Bytes(data.clone().into());
         assert_eq!(custom_data("APC Colorama-0012", &own).unwrap(), data);
     }
 
@@ -1087,7 +1103,7 @@ mod tests {
         assert_eq!(curves_data(&[0., 0.5]), None);
         // A pencil level of a sixth channel.
         assert_eq!(curves_data(&point(10., 0.5)), None);
-        assert!(custom_data("ADBE MESH WARP-0004", &Value::Bytes(vec![1])).is_err());
+        assert!(custom_data("ADBE MESH WARP-0004", &Value::Bytes(vec![1].into())).is_err());
     }
 
     #[test]

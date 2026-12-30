@@ -45,6 +45,13 @@ pub struct ChannelInfo {
 }
 
 impl ChannelInfo {
+    /// The Cryptomatte pass `name`, or the first where none is named. After Effects 26.2.1
+    /// goes by the whole name, a part's before it too, in the same case.
+    pub fn crypto_pass(&self, name: &str) -> Option<&CryptoLayer> {
+        let named = |l: &&CryptoLayer| name.is_empty() || l.name == name;
+        self.crypto.iter().find(named)
+    }
+
     pub fn pick(&self, layer: &CryptoLayer, xy: [i32; 2]) -> Option<u32> {
         let [x, y] = xy.map(|i| i as u32);
         (x < self.size[0] && y < self.size[1])

@@ -11,16 +11,63 @@ pub fn script_id(item: &crate::Item) -> u32 {
             .map_or(0, |(_, id)| *id);
     }
     let native = item.ae;
+    // Save Frame As ▸ File. AE's lookup goes by the words alone, which are those of Import ▸ File
+    // as well: it gives the number of that, 2003.
+    const FRAME_AS_FILE: u32 = 15335425;
+    if native == FRAME_AS_FILE {
+        return 2104;
+    }
     const IDS: &[(u32, u32)] = include!(concat!(env!("OUT_DIR"), "/script_ids.rs"));
     IDS.binary_search_by_key(&native, |&(key, _)| key)
         .map_or(0, |index| IDS[index].1)
 }
 
+/// Layer ▸ Layer Styles, whose items are listed at run time: 9000 and on in the menu's order.
+const STYLES: [(&str, &str); 9] = [
+    ("Drop Shadow", r#"{"operation":"add","style":"dropShadow"}"#),
+    (
+        "Inner Shadow",
+        r#"{"operation":"add","style":"innerShadow"}"#,
+    ),
+    ("Outer Glow", r#"{"operation":"add","style":"outerGlow"}"#),
+    ("Inner Glow", r#"{"operation":"add","style":"innerGlow"}"#),
+    (
+        "Bevel and Emboss",
+        r#"{"operation":"add","style":"bevelEmboss"}"#,
+    ),
+    ("Satin", r#"{"operation":"add","style":"chromeFX"}"#),
+    (
+        "Color Overlay",
+        r#"{"operation":"add","style":"solidFill"}"#,
+    ),
+    (
+        "Gradient Overlay",
+        r#"{"operation":"add","style":"gradientFill"}"#,
+    ),
+    ("Stroke", r#"{"operation":"add","style":"frameFX"}"#),
+];
+
 /// The item `app.executeCommand(id)` runs.
 pub fn menu_command(id: u64) -> Option<crate::Item> {
-    // AE 26 executes both IDs for Scripting & Expressions. Menu lookup
-    // returns 3216, even when a script invokes the page via 3131.
-    let command = if id == 3131 { 3216 } else { id };
+    let style = |(title, params)| crate::Item {
+        ae: crate::BAE_ONLY,
+        title,
+        action: "motion.layer.styles",
+        params,
+        owner: crate::Owner::B,
+        status: crate::Status::Done,
+        platform: crate::Platform::All,
+        sorted: false,
+    };
+    // Numbers scripts have from older versions and AE still runs: 3131 and
+    // 2359, the page where they ask the user to let them write files; menu
+    // lookup returns 3216.
+    let command = match id {
+        9000..=9008 => return Some(style(STYLES[(id - 9000) as usize])),
+        3744 => return Some(style(("Remove All", r#"{"operation":"remove_all"}"#))),
+        2359 | 3131 => 3216,
+        id => id,
+    };
     menu_item(&|item| u64::from(script_id(item)) == command)
 }
 
@@ -65,4 +112,16 @@ fn script_commands_open_the_named_preference_page() {
         r#"{"page":"composition"}"#
     );
     assert!(menu_command(0).is_none());
+    // As older scripts ask for them.
+    assert_eq!(script_id(&menu_command(2359).unwrap()), 3216);
+    let frame = menu_command(2104).unwrap();
+    assert_eq!(frame.action, "motion.comp.save_frame_as_file");
+    assert_eq!(script_id(&frame), 2104);
+    // The words alone are Import ▸ File's.
+    assert_eq!(
+        menu_command(2003).unwrap().action,
+        "motion.file.import_file"
+    );
+    assert_eq!(menu_command(9008).unwrap().title, "Stroke");
+    assert!(menu_command(9009).is_none());
 }

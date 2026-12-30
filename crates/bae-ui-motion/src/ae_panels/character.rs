@@ -160,6 +160,22 @@ pub(crate) fn font_axes(name: &str) -> Vec<bae_text::FontAxis> {
     axes
 }
 
+/// Where the variable font `name` is on its axes, in the order of [`font_axes`].
+pub(crate) fn font_place(name: &str) -> Option<Vec<f32>> {
+    let mut fonts = FONTS.get()?.try_lock().ok()?;
+    let bae_text::FontMatch::Found(face) = fonts.resolve(name) else {
+        return None;
+    };
+    let place = face.instance?.variation;
+    Some(place.into_iter().map(|(_, value)| value).collect())
+}
+
+/// The font `name` at `values` on its axes, by its name.
+pub(crate) fn font_at(name: &str, values: &[f32]) -> Option<String> {
+    let mut fonts = FONTS.get()?.try_lock().ok()?;
+    fonts.name_on_axes(name, values)
+}
+
 /// AE's size and leading presets (px).
 pub(crate) const SIZES: [f64; 14] = [
     6.0, 8.0, 9.0, 10.0, 11.0, 12.0, 14.0, 18.0, 24.0, 30.0, 36.0, 48.0, 60.0, 72.0,
@@ -334,7 +350,10 @@ impl Panel for CharacterPanel {
         });
         ui.horizontal(|ui| {
             ui.add_space(4.0);
-            let resp = combo(ui, &face_style, 122.0, tr("Set the font style"));
+            // (A variable font has its axes at the end of the row.)
+            let axes = super::axes::has(&font);
+            let room = if axes { super::axes::BUTTON_W } else { 0.0 };
+            let resp = combo(ui, &face_style, 122.0 - room, tr("Set the font style"));
             bae_ui::a11y::value_source(&resp, bae_ui::a11y::VERBATIM_VALUE);
             let faces = active.map_or(&[][..], |(f, _)| f.faces());
             style_menu(
@@ -346,6 +365,11 @@ impl Panel for CharacterPanel {
                 family,
                 &mut change,
             );
+            if axes {
+                ui.spacing_mut().item_spacing.x = 2.0;
+                super::axes::button(ui, id, &font, &mut change, &mut gesture);
+                ui.spacing_mut().item_spacing.x = 6.0;
+            }
             // Set to black / white (AE's two small swatches under the eyedropper).
             let (r, _) = ui.allocate_exact_size(vec2(18.0, 18.0), Sense::hover());
             let black = Rect::from_min_size(r.min, vec2(18.0, 8.0));

@@ -103,8 +103,8 @@
 
 | 控件 ID | 类型 | 中文标签 | 英文标签 | 默认值 | 选项 / 范围 / 联动与平台说明 | `preferences.json` 键 |
 |---|---|---|---|---|---|---|
-| `preserve_current_workspace_on_open` | `checkbox` | 打开项目时保留当前工作区 | Preserve Current Workspace When Opening Projects | 勾选 | — | — |
-| `dynamic_link_highest_number` | `checkbox` | 与 After Effects 链接的 Dynamic Link 将项目文件名与最大编号结合使用 | Dynamic Link with After Effects Uses Project Filename with Highest Number | 不勾选 | — | — |
+| `preserve_current_workspace_on_open` | `checkbox` | 打开项目时保留当前工作区 | Preserve Current Workspace When Opening Projects | 勾选 | — | `[Main Pref Section v2] Maintain current workspace when opening projects` |
+| `dynamic_link_highest_number` | `checkbox` | 与 After Effects 链接的 Dynamic Link 将项目文件名与最大编号结合使用 | Dynamic Link with After Effects Uses Project Filename with Highest Number | 不勾选 | — | `[Main Pref Section v2] DynamicLink Server Follows Project Versions` |
 
 #### New Project / New Project（AE 26.0x67 zh_CN 界面中此分组标题保留英文原文）
 
@@ -112,7 +112,7 @@
 |---|---|---|---|---|---|---|
 | `new_project_loads_template` | `checkbox` | 新建项目加载模板 | New Project Loads Template | 不勾选 | — | `[Template Project] Enabled` |
 | `choose_project_template` | `button` | 选择项目模板... | Choose Project Template... | — | 启用条件：`new_project_loads_template == True` | `[Template Project] Location` |
-| `project_template_path_display` | `readonly_text` | — | — | `` | 显示所选模板文件路径 | — |
+| `project_template_path_display` | `readonly_text` | — | — | `` | 显示所选模板文件路径 | `[Template Project] Location` |
 
 #### Solids Folder / Solids Folder（AE 26.0x67 zh_CN 界面中此分组标题保留英文原文）
 
@@ -135,7 +135,7 @@
 |---|---|---|---|---|---|---|
 | `auto_save_location_mode` | `radio_group` | 自动保存位置 | Auto-Save Location | 项目旁边 (`Next to Project`) | 项目旁边 (Next to Project) / 自定义位置 (Custom Location) | `[Auto Save] Save To Custom Location` |
 | `choose_auto_save_folder` | `button` | 选择文件夹... | Choose Folder... | — | 启用条件：`auto_save_location_mode == custom_location` | `[Auto Save] Auto Save Folder` |
-| `auto_save_folder_display` | `readonly_text` | 自定义自动保存路径 | Custom Auto-Save Path | `<Documents>/Adobe/After Effects` | — | — |
+| `auto_save_folder_display` | `readonly_text` | 自定义自动保存路径 | Custom Auto-Save Path | `<Documents>/Adobe/After Effects` | — | `[Auto Save] Auto Save Folder` |
 
 ### 4.3 第 3 页：合成 (Composition) — `composition`
 
@@ -146,29 +146,29 @@
 | `center_anchor_point_new_shape` | `checkbox` | 在新形状图层上居中放置锚点 | Center Anchor Point in New Shape Layers | 不勾选 | — | `[General Section] Shape Layer Center Anchor Point` |
 | `create_layers_at_comp_start` | `checkbox` | 在合成开始时创建图层 | Create Layers at Composition Start Time | 勾选 | — | `[General Section] Create New Layers At Time Zero` |
 | `create_split_layers_above_original` | `checkbox` | 在原始图层上创建拆分图层 | Create Split Layers Above Original Layer | 勾选 | — | `[Split Layer] Grow Layer Stack Upwards` |
-| `default_spatial_interpolation_linear` | `checkbox` | 默认的空间插值为线性 | Default Spatial Interpolation to Linear | 勾选 | — | — |
+| `default_spatial_interpolation_linear` | `checkbox` | 默认的空间插值为线性 | Default Spatial Interpolation to Linear | 勾选 | — | `[Main Pref Section v2] Pref_DEFAULT_SP_INTERP_LIN` |
 | `default_position_separate_dimensions` | `checkbox` | 分隔尺寸的默认位置属性 | Default Position Properties to Separated Dimensions | 不勾选 | — | `[General Section] Always Separate Dimensions` |
-| `pen_shortcut_toggles_mask_feather` | `checkbox` | 钢笔工具快捷方式在钢笔和蒙版羽化工具之间切换 | Pen Tool Shortcut Toggles Between Pen and Mask Feather Tools | 勾选 | — | — |
-| `preserve_constant_vertex_feather_count` | `checkbox` | 在编辑蒙版时保持固定的顶点和羽化点数 | Preserve Constant Vertex and Feather Point Count when Editing Masks | 勾选 | — | — |
+| `pen_shortcut_toggles_mask_feather` | `checkbox` | 钢笔工具快捷方式在钢笔和蒙版羽化工具之间切换 | Pen Tool Shortcut Toggles Between Pen and Mask Feather Tools | 勾选 | — | `[Tool Palette Settings v4] Pen Shortcut Cycles All Tools` |
+| `preserve_constant_vertex_feather_count` | `checkbox` | 在编辑蒙版时保持固定的顶点和羽化点数 | Preserve Constant Vertex and Feather Point Count when Editing Masks | 勾选 | — | `[Main Pref Section v2] Pref_USE_SMART_MASK` |
 | `show_bounding_box_precomp_layers` | `checkbox` | 显示预合成中图层的定界框 | Show Bounding Box for Layers in Pre-comps | 勾选 | — | `[Bounding Box] Show Sub Layers v2` |
-| `switches_affect_nested_comps` | `checkbox` | 开关影响嵌套的合成 | Switches Affect Nested Comps | 勾选 | — | — |
+| `switches_affect_nested_comps` | `checkbox` | 开关影响嵌套的合成 | Switches Affect Nested Comps | 勾选 | — | `[Main Pref Section v2] Pref_SET_QUAL_RECURSIVELY` |
 | `synchronize_time_all_related_items` | `checkbox` | 同步所有相关项目的时间 | Synchronize Time of All Related Items | 勾选 | — | `[General Section] Synchronize Time` |
-| `use_system_shortcut_keys` | `checkbox` | 使用系统快捷键 | Use System Shortcut Keys | 不勾选 | Windows 隐藏（macOS 专用）；Windows 上隐藏（STATE_SYSTEM_INVISIBLE）；仅 macOS 显示 | — |
+| `use_system_shortcut_keys` | `checkbox` | 使用系统快捷键 | Use System Shortcut Keys | 不勾选 | Windows 隐藏（macOS 专用）；Windows 上隐藏（STATE_SYSTEM_INVISIBLE）；仅 macOS 显示 | `[Main Pref Section v2] Pref_USE_STD_SYSTEM_SHORTCUTS_v2` |
 
 #### 双击打开图层（使用 Alt 键进行反转） / Double-Click to Open Layers (Use Alt to Reverse)
 
 | 控件 ID | 类型 | 中文标签 | 英文标签 | 默认值 | 选项 / 范围 / 联动与平台说明 | `preferences.json` 键 |
 |---|---|---|---|---|---|---|
-| `double_click_footage_layer` | `dropdown` | 在素材图层上打开: | On a Footage Layer Open: | 图层面板 (`Layer Panel`) | 图层面板 (Layer Panel) / “源素材”面板 (Source Footage Panel) | — |
-| `double_click_comp_layer` | `dropdown` | 在复合图层上打开: | On a Composition Layer Open: | “源合成”面板 (`Source Composition Panel`) | 图层面板 (Layer Panel) / “源合成”面板 (Source Composition Panel) | — |
-| `double_click_paint_roto_opens_layer` | `checkbox` | 使用绘图、Roto 笔刷和调整边缘工具双击时将打开“图层”面板 | Double-Clicking with Paint, Roto Brush, and Refine Edge Tools Opens the Layer Panel | 勾选 | — | — |
+| `double_click_footage_layer` | `dropdown` | 在素材图层上打开: | On a Footage Layer Open: | 图层面板 (`Layer Panel`) | 图层面板 (Layer Panel) / “源素材”面板 (Source Footage Panel) | `[Main Pref Section v2] Footage layers open layer panel` |
+| `double_click_comp_layer` | `dropdown` | 在复合图层上打开: | On a Composition Layer Open: | “源合成”面板 (`Source Composition Panel`) | 图层面板 (Layer Panel) / “源合成”面板 (Source Composition Panel) | `[Main Pref Section v2] Comp layers open layer panel` |
+| `double_click_paint_roto_opens_layer` | `checkbox` | 使用绘图、Roto 笔刷和调整边缘工具双击时将打开“图层”面板 | Double-Clicking with Paint, Roto Brush, and Refine Edge Tools Opens the Layer Panel | 勾选 | — | `[Main Pref Section v2] Adapt layer-opening behavor to tool` |
 
 #### 合成图层 / Synthetic Layers
 
 | 控件 ID | 类型 | 中文标签 | 英文标签 | 默认值 | 选项 / 范围 / 联动与平台说明 | `preferences.json` 键 |
 |---|---|---|---|---|---|---|
-| `synthetic_layers_duration_mode` | `radio_group` | 合成图层初始长度 | Synthetic Layers Initial Duration | 合成的长度 (`Length of Composition`) | 合成的长度 (Length of Composition) / 指定时长 (Fixed Duration) | — |
-| `synthetic_layers_duration_timecode` | `timecode_input` | 指定时间码 | Duration Timecode | `0:00:01:00` | — | — |
+| `synthetic_layers_duration_mode` | `radio_group` | 合成图层初始长度 | Synthetic Layers Initial Duration | 合成的长度 (`Length of Composition`) | 合成的长度 (Length of Composition) / 指定时长 (Fixed Duration) | `[Main Pref Section v2] Pref_DEFAULT_SYNTHETIC_OUT_POINT v2` |
+| `synthetic_layers_duration_timecode` | `timecode_input` | 指定时间码 | Duration Timecode | `0:00:01:00` | — | `[Main Pref Section v2] Pref_DEFAULT_SYNTHETIC_OUT_POINT v2` |
 
 ### 4.4 第 4 页：预览 (Previews) — `previews`
 
@@ -183,8 +183,8 @@
 
 | 控件 ID | 类型 | 中文标签 | 英文标签 | 默认值 | 选项 / 范围 / 联动与平台说明 | `preferences.json` 键 |
 |---|---|---|---|---|---|---|
-| `zoom_quality` | `dropdown` | 缩放质量: | Zoom Quality: | 更准确 (`More Accurate`) | 更快 (Faster) / 除缓存预览之外更准确 (More Accurate Except Cached Preview) / 更准确 (More Accurate) | — |
-| `color_management_quality` | `dropdown` | 色彩管理品质: | Color Management Quality: | 除缓存预览之外更准确 (`More Accurate Except Cached Preview`) | 更快 (Faster) / 除缓存预览之外更准确 (More Accurate Except Cached Preview) / 更准确 (More Accurate) | — |
+| `zoom_quality` | `dropdown` | 缩放质量: | Zoom Quality: | 更准确 (`More Accurate`) | 更快 (Faster) / 除缓存预览之外更准确 (More Accurate Except Cached Preview) / 更准确 (More Accurate) | `[Item Window Settings] Viewer Odd Zoom Quality v2 ( 0=low, 1=high except for cached preview, 2=high )` |
+| `color_management_quality` | `dropdown` | 色彩管理品质: | Color Management Quality: | 除缓存预览之外更准确 (`More Accurate Except Cached Preview`) | 更快 (Faster) / 除缓存预览之外更准确 (More Accurate Except Cached Preview) / 更准确 (More Accurate) | `[Item Window Settings] Viewer Odd Color Management Quality (0=low, 1=high except for cached preview, 2=high)` |
 
 #### 合成开关 / Composition Switches
 
@@ -211,8 +211,8 @@
 | 控件 ID | 类型 | 中文标签 | 英文标签 | 默认值 | 选项 / 范围 / 联动与平台说明 | `preferences.json` 键 |
 |---|---|---|---|---|---|---|
 | `magnification_type` | `dropdown` | 类型: | Type: | 平滑 (`Smooth`) | 旧版 (Legacy) / 平滑 (Smooth) | `[Magnification] Magnification Using Legacy` |
-| `magnification_behavior` | `dropdown` | 行为: | Behavior: | 跟随光标 (`Follow Cursor`) | 居中 (Centered) / 跟随光标 (Follow Cursor) | `[Magnification] Magnification Behavior (0` |
-| `magnification_trackpad_scroll` | `dropdown` | 触控板滚动: | Trackpad Scroll: | 平移 (`Pan`) | 缩放 (Zoom) / 平移 (Pan) | `[Magnification] Magnification Scrolling (0` |
+| `magnification_behavior` | `dropdown` | 行为: | Behavior: | 跟随光标 (`Follow Cursor`) | 居中 (Centered) / 跟随光标 (Follow Cursor) | `[Magnification] Magnification Behavior (0=Centered, 1=Follow Cursor) (default=1)` |
+| `magnification_trackpad_scroll` | `dropdown` | 触控板滚动: | Trackpad Scroll: | 平移 (`Pan`) | 缩放 (Zoom) / 平移 (Pan) | `[Magnification] Magnification Scrolling (0=Zooms, 1=Pans) (default=1)` |
 
 ### 4.5 第 5 页：外观 (Appearance) — `appearance`
 
@@ -222,11 +222,11 @@
 |---|---|---|---|---|---|---|
 | `path_point_and_handle_size` | `number_input` | 路径点和手柄大小: | Path Point and Handle Size: | `5` 像素 | 范围 `4..15` 像素 | `[General Section] Path Point and Handle Radius (pixels)` |
 | `hardware_accelerate_panels` | `checkbox` | 硬件加速合成、图层和素材面板 | Hardware Accelerate Composition, Layer, and Footage Panels | 勾选 | — | `[Hardware Accelerated Viewer 2] Enabled` |
-| `use_system_color_picker` | `checkbox` | 使用系统拾色器 | Use System Color Picker | 不勾选 | — | — |
+| `use_system_color_picker` | `checkbox` | 使用系统拾色器 | Use System Color Picker | 不勾选 | — | `[Main Pref Section v2] Use Adobe Color Picker` |
 | `show_rendering_progress_in_info_flowchart` | `checkbox` | 在信息面板和流程图中显示渲染进度 | Show Rendering Progress in Info Panel and Flowchart | 不勾选 | — | `[Main Pref Section v2] Pref_SHOW_INFO_FLOATER_PROGRESS` |
 | `disable_thumbnails_in_project_panel` | `checkbox` | 在项目面板中禁用缩览图 | Disable Thumbnails in Project Panel | 不勾选 | — | `[Main Pref Section v2] Pref_RENDER_THUMBNAILS` |
 | `show_both_timecode_and_frames_in_timeline` | `checkbox` | 在时间轴面板中同时显示时间码和帧 | Show Both Timecode and Frames in Timeline Panel | 勾选 | — | `[Prefs.Display] Show Alternate Time Display` |
-| `show_tool_tips` | `checkbox` | 显示工具提示 | Show Tool Tips | 勾选 | — | — |
+| `show_tool_tips` | `checkbox` | 显示工具提示 | Show Tool Tips | 勾选 | — | `[Main Pref Section v2] Pref_TOOL_TIPS` |
 | `show_coachmarks` | `checkbox` | 显示引导标记 | Show Coachmarks | 不勾选 | — | `[Coachmarks Settings] Enabled` |
 | `reset_coachmarks` | `button` | 重置引导提示标记 | Reset Coachmarks | — | — | — |
 
@@ -241,19 +241,19 @@
 
 | 控件 ID | 类型 | 中文标签 | 英文标签 | 默认值 | 选项 / 范围 / 联动与平台说明 | `preferences.json` 键 |
 |---|---|---|---|---|---|---|
-| `use_label_color_for_handles_and_paths` | `checkbox` | 对图层手柄和路径使用标签颜色 | Use Label Color for Layer Handles and Paths | 勾选 | — | — |
-| `use_label_color_for_related_tabs` | `checkbox` | 对相关选项卡使用标签颜色 | Use Label Color for Related Tabs | 勾选 | — | — |
+| `use_label_color_for_handles_and_paths` | `checkbox` | 对图层手柄和路径使用标签颜色 | Use Label Color for Layer Handles and Paths | 勾选 | — | `[Item Window Settings] Use Label Color For Paths and Handles` |
+| `use_label_color_for_related_tabs` | `checkbox` | 对相关选项卡使用标签颜色 | Use Label Color for Related Tabs | 勾选 | — | `[Item Window Settings] Use Label Color to colorize Tabs` |
 | `cycle_mask_colors` | `checkbox` | 循环蒙版颜色（使用标签颜色） | Cycle Mask Colors (Use Label Colors) | 勾选 | — | `[Mask Colors] Cycle Mask Label Colors` |
 | `use_contrasting_color_for_mask_path` | `checkbox` | 为蒙版路径使用对比度颜色 | Use Contrasting Color for Mask Path | 勾选 | 启用条件：`cycle_mask_colors == True` | `[Mask Colors] Use Contrasting Color For Mask Path Enabled` |
-| `use_gradients` | `checkbox` | 使用渐变色 | Use Gradients | 勾选 | — | — |
+| `use_gradients` | `checkbox` | 使用渐变色 | Use Gradients | 勾选 | — | `[Main Pref Section v2] Enable Gradients` |
 
 #### 运动路径 / Motion Path
 
 | 控件 ID | 类型 | 中文标签 | 英文标签 | 默认值 | 选项 / 范围 / 联动与平台说明 | `preferences.json` 键 |
 |---|---|---|---|---|---|---|
-| `motion_path_mode` | `radio_group` | 运动路径显示方式 | Motion Path Display Mode | 指定时长 (`No More Than (Time)`) | 没有运动路径 (No Motion Path) / 所有关键帧 (All Keyframes) / 不超过 (No More Than (Keyframes)) / 指定时长 (No More Than (Time)) | — |
-| `motion_path_max_keyframes` | `number_input` | 最大关键帧数 | Max Keyframes | `5` 个关键帧 | 范围 `1..999` 个关键帧 | — |
-| `motion_path_time_window` | `timecode_input` | 运动路径时长 | Motion Path Duration | `0:00:15:00` | — | — |
+| `motion_path_mode` | `radio_group` | 运动路径显示方式 | Motion Path Display Mode | 指定时长 (`No More Than (Time)`) | 没有运动路径 (No Motion Path) / 所有关键帧 (All Keyframes) / 不超过 (No More Than (Keyframes)) / 指定时长 (No More Than (Time)) | `[Main Pref Section v2] Pref_COMP_PATH_DISPLAY_PRE` |
+| `motion_path_max_keyframes` | `number_input` | 最大关键帧数 | Max Keyframes | `5` 个关键帧 | 范围 `1..999` 个关键帧 | `[Main Pref Section v2] Pref_COMP_PATH_DISPLAY_PRE` |
+| `motion_path_time_window` | `timecode_input` | 运动路径时长 | Motion Path Duration | `0:00:15:00` | — | `[Main Pref Section v2] Pref_COMP_PATH_DISPLAY_PRE` |
 
 ### 4.6 第 6 页：网格和参考线 (Grids & Guides) — `grids_guides`
 
@@ -372,8 +372,8 @@
 
 | 控件 ID | 类型 | 中文标签 | 英文标签 | 默认值 | 选项 / 范围 / 联动与平台说明 | `preferences.json` 键 |
 |---|---|---|---|---|---|---|
-| `still_footage_duration_mode` | `radio_group` | 静止素材初始长度 | Still Footage Initial Duration | 合成的长度 (`Length of Composition`) | 合成的长度 (Length of Composition) / 指定时长 (Fixed Duration) | — |
-| `still_footage_duration_timecode` | `timecode_input` | 静止素材时长 | Still Footage Duration | `0:00:01:00` | — | — |
+| `still_footage_duration_mode` | `radio_group` | 静止素材初始长度 | Still Footage Initial Duration | 合成的长度 (`Length of Composition`) | 合成的长度 (Length of Composition) / 指定时长 (Fixed Duration) | `[Main Pref Section v2] Pref_DEFAULT_STILL_OUT_POINT v2` |
+| `still_footage_duration_timecode` | `timecode_input` | 静止素材时长 | Still Footage Duration | `0:00:01:00` | — | `[Main Pref Section v2] Pref_DEFAULT_STILL_OUT_POINT v2` |
 
 #### 序列素材 / Sequence Footage
 
@@ -387,7 +387,7 @@
 
 | 控件 ID | 类型 | 中文标签 | 英文标签 | 默认值 | 选项 / 范围 / 联动与平台说明 | `preferences.json` 键 |
 |---|---|---|---|---|---|---|
-| `enable_hardware_accelerated_decoding` | `checkbox` | 启用硬件加速解码（需要重新启动） | Enable Hardware Accelerated Decoding (Requires Restart) | 勾选 | — | — |
+| `enable_hardware_accelerated_decoding` | `checkbox` | 启用硬件加速解码（需要重新启动） | Enable Hardware Accelerated Decoding (Requires Restart) | 勾选 | — | `[MC Prefs] Project.Prefs.EnablehHWAcceleratedDecode` |
 
 #### 自动重新加载素材 / Auto-Reload Footage
 
@@ -402,17 +402,17 @@
 | 控件 ID | 类型 | 中文标签 | 英文标签 | 默认值 | 选项 / 范围 / 联动与平台说明 | `preferences.json` 键 |
 |---|---|---|---|---|---|---|
 | `use_default_filename_and_folder` | `checkbox` | 使用默认文件名和文件夹 | Use Default File Name and Folder | 勾选 | — | `[Misc Section] Guess Default Output File Name` |
-| `preview_output_during_render_queue` | `checkbox` | 渲染队列输出期间预览输出 | Preview Output During Render Queue Output | 勾选 | — | — |
+| `preview_output_during_render_queue` | `checkbox` | 渲染队列输出期间预览输出 | Preview Output During Render Queue Output | 勾选 | — | `[MacOS Video Preview Pref Section] Video Preview During Render` |
 | `play_sound_when_render_finishes` | `checkbox` | 在渲染完成时播放声音 | Play Sound When Render Finishes | 勾选 | — | `[Misc Section] Play sound when render finishes` |
-| `enable_prores_hardware_encoding` | `checkbox` | 启用 ProRes 硬件加速编码（如果可用） | Enable Hardware Accelerated Encoding for ProRes (if available) | 不勾选 | 默认置灰（依硬件/缓存状态）；Windows 无 ProRes 硬件编码器时默认置灰；Apple Silicon macOS 上可用 | — |
+| `enable_prores_hardware_encoding` | `checkbox` | 启用 ProRes 硬件加速编码（如果可用） | Enable Hardware Accelerated Encoding for ProRes (if available) | 不勾选 | 默认置灰（依硬件/缓存状态）；Windows 无 ProRes 硬件编码器时默认置灰；Apple Silicon macOS 上可用 | `[MC Prefs] Project.Prefs.EnablehHWAcceleratedProResEncode` |
 
 #### 区段输出 / Segment Output
 
 | 控件 ID | 类型 | 中文标签 | 英文标签 | 默认值 | 选项 / 范围 / 联动与平台说明 | `preferences.json` 键 |
 |---|---|---|---|---|---|---|
-| `segment_sequences_enabled` | `checkbox` | 序列拆分为 | Segment Sequences At | 不勾选 | — | — |
+| `segment_sequences_enabled` | `checkbox` | 序列拆分为 | Segment Sequences At | 不勾选 | — | `[Main Pref Section v2] Pref_LIMIT_FILES_PER_FOLDER v2` |
 | `segment_sequences_files` | `number_input` | 序列拆分文件数 | Segment Sequences File Count | `700` 个文件 | 范围 `1..99999` 个文件 | `[Main Pref Section v2] Pref_LIMIT_FILES_PER_FOLDER v2` |
-| `segment_video_only_movies_enabled` | `checkbox` | 仅拆分视频影片为 | Segment Video-Only Movies At | 不勾选 | — | — |
+| `segment_video_only_movies_enabled` | `checkbox` | 仅拆分视频影片为 | Segment Video-Only Movies At | 不勾选 | — | `[Main Pref Section v2] Pref_LIMIT_FILESIZE_K` |
 | `segment_video_only_movies_mb` | `number_input` | 影片拆分大小 | Segment Movie Size | `1024` MB | 范围 `1..999999` MB | `[Main Pref Section v2] Pref_LIMIT_FILESIZE_K` |
 
 #### 渲染通知 / Render Notifications
@@ -455,7 +455,7 @@
 | `enable_disk_cache` | `checkbox` | 启用磁盘缓存 | Enable Disk Cache | 勾选 | — | `[Disk Cache Controls] Enabled 2` |
 | `max_disk_cache_size_gb` | `number_input` | 最大磁盘缓存大小: | Maximum Disk Cache Size: | `dynamic_10pct_volume` GB | 启用条件：`enable_disk_cache == True`；默认值按缓存盘可用空间动态计算（约 10%）；本机实测为 43 GB | `[Disk Cache Controls] Max Size 3` |
 | `choose_disk_cache_folder` | `button` | 选择文件夹... | Choose Folder... | — | 启用条件：`enable_disk_cache == True` | `[Disk Cache Controls] Folder 7` |
-| `disk_cache_folder_display` | `readonly_text` | 磁盘缓存路径 | Disk Cache Path | `<LocalAppData>/Adobe/After Effects/26.0/Disk Cache` | — | — |
+| `disk_cache_folder_display` | `readonly_text` | 磁盘缓存路径 | Disk Cache Path | `<LocalAppData>/Adobe/After Effects/26.0/Disk Cache` | — | `[Disk Cache Controls] Folder 7` |
 | `empty_disk_cache` | `button` | 清空磁盘缓存... | Empty Disk Cache... | — | — | — |
 | `enable_preview_from_disk_cache` | `checkbox` | 启用从磁盘缓存预览 | Enable Preview from Disk Cache | 勾选 | 启用条件：`enable_disk_cache == True` | `[Playback From Disk] Enabled` |
 | `enable_compressed_frames_lossless` | `checkbox` | 启用压缩帧（无损） | Enable Compressed Frames (Lossless) | 勾选 | 启用条件：`enable_disk_cache == True` | `[Disk Cache Controls] Compressed` |
@@ -464,15 +464,15 @@
 
 | 控件 ID | 类型 | 中文标签 | 英文标签 | 默认值 | 选项 / 范围 / 联动与平台说明 | `preferences.json` 键 |
 |---|---|---|---|---|---|---|
-| `media_cache_database_choose` | `button` | 数据库: 选择文件夹... | Database: Choose Folder... | `<AppData>/Adobe/Common/` | — | — |
-| `media_cache_choose` | `button` | 缓存: 选择文件夹... | Cache: Choose Folder... | `<AppData>/Adobe/Common/` | — | — |
+| `media_cache_database_choose` | `button` | 数据库: 选择文件夹... | Database: Choose Folder... | `<AppData>/Adobe/Common/` | — | `[Media Cache] DatabasePath` |
+| `media_cache_choose` | `button` | 缓存: 选择文件夹... | Cache: Choose Folder... | `<AppData>/Adobe/Common/` | — | `[Media Cache] FolderPath` |
 | `clean_database_and_cache` | `button` | 清理数据库和缓存 | Clean Database & Cache | — | — | — |
 
 #### XMP 元数据 / XMP Metadata
 
 | 控件 ID | 类型 | 中文标签 | 英文标签 | 默认值 | 选项 / 范围 / 联动与平台说明 | `preferences.json` 键 |
 |---|---|---|---|---|---|---|
-| `write_xmp_ids_on_import` | `checkbox` | 导入时将 XMP ID 写入文件 | Write XMP IDs to Files on Import | 不勾选 | — | — |
+| `write_xmp_ids_on_import` | `checkbox` | 导入时将 XMP ID 写入文件 | Write XMP IDs to Files on Import | 不勾选 | — | `[Media Cache] InsertDocIDsOnImport2` |
 | `create_layer_markers_from_xmp` | `checkbox` | 从素材 XMP 元数据创建图层标记 | Create Layer Markers from Footage XMP Metadata | 勾选 | — | `[Metadata] CreateLayerMarkersFromFootageXMP` |
 
 ### 4.13 第 13 页：内存和 CPU (Memory & CPU) — `memory_cpu`

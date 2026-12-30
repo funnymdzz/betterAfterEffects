@@ -132,7 +132,7 @@ impl CameraDrag {
                 let v = views.current;
                 (
                     Target::View(v),
-                    views.view_camera(v, size, comp.pixel_aspect),
+                    views.view_camera(v, size, comp.pixel_aspect, comp.default_camera.as_ref()),
                 )
             }
         };
@@ -312,13 +312,16 @@ impl CameraDrag {
         };
         let t = query::to_key_time(stage, path, time);
         let mut out = Vec::new();
+        let mut push = |attr: &str, from: DVec3, to: DVec3| {
+            let (from, to) = (local(from), local(to));
+            let v = crate::common::dragged_value(stage, path, attr, t, &from, to);
+            out.push(json!({"path": path, "attr": attr, "time": t, "value": v}));
+        };
         if p1 != p0 {
-            out.push(
-                json!({"path": path, "attr": "transform:position", "time": t, "value": local(p1)}),
-            );
+            push("transform:position", p0, p1);
         }
         if *two_node && t1 != t0 {
-            out.push(json!({"path": path, "attr": "transform:point_of_interest", "time": t, "value": local(t1)}));
+            push("transform:point_of_interest", t0, t1);
         }
         out
     }

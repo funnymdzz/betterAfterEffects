@@ -9,14 +9,16 @@ use winit::keyboard::KeyCode;
 /// The key standing for a numpad press, if AE's shortcuts use it. Only presses
 /// that type a character: with NumLock off (Windows) numpad 4 / 6 / 8 / 2 / 7 /
 /// 1 / 9 / 3 / . are arrows, Home, End, Page Up / Down and Delete
-/// and stay those keys.
-pub fn key(code: KeyCode, logical: &winit::keyboard::Key) -> Option<egui::Key> {
+/// and stay those keys. `insert`: whether numpad 0 can have been pressed as Insert
+/// ([`can_be_insert`]).
+pub fn key(code: KeyCode, logical: &winit::keyboard::Key, insert: bool) -> Option<egui::Key> {
     #[cfg(target_os = "macos")]
     if matches!(code, KeyCode::NumLock | KeyCode::NumpadClear) {
         return Some(egui::Key::BrowserBack);
     }
     // AE binds both Num 0 and Num Insert to the same preview transport.
-    let pad_insert = code == KeyCode::Numpad0
+    let pad_insert = insert
+        && code == KeyCode::Numpad0
         && matches!(
             logical,
             winit::keyboard::Key::Named(winit::keyboard::NamedKey::Insert)
@@ -46,6 +48,49 @@ pub fn key(code: KeyCode, logical: &winit::keyboard::Key) -> Option<egui::Key> {
         .iter()
         .find(|(n, ..)| *n == name)
         .map(|(_, k, _)| *k)
+}
+
+/// Whether an Insert with numpad 0's scan code comes from that key. Programs that read the
+/// selected text press Ctrl+Insert, Copy, for the user, and leave out that Insert has a scan
+/// code of its own: as Ctrl+numpad 0 it asked where to save the preview. The key itself says
+/// Insert with NumLock off, or while Shift is held (Windows lets go of Shift for it,
+/// [`restore_shift`]), and no program presses it with Ctrl or Shift (`sent`, [`copies`]).
+#[cfg_attr(not(windows), allow(dead_code))]
+fn can_be_insert(num_lock: bool, sent: bool, shift_up: Option<std::time::Instant>) -> bool {
+    !(num_lock || sent) || just_up(shift_up)
+}
+
+/// Whether Insert copies or pastes with these held. Without them it is the pad's where a
+/// program sends it, too: one that brings the keys of another computer.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn copies(held: egui::Modifiers) -> bool {
+    held.ctrl || held.shift
+}
+
+/// [`can_be_insert`] for the press that is being handled.
+pub fn insert_is_the_pads(_held: &Held) -> bool {
+    #[cfg(windows)]
+    {
+        use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, VK_NUMLOCK};
+        use windows::Win32::UI::Input::{
+            GetCurrentInputMessageSource, IMO_INJECTED, INPUT_MESSAGE_SOURCE,
+        };
+        let mut source = INPUT_MESSAGE_SOURCE::default();
+        // SAFETY: both only read, of the message this thread handles.
+        let (num_lock, known) = unsafe {
+            let state = GetKeyState(i32::from(VK_NUMLOCK.0));
+            (state & 1 != 0, GetCurrentInputMessageSource(&mut source))
+        };
+        let sent = known.is_ok() && source.originId == IMO_INJECTED;
+        can_be_insert(num_lock, sent && copies(_held.now), _held.shift_up)
+    }
+    #[cfg(not(windows))]
+    true
+}
+
+/// Whether Shift went up a moment ago.
+fn just_up(shift_up: Option<std::time::Instant>) -> bool {
+    shift_up.is_some_and(|t| t.elapsed() < std::time::Duration::from_millis(50))
 }
 
 /// Gives the Enter key events egui-winit added for a numpad Enter press
@@ -173,8 +218,7 @@ pub fn restore_shift(
                 | NamedKey::Delete
         )
     );
-    let just_up = shift_up.is_some_and(|t| t.elapsed() < std::time::Duration::from_millis(50));
-    if !(cfg!(windows) && numpad && navigation && just_up) {
+    if !(cfg!(windows) && numpad && navigation && just_up(shift_up)) {
         return;
     }
     for e in events.iter_mut().skip(from) {
@@ -216,6 +260,26 @@ mod tests {
         let mut events = vec![page_down()];
         restore_shift(&mut events, 0, KeyCode::PageDown, &logical, Some(now));
         assert!(!shifted(&events[0]));
+    }
+
+    /// Ctrl+Insert that a program sends with numpad 0's scan code (or none) is Copy and not
+    /// AE's Ctrl+numpad 0.
+    #[test]
+    fn a_sent_insert_is_not_the_numpads() {
+        use winit::keyboard::{Key, NamedKey};
+        let insert = Key::Named(NamedKey::Insert);
+        let pressed = |insert_can, key: &Key| super::key(KeyCode::Numpad0, key, insert_can);
+        assert_eq!(pressed(false, &insert), None);
+        let pad = pressed(true, &insert);
+        assert!(pad.is_some());
+        assert_eq!(pressed(false, &Key::Character("0".into())), pad);
+        let now = std::time::Instant::now();
+        let long_ago = now.checked_sub(std::time::Duration::from_secs(1));
+        assert!(!can_be_insert(true, false, None) && !can_be_insert(true, false, long_ago));
+        assert!(!can_be_insert(false, true, None));
+        assert!(can_be_insert(true, false, Some(now)) && can_be_insert(false, false, None));
+        assert!(copies(egui::Modifiers::CTRL) && copies(egui::Modifiers::SHIFT));
+        assert!(!copies(egui::Modifiers::NONE) && !copies(egui::Modifiers::ALT));
     }
 
     /// The numpad Enter keeps Enter as its key (text fields, dialogs) and gets
@@ -305,7 +369,7 @@ mod tests {
     #[test]
     fn numpad_presses_become_their_own_keys() {
         let ch = |c: &str| winit::keyboard::Key::Character(c.into());
-        let pad1 = key(KeyCode::Numpad1, &ch("1")).unwrap();
+        let pad1 = key(KeyCode::Numpad1, &ch("1"), true).unwrap();
         assert_eq!(bae_ui::Chord::parse("Pad1").unwrap().key, pad1);
         let mut events = vec![
             egui::Event::Key {
@@ -324,16 +388,16 @@ mod tests {
             events[1],
             egui::Event::Key { key, modifiers, .. } if key == pad1 && modifiers.alt
         ));
-        assert!(key(KeyCode::Digit1, &ch("1")).is_none());
+        assert!(key(KeyCode::Digit1, &ch("1"), true).is_none());
         let insert = winit::keyboard::Key::Named(winit::keyboard::NamedKey::Insert);
         assert_eq!(
-            key(KeyCode::Numpad0, &insert),
-            key(KeyCode::Numpad0, &ch("0"))
+            key(KeyCode::Numpad0, &insert, true),
+            key(KeyCode::Numpad0, &ch("0"), true)
         );
-        assert!(key(KeyCode::Digit0, &ch("0")).is_none());
-        assert!(key(KeyCode::NumpadMultiply, &ch("*")).is_some());
+        assert!(key(KeyCode::Digit0, &ch("0"), true).is_none());
+        assert!(key(KeyCode::NumpadMultiply, &ch("*"), true).is_some());
         // NumLock off: numpad 4 is the left arrow, not Pad4.
         let left = winit::keyboard::Key::Named(winit::keyboard::NamedKey::ArrowLeft);
-        assert!(key(KeyCode::Numpad4, &left).is_none());
+        assert!(key(KeyCode::Numpad4, &left, true).is_none());
     }
 }

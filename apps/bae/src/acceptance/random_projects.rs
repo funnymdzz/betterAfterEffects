@@ -71,7 +71,7 @@ impl Maker {
             let dirs = bae_platform::AppDirs::resolve().unwrap();
             gui.app.insert_resource(dirs);
             assert!(bae_aex::runner_exe().is_some(), "no bae-aex-runner");
-            bae_aex::load_installed(&mut gui.app, true);
+            bae_aex::load_installed(&mut gui.app, bae_aex::Reading::First);
         }
         let all = gui.app.get_registry::<dyn bae_render::Effect>().unwrap();
         let defs: Vec<_> = (all.snapshot().iter())

@@ -148,7 +148,7 @@
       "zh": "<格式> 序列（未选中时显示“序列不可用”）",
       "en": "[Format] Sequence (displays 'Sequence' disabled when unavailable)",
       "defaultValue": false,
-      "enableRuleZh": "位于“序列选项:”分组；未选中图像文件或所选格式不支持序列时显示“序列不可用”并置灰；选中带编号的静帧图像时自动勾选并显示具体格式（如“PNG 序列”）。"
+      "enableRuleZh": "位于“序列选项:”分组；未选中图像文件或所选格式不支持序列时显示“序列不可用”并置灰；选中静帧图像时显示具体格式（如“PNG 序列”）；只选了一张、而且旁边有编号相邻的（前一张或后一张）时自动勾选，选了几张、只有这一张、编号不相邻时不勾选（AE 26.0x67 实测）。"
     },
     {
       "id": "force_alphabetical_order",

@@ -37,6 +37,8 @@ struct Shared {
     index: OnceLock<Weak<Index>>,
     /// Asked for before the others ([`PendingRegistrations::first`]).
     first: Mutex<VecDeque<String>>,
+    /// [`PendingRegistrations::settled`].
+    settled: OnceLock<()>,
 }
 
 /// Shared by project readers. Only the scanner keeps the index alive.
@@ -46,6 +48,7 @@ pub struct PendingRegistrations(Arc<Shared>);
 /// The scanner publishes the names once, then runs the jobs in discovery order.
 pub struct Registering {
     pending: PendingRegistrations,
+    as_asked: bool,
 }
 
 /// The app's own ([`PendingRegistrations::publish`]).
@@ -66,7 +69,11 @@ impl PendingRegistrations {
     /// Create the reader and scanner before spawning the worker.
     pub fn start() -> (Self, Registering) {
         let pending = Self(Arc::default());
-        (pending.clone(), Registering { pending })
+        let registering = Registering {
+            pending: pending.clone(),
+            as_asked: false,
+        };
+        (pending, registering)
     }
 
     /// Off the UI thread. Wait for discovery, then run or join only this job.
@@ -89,6 +96,12 @@ impl PendingRegistrations {
         }
     }
 
+    /// Off the UI thread. Waits until all are there but those that take long for nothing
+    /// ([`Registering::settles`]), which go on.
+    pub fn settled(&self) {
+        self.0.settled.wait();
+    }
+
     fn next_wanted(&self, index: &Index) -> Option<Arc<Job>> {
         let mut first = self.0.first.lock().unwrap_or_else(PoisonError::into_inner);
         std::iter::from_fn(|| first.pop_front()).find_map(|name| index.get(&name).cloned())
@@ -96,6 +109,27 @@ impl PendingRegistrations {
 }
 
 impl Registering {
+    /// Of what is not known from an earlier time only that is run which somebody asks for:
+    /// for a command that needs a few, and not the whole list.
+    pub fn as_asked(mut self) -> Self {
+        self.as_asked = true;
+        self
+    }
+
+    /// [`Self::as_asked`] was said.
+    pub fn is_as_asked(&self) -> bool {
+        self.as_asked
+    }
+
+    /// To be called once nobody needs to wait for what is left
+    /// ([`PendingRegistrations::settled`]). Not called, that is so at the end.
+    pub fn settles(&self) -> impl Fn() + Send + Sync + 'static {
+        let shared = self.pending.0.clone();
+        move || {
+            let _ = shared.settled.set(());
+        }
+    }
+
     /// Names from the same source share one job, even when requested concurrently.
     pub fn run<F>(self, entries: impl IntoIterator<Item = (Vec<String>, F)>)
     where
@@ -185,6 +219,7 @@ impl Drop for Registering {
     fn drop(&mut self) {
         // A failed spawn or discovery must also release readers.
         let _ = self.pending.0.index.set(Weak::new());
+        let _ = self.pending.0.settled.set(());
     }
 }
 
@@ -328,10 +363,44 @@ mod tests {
         scanner.run_paced(entries, 2, workers, |_| false);
     }
 
+    /// Who waits for all goes on once the scanner says that the rest takes long for nothing;
+    /// without that at the end.
+    #[test]
+    fn what_takes_long_is_not_waited_for() {
+        for says in [true, false] {
+            let (pending, scanner) = PendingRegistrations::start();
+            let settles = scanner.settles();
+            let (go_on, waits) = mpsc::channel::<()>();
+            let scan = std::thread::spawn(move || {
+                let long = move || {
+                    if says {
+                        settles();
+                    }
+                    let _ = waits.recv_timeout(Duration::from_secs(5));
+                };
+                scanner.run([(vec!["long".to_owned()], long)]);
+            });
+            let (settled, is_settled) = mpsc::channel();
+            std::thread::spawn(move || {
+                pending.settled();
+                settled.send(()).unwrap();
+            });
+            let early = is_settled.recv_timeout(Duration::from_millis(match says {
+                true => 5000,
+                false => 200,
+            }));
+            assert_eq!(early.is_ok(), says);
+            go_on.send(()).unwrap();
+            scan.join().unwrap();
+            assert!(says || is_settled.recv_timeout(Duration::from_secs(5)).is_ok());
+        }
+    }
+
     #[test]
     fn failed_discovery_releases_readers() {
         let (pending, scanner) = PendingRegistrations::start();
         drop(scanner);
         pending.resolve("missing");
+        pending.settled();
     }
 }

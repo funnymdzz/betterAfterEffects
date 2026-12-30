@@ -69,6 +69,10 @@ pub struct PageConstants {
     pub pid: u32,
     pub exec_path: String,
     pub cwd: String,
+    /// The system's curl, which the stand-ins of `http` and `https` fetch with, and the option with
+    /// which it goes on where nobody can say whether a certificate was taken back.
+    pub curl: String,
+    pub curl_without_answer: Option<&'static str>,
 }
 
 /// The script to run in the page before its own scripts.
@@ -95,6 +99,8 @@ pub fn bootstrap(page: &PageConstants) -> String {
         "pid": page.pid,
         "execPath": page.exec_path,
         "cwd": page.cwd,
+        "curl": page.curl,
+        "curlWithoutAnswer": page.curl_without_answer,
     })
     .to_string();
     let [bridge, cep, node] = scripts();
@@ -378,6 +384,8 @@ mod tests {
             pid: 7,
             exec_path: "/Applications/BAE.app/Contents/MacOS/bae".into(),
             cwd: "/".into(),
+            curl: "/usr/bin/curl".into(),
+            curl_without_answer: None,
         };
         let script = bootstrap(&page);
         assert!(!script.contains("BAE_CONSTANTS"));

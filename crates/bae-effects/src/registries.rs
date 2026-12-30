@@ -140,6 +140,16 @@ impl bae_anim::EffectParams for ParamNames {
         matches!(kind, Some(ParamKind::Slider { integer: true, .. }))
     }
 
+    fn layers(&self, match_name: &str) -> Vec<(u32, bool)> {
+        let Some(def) = self.0.def(match_name) else {
+            return Vec::new();
+        };
+        (def.params.iter())
+            .filter(|p| matches!(p.kind, ParamKind::Layer))
+            .map(|p| (p.id, p.flags.default_ref == bae_model::effect::OWN_LAYER))
+            .collect()
+    }
+
     fn shares(&self, match_name: &str) -> Vec<(u32, [f64; 2])> {
         let Some(def) = self.0.def(match_name) else {
             return Vec::new();

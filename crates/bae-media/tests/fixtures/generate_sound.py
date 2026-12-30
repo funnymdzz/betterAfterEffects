@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Writes the sounds of `tests/low_rate_sound.rs` (#2555) into `sound/`.
+"""Writes the sounds of `tests/low_rate_sound.rs` (#2555) and `src/mix/joins.rs`
+into `sound/`.
 
 1.5 s at 44.1 kHz: 1 kHz on the left, 3 kHz on the right, at 0.1, and at 0.5
 from 1.0 s to 1.2 s. Needs ffmpeg on a Mac (`aac_at` is the system's encoder,
@@ -46,3 +47,12 @@ said_first("v2.m4a", "he-aac-v2-said.m4a", 29, 1)
 ffmpeg("-i", str(OUT / "v2.m4a"), "-c", "copy", "-f", "adts", "he-aac-v2.aac")
 (OUT / "v2.m4a").unlink()
 ffmpeg(*tone, "-c:a", "libmp3lame", "-b:a", "32k", "tone.mp3")
+
+# 700 Hz at 0.25, for what is read in parts to be joined.
+for rate, bits in [(44100, "48k"), (22050, "32k"), (96000, "96k")]:
+    sine = ["-f", "lavfi", "-i", f"aevalsrc=0.25*sin(2*PI*700*t):s={rate}:d=2.4"]
+    if rate <= 48000:
+        ffmpeg(*sine, "-c:a", "libmp3lame", "-b:a", bits, f"sine-{rate}.mp3")
+    # (ffmpeg's own encoder begins the low rates twice as loud; the system's has no 96 kHz.)
+    encoder = "aac_at" if rate <= 48000 else "aac"
+    ffmpeg(*sine, "-c:a", encoder, "-b:a", bits, f"sine-{rate}.m4a")

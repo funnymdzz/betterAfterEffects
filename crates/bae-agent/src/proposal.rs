@@ -7,7 +7,8 @@
 //!   An attribute someone changed after the agent proposed it keeps their value:
 //!   the proposed opinion is set aside ([`bae_model::proposal_meta`]) and
 //!   listed, and `proposal.use_proposed` writes it after all.
-//! - `proposal.reject` deletes them from the proposal layer.
+//! - `proposal.reject` deletes them from the proposal layer, except where a
+//!   person has made or changed something, or uses it ([`crate::stays`]).
 //!
 //! Both are ordinary undoable commands. [`proposals`] lists what each agent layer
 //! changes, for the review UI.
@@ -20,6 +21,8 @@ use bae_model::{
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
+
+use crate::stays::what_stays;
 
 /// Register `proposal.accept`, `proposal.reject` and `proposal.use_proposed`.
 pub fn register(r: &mut CommandRegistry) {
@@ -185,9 +188,10 @@ fn set_aside(
     else {
         return Ok(());
     };
+    let whole = tx.stage().made_whole(proposal, path, attr);
     let kept = Kept {
         into: into.clone(),
-        spec,
+        spec: whole.unwrap_or(spec),
     };
     tx.apply_to(
         proposal,
@@ -343,18 +347,24 @@ impl Command for RejectProposal {
     type Output = ProposalOutput;
     const ID: &'static str = "proposal.reject";
     const TITLE: &'static str = "Reject Proposal";
-    const DESCRIPTION: &'static str = "Reject an agent's proposed changes: delete them from its proposal sublayer (agent/<name>). Rejects everything, one prim subtree, or one attribute.";
+    const DESCRIPTION: &'static str = "Reject an agent's proposed changes: delete them from its proposal sublayer (agent/<name>). Rejects everything, one prim subtree, or one attribute. Comps, layers and footage of it in which a person made or changed something, or which something of theirs uses, stay.";
 
     fn run(
         &self,
         tx: &mut Transaction<'_>,
         p: Self::Params,
     ) -> Result<ProposalOutput, CommandError> {
+        proposal_layer(tx.stage(), &p.sublayer)?;
+        // Where a person has made or changed something, and what they use, stays.
+        let scope = p.path.as_ref();
+        let whole = p.attr.is_none();
+        let stays = whole.then(|| what_stays(tx.stage(), &p.sublayer, scope));
+        let stays = stays.unwrap_or_default();
+        stays.keep(tx, &p.sublayer)?;
         let layer = proposal_layer(tx.stage(), &p.sublayer)?;
         // Prims the proposal made: once rejected they are gone, and so must
-        // be what people's edits left on them in other sublayers (a user who
-        // edited a proposed layer took those attributes over into theirs).
-        let made: Vec<PrimPath> = match (&p.path, &p.attr) {
+        // be what people's edits left on them in other sublayers.
+        let mut made: Vec<PrimPath> = match (&p.path, &p.attr) {
             (_, Some(_)) => Vec::new(),
             (scope, None) => layer
                 .ordered_paths(scope.as_ref())
@@ -366,7 +376,17 @@ impl Command for RejectProposal {
                 })
                 .collect(),
         };
-        let out = reject(tx, &p)?;
+        let left = layer.ordered_paths(scope);
+        let mut left = left.iter().filter_map(|path| layer.spec(path));
+        let out = if stays.is_empty() || left.any(|spec| !spec.says_nothing()) {
+            reject(tx, &p)?
+        } else {
+            ProposalOutput {
+                prims: Vec::new(),
+                kept: Vec::new(),
+            }
+        };
+        made.retain(|path| !tx.stage().has_prim(path));
         remove_left_overrides(tx, &p.sublayer, &made)?;
         for prefix in [COVER, KEPT] {
             forget(tx, &p.sublayer, prefix, p.path.as_ref(), p.attr.as_deref())?;
@@ -796,10 +816,10 @@ mod tests {
     }
 
     /// The agent made a layer; the user edited it (taking that attribute
-    /// over into root); rejecting the proposal removes the layer and what the
-    /// user's edit left on it. Undo brings both back.
+    /// over into root); rejecting the proposal leaves the layer, which is the
+    /// user's now. Undo makes it the agent's again.
     #[test]
-    fn rejecting_a_made_layer_removes_what_the_user_left_on_it() {
+    fn rejecting_leaves_a_made_layer_the_user_edited() {
         let (mut ws, user) = setup();
         let reg = &ws.registry;
         let stage = &mut ws.project.stage;
@@ -833,18 +853,18 @@ mod tests {
             json!({"sublayer": "agent/claude"}),
         )
         .unwrap();
-        assert!(!stage.has_prim(&title));
-        assert!(
-            !stage.sublayer(&root).unwrap().has_spec(&title),
-            "no override left"
+        assert!(stage.has_prim(&title));
+        assert_eq!(
+            stage.prim(&title).unwrap().value("opacity"),
+            Some(&Value::Float(80.0))
         );
-        assert!(
-            stage
-                .sublayer(&root)
-                .unwrap()
-                .has_spec(&PrimPath::new("/comp").unwrap())
-        );
+        let made_by = |stage: &Stage, id: &SublayerId| {
+            let spec = stage.sublayer(id).unwrap().spec(&title);
+            spec.is_some_and(|s| s.specifier == Specifier::Def)
+        };
+        assert!(made_by(stage, &root) && !made_by(stage, &agent()));
         stage.undo(&user).unwrap();
+        assert!(!made_by(stage, &root) && made_by(stage, &agent()));
         assert!(stage.has_prim(&title));
         assert_eq!(
             stage.prim(&title).unwrap().value("opacity"),

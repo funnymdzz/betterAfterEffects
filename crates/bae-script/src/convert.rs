@@ -29,7 +29,9 @@ pub fn to_js(v: &Value) -> Json {
             "outTangents": b.out_tangents,
             "closed": b.closed,
             "featherSegLocs": b.feather.iter().map(|f| f.segment).collect::<Vec<_>>(),
-            "featherRelSegLocs": b.feather.iter().map(|f| f.t).collect::<Vec<_>>(),
+            "featherRelSegLocs": b.feather.iter()
+                .map(|f| b.part_of_segment(f.segment, f.t))
+                .collect::<Vec<_>>(),
             // Inner points have a negative radius (AE).
             "featherRadii": b.feather.iter()
                 .map(|f| if f.inner { -f.radius } else { f.radius }).collect::<Vec<_>>(),
@@ -351,16 +353,28 @@ pub fn zero_of(ty: ValueType) -> Option<Value> {
 
 fn numbers(js: &Json) -> Option<Vec<f64>> {
     match js {
-        Json::Array(a) => a.iter().map(Json::as_f64).collect(),
+        Json::Array(a) => a
+            .iter()
+            .map(|v| v.as_f64().or_else(|| written_number(v)))
+            .collect(),
         Json::Number(n) => n.as_f64().map(|f| vec![f]),
         _ => None,
     }
 }
 
+/// Text that is a number.
+fn written_number(js: &Json) -> Option<f64> {
+    let n = js.as_str()?.trim().parse::<f64>().ok()?;
+    n.is_finite().then_some(n)
+}
+
+/// What AE takes for one number: also `true`, nothing, text and a list of one.
 fn number(js: &Json) -> Option<f64> {
     match js {
+        Json::Null => Some(0.0),
         Json::Bool(b) => Some(f64::from(u8::from(*b))),
-        Json::Array(a) if a.len() == 1 => a[0].as_f64(),
+        Json::Array(a) if a.len() < 2 => a.first().map_or(Some(0.0), number),
+        Json::String(_) => written_number(js),
         _ => js.as_f64(),
     }
 }
@@ -391,17 +405,18 @@ pub fn from_js(template: Option<&Value>, js: &Json) -> Result<Value, String> {
         Some(Value::Enum(_)) => Value::Enum(text()?),
         Some(Value::Time(_)) => Value::Time(Time::from_seconds(num()?)),
         Some(Value::Vec2(_)) => match nums()?.as_slice() {
-            [x, y, ..] => Value::Vec2([*x, *y]),
+            [x, y] => Value::Vec2([*x, *y]),
             _ => return Err(expected("[x, y]", js)),
         },
-        Some(Value::Vec3(old)) => match nums()?.as_slice() {
-            [x, y] => Value::Vec3([*x, *y, old[2]]),
-            [x, y, z, ..] => Value::Vec3([*x, *y, *z]),
+        // (What is not given is 0, and a color covers, whatever there was: AE 26.2.1.)
+        Some(Value::Vec3(_)) => match nums()?.as_slice() {
+            [x, y] => Value::Vec3([*x, *y, 0.0]),
+            [x, y, z] => Value::Vec3([*x, *y, *z]),
             _ => return Err(expected("[x, y, z]", js)),
         },
-        Some(Value::Color(old)) => match nums()?.as_slice() {
-            [r, g, b] => Value::Color([*r, *g, *b, old[3]]),
-            [r, g, b, a, ..] => Value::Color([*r, *g, *b, *a]),
+        Some(Value::Color(_)) => match nums()?.as_slice() {
+            [r, g, b] => Value::Color([*r, *g, *b, 1.0]),
+            [r, g, b, a] => Value::Color([*r, *g, *b, *a]),
             _ => return Err(expected("[r, g, b, a]", js)),
         },
         Some(Value::FloatList(_)) => Value::FloatList(nums()?),
@@ -443,16 +458,19 @@ pub fn from_js(template: Option<&Value>, js: &Json) -> Result<Value, String> {
                 }
                 Ok(values)
             };
-            Value::Bezier(
-                BezierPath {
-                    in_tangents: tangents("inTangents")?,
-                    out_tangents: tangents("outTangents")?,
-                    closed: js.get("closed").and_then(Json::as_bool).unwrap_or(true),
-                    feather: feather_from_js(js, vertices.len())?,
-                    vertices,
-                }
-                .into(),
-            )
+            let mut path = BezierPath {
+                in_tangents: tangents("inTangents")?,
+                out_tangents: tangents("outTangents")?,
+                closed: js.get("closed").and_then(Json::as_bool).unwrap_or(true),
+                feather: Vec::new(),
+                vertices,
+            };
+            let mut feather = feather_from_js(js, path.vertices.len())?;
+            for f in &mut feather {
+                f.t = path.t_at_part(f.segment, f.t);
+            }
+            path.feather = feather;
+            Value::Bezier(path.into())
         }
         Some(Value::FrameRate(_) | Value::Bytes(_)) => {
             return Err("this property cannot be set from a script".into());
@@ -521,9 +539,9 @@ mod tests {
     #[test]
     fn round_trips_in_ae_units() {
         let v = from_js(Some(&Value::Vec3([0.0, 0.0, 5.0])), &json!([10, 20])).unwrap();
-        assert_eq!(v, Value::Vec3([10.0, 20.0, 5.0]));
+        assert_eq!(v, Value::Vec3([10.0, 20.0, 0.0]));
         let c = from_js(Some(&Value::Color([0.0, 0.0, 0.0, 0.5])), &json!([1, 0, 0])).unwrap();
-        assert_eq!(c, Value::Color([1.0, 0.0, 0.0, 0.5]));
+        assert_eq!(c, Value::Color([1.0, 0.0, 0.0, 1.0]));
         assert_eq!(
             from_js(Some(&Value::Int(0)), &json!(2.6)).unwrap(),
             Value::Int(3)

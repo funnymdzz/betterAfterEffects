@@ -13,6 +13,10 @@ use std::collections::BTreeMap;
 use std::io::{Read, Seek, SeekFrom};
 
 use parking_lot::Mutex;
+use symphonia::core::codecs::audio::AudioCodecParameters;
+use symphonia::core::formats::FormatReader;
+
+mod bare;
 
 use crate::meta::AudioInfo;
 use crate::source::MediaError;
@@ -42,6 +46,42 @@ pub(crate) fn footage_with_sound<'a>(
 pub fn imported_from(asset: &bae_model::PrimView<'_>) -> Option<std::path::PathBuf> {
     let original = asset.value("file:original")?.as_str()?;
     Some(bae_model::asset::known(original).as_ref().into())
+}
+
+/// The sound of a movie that nothing here reads: it is silent.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct UnreadSound {
+    /// What people call its codec; empty where that is not known.
+    pub kind: &'static str,
+    /// The decoder component, which is not there, reads it.
+    pub needs_component: bool,
+}
+
+/// The sound of the movie `path`, which has one, if nothing on this computer reads it. It is
+/// opened for that, and closed again.
+pub fn unread_sound(path: &std::path::Path) -> Option<UnreadSound> {
+    use symphonia::core::codecs::audio::well_known as id;
+    use symphonia::core::formats::TrackType;
+    match FileAudio::open(path) {
+        // (Another program has it: that passes.)
+        Ok(_) | Err(MediaError::Io { .. }) => return None,
+        Err(_) => {}
+    }
+    let format = open_format(path).ok();
+    let track = (format.as_ref()).and_then(|f| f.default_track(TrackType::Audio));
+    let params = track.and_then(|t| t.codec_params.as_ref()?.audio());
+    let kind = match params.map(|p| p.codec) {
+        Some(id::CODEC_ID_AC3) => "Dolby Digital (AC-3)",
+        Some(id::CODEC_ID_EAC3) => "Dolby Digital Plus (E-AC-3)",
+        Some(id::CODEC_ID_ALAC) => "Apple Lossless (ALAC)",
+        Some(id::CODEC_ID_OPUS) => "Opus",
+        _ => "",
+    };
+    Some(UnreadSound {
+        kind,
+        // (These it was tried with; of others nobody knows.)
+        needs_component: !kind.is_empty() && !crate::component::installed(),
+    })
 }
 
 /// Decoded audio: interleaved 32-bit float samples in `-1..=1`.
@@ -171,7 +211,8 @@ pub fn probe(path: &std::path::Path) -> Vec<AudioInfo> {
         .iter()
         .filter_map(|track| {
             let params = track.codec_params.as_ref()?.audio()?;
-            Some(stream_info(track, params))
+            let params = in_the_right_order(path, &*format, params);
+            Some(stream_info(track, &params))
         })
         .enumerate()
         .map(|(i, mut info)| {
@@ -305,9 +346,7 @@ impl symphonia::core::io::MediaSource for PastTags {
     }
 }
 
-fn open_format(
-    path: &std::path::Path,
-) -> Result<Box<dyn symphonia::core::formats::FormatReader>, MediaError> {
+fn open_format(path: &std::path::Path) -> Result<Box<dyn FormatReader>, MediaError> {
     use symphonia::core::formats::FormatOptions;
     use symphonia::core::formats::probe::Hint;
     use symphonia::core::io::MediaSourceStream;
@@ -350,9 +389,31 @@ fn open_format(
         .map_err(|e| MediaError::decode(path, e))
 }
 
+/// Symphonia takes the 24 and 32 bit sound of a QuickTime movie for one with the low byte first
+/// whatever the file says: read so, it is noise.
+fn in_the_right_order(
+    path: &std::path::Path,
+    format: &dyn FormatReader,
+    params: &AudioCodecParameters,
+) -> AudioCodecParameters {
+    use symphonia::core::codecs::audio::well_known as id;
+    let mut params = params.clone();
+    let high_first = match params.codec {
+        id::CODEC_ID_PCM_S24LE => id::CODEC_ID_PCM_S24BE,
+        id::CODEC_ID_PCM_S32LE => id::CODEC_ID_PCM_S32BE,
+        id::CODEC_ID_PCM_F32LE => id::CODEC_ID_PCM_F32BE,
+        id::CODEC_ID_PCM_F64LE => id::CODEC_ID_PCM_F64BE,
+        _ => return params,
+    };
+    if format.format_info().short_name == "isomp4" && crate::mp4::high_byte_first(path) {
+        params.codec = high_first;
+    }
+    params
+}
+
 fn stream_info(
     track: &symphonia::core::formats::Track,
-    params: &symphonia::core::codecs::audio::AudioCodecParameters,
+    params: &AudioCodecParameters,
 ) -> AudioInfo {
     let sample_rate = params.sample_rate.unwrap_or(0);
     let codec = symphonia::default::get_codecs()
@@ -412,15 +473,20 @@ impl FileAudio {
     /// Opens the first audio stream, retaining a streaming decoder for seeks.
     pub fn open(path: &std::path::Path) -> Result<Self, MediaError> {
         let native = match NativeAudio::open(path) {
-            Ok(reader) if !reader.may_be_half() => {
+            Ok(reader) if !reader.may_be_half() && !reader.searched => {
                 let backend = Reader::Native(Box::new(reader));
                 return Ok(Self { backend });
             }
             Err(error @ MediaError::Io { .. }) => return Err(error),
             native => native,
         };
-        let core = native.as_ref().ok().map(NativeAudio::core_rate);
-        let backend = match crate::system_sound::SystemSound::open(path, core) {
+        let core = native.as_ref().ok().filter(|reader| !reader.searched);
+        let core = core.map(NativeAudio::core_rate);
+        let system = match bare::is_for_the_system(path) {
+            true => crate::system_sound::SystemSound::open(path, core),
+            false => Err(MediaError::decode(path, "not a known kind of file")),
+        };
+        let backend = match system {
             Ok(reader) => Reader::System(Box::new(reader)),
             Err(system) => {
                 tracing::debug!(%system, path = %path.display(), "no system decoder for this sound");
@@ -428,8 +494,12 @@ impl FileAudio {
                     .then(|| crate::component::Sound::open(path));
                 match (component, native) {
                     (Some(Ok(reader)), _) => Reader::Component(Box::new(reader)),
-                    (_, Ok(reader)) => Reader::Native(Box::new(reader)),
+                    // What was found by chance is not sound, but noise: rather none.
+                    (_, Ok(reader)) if !reader.searched => Reader::Native(Box::new(reader)),
                     (Some(Err(error)), _) | (None, Err(error)) => return Err(error),
+                    (None, Ok(_)) => {
+                        return Err(MediaError::decode(path, "no sound that can be read"));
+                    }
                 }
             }
         };
@@ -474,7 +544,7 @@ impl AudioSource for FileAudio {
 struct NativeAudio {
     path: std::path::PathBuf,
     info: AudioInfo,
-    format: Box<dyn symphonia::core::formats::FormatReader>,
+    format: Box<dyn FormatReader>,
     decoder: Box<dyn symphonia::core::codecs::audio::AudioDecoder>,
     track_id: u32,
     time_base: Option<symphonia::core::units::TimeBase>,
@@ -485,6 +555,8 @@ struct NativeAudio {
     at_end: bool,
     /// Encoder delay to drop (decoded frame `priming` is frame `delay`).
     priming: u64,
+    /// Not what it seems ([`bare`]): nothing to listen to.
+    searched: bool,
     /// Silence before the sound, which begins later than the picture.
     delay: u64,
 }
@@ -521,7 +593,8 @@ impl NativeAudio {
             .as_ref()
             .and_then(|p| p.audio())
             .ok_or_else(|| MediaError::decode(path, "no audio parameters"))?;
-        let info = stream_info(track, params);
+        let params = in_the_right_order(path, &*format, params);
+        let info = stream_info(track, &params);
         if info.sample_rate == 0 || info.channels == 0 {
             return Err(MediaError::decode(
                 path,
@@ -529,14 +602,16 @@ impl NativeAudio {
             ));
         }
         let decoder = symphonia::default::get_codecs()
-            .make_audio_decoder(params, &AudioDecoderOptions::default())
+            .make_audio_decoder(&params, &AudioDecoderOptions::default())
             .map_err(|e| MediaError::decode(path, e))?;
         let (track_id, time_base) = (track.id, track.time_base);
         let mut info = info;
         info.frame_count = counted(path, &info).or(info.frame_count);
         // A stream of AAC says nothing of it: its first packet is only there to
         // begin with (AE leaves it out too).
-        let stream = format.format_info().short_name == "aac";
+        let kind = format.format_info().short_name;
+        let stream = kind == "aac";
+        let searched = !bare::is_what_it_seems(path, kind);
         let trim = mp4_trim(path, info.sample_rate).unwrap_or(crate::mp4::AudioTrim {
             priming: if stream { AAC_PACKET } else { 0 },
             ..Default::default()
@@ -547,6 +622,7 @@ impl NativeAudio {
             info,
             format,
             decoder,
+            searched,
             track_id,
             time_base,
             window: Vec::new(),
@@ -833,6 +909,27 @@ mod tests {
                 Time::from_flicks(Time::FLICKS_PER_SECOND)
             );
         }
+    }
+
+    /// What a movie's sound is that cannot be read here: with the system's decoder, or the
+    /// component, there is nothing to say of it.
+    #[test]
+    fn a_sound_nobody_reads_is_called_by_its_name() {
+        let file = |name: &str| {
+            let folder = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
+            folder.join(name)
+        };
+        assert_eq!(unread_sound(&file("late-sound.mp4")), None);
+        assert_eq!(unread_sound(&file("not there.mp4")), None);
+        let dolby = file("ac3.mp4");
+        let said = unread_sound(&dolby);
+        println!("AC-3 here: {said:?}");
+        let expected = UnreadSound {
+            kind: "Dolby Digital (AC-3)",
+            needs_component: !crate::component::installed(),
+        };
+        let read = FileAudio::open(&dolby).is_ok();
+        assert_eq!(said, (!read).then_some(expected));
     }
 
     #[test]

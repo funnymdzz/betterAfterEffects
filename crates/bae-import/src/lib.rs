@@ -7,7 +7,7 @@ mod drawings;
 pub mod photoshop;
 pub mod xmp;
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 
@@ -18,7 +18,7 @@ use bae_model::{ColdSort as _, Time};
 use bae_motion::ImportFile;
 use bae_prefs::Preferences;
 
-pub use drawings::ZH;
+pub use drawings::{ZH, become_layer, stay_layer};
 
 pub fn formats() -> &'static MediaFormats {
     static FORMATS: OnceLock<MediaFormats> = OnceLock::new();
@@ -32,14 +32,18 @@ pub struct Probed {
     pub files: Vec<ImportFile>,
     pub photoshop: Vec<(PathBuf, Option<String>)>,
     pub failed: Vec<String>,
-    /// Some of `failed` can be read once the decoder of the system is installed.
-    pub needs_decoder: bool,
+    /// The names of those of `failed` that can be read once the decoder component is
+    /// installed.
+    pub need_decoder: Vec<String>,
     /// What is to be said of the others.
     pub notices: Vec<String>,
     /// Sequences whose frames are to be looked at one by one.
     pub sequences_to_verify: Vec<(PathBuf, String, SequenceMode)>,
     /// Indexes of `files` whose alpha the file does not label ([`settle_unlabeled`]).
     pub unlabeled: Vec<usize>,
+    /// The layers of the Illustrator and PDF files among `files`, by path: their names from
+    /// the lowest up ([`stay_layer`]).
+    pub art_layers: HashMap<String, Vec<String>>,
 }
 
 /// AE's name for a sequence item ([`bae_model::asset::sequence_name`]).
@@ -53,10 +57,21 @@ pub fn is_photoshop(path: &Path) -> bool {
         .is_some_and(|e| e.eq_ignore_ascii_case("psd") || e.eq_ignore_ascii_case("psb"))
 }
 
+const VECTOR: [&str; 2] = ["ai", "pdf"];
+
 /// Illustrator and PDF files, imported as vector footage.
 pub fn is_vector(path: &Path) -> bool {
     path.extension()
-        .is_some_and(|e| e.eq_ignore_ascii_case("ai") || e.eq_ignore_ascii_case("pdf"))
+        .is_some_and(|e| VECTOR.iter().any(|known| e.eq_ignore_ascii_case(known)))
+}
+
+/// The extensions of the files [`probe_file`] reads that [`formats`] do not name (nor
+/// [`bae_media::audio::AUDIO_EXTENSIONS`]): 3D models, data, drawings.
+pub fn other_extensions() -> impl Iterator<Item = &'static str> {
+    let data = bae_model::data::DataFormat::ALL.map(|format| format.token());
+    (bae_render::model::EXTENSIONS.into_iter())
+        .chain(data)
+        .chain(VECTOR)
 }
 
 pub fn file_name(path: &Path) -> String {
@@ -283,6 +298,8 @@ pub fn probe_file(
         let [w, h] = page.size;
         let notice = drawings::notice(&file_name(path), &page.lacks);
         out.notices.extend(notice);
+        out.art_layers
+            .insert(path.to_string_lossy().into_owned(), page.layers);
         let mut attrs = std::collections::BTreeMap::new();
         attrs.insert("kind".to_owned(), bae_model::Value::Enum("vector".into()));
         // AE rounds the artboard up to whole pixels.
@@ -337,13 +354,18 @@ pub fn probe_file(
             let name = match &info.sequence {
                 Some(seq) => {
                     let part = defaults.sequence_range.is_some();
-                    let name = match part {
-                        true => bae_model::asset::sequence_name(
+                    let first = info.path.to_string_lossy();
+                    let folder = (sequence == SequenceMode::Alphabetical)
+                        .then(|| bae_model::asset::folder_name(&first))
+                        .flatten();
+                    let name = match (folder, part) {
+                        (Some(folder), _) => folder.to_owned(),
+                        (None, true) => bae_model::asset::sequence_name(
                             &seq.pattern,
                             (seq.first, seq.last),
                             part,
                         ),
-                        false => sequence_name(seq),
+                        (None, false) => sequence_name(seq),
                     };
                     if defaults.report_missing && !seq.missing.is_empty() {
                         out.notices.push(format!(
@@ -407,12 +429,10 @@ pub fn probe_file(
                 markers: xmp::file_markers(&info.path),
             });
         }
-        Err(
-            error @ (bae_media::MediaError::HevcDecoderUnavailable
-            | bae_media::MediaError::DecoderComponentRequired
-            | bae_media::MediaError::UnsupportedH264422TenBit),
-        ) => {
-            out.needs_decoder |= !bae_media::component::installed();
+        Err(error) if error.needs_component() => {
+            if !bae_media::component::installed() {
+                out.need_decoder.push(file_name(path));
+            }
             out.failed
                 .push(format!("{} — {}", file_name(path), tr(&error.to_string())));
         }
@@ -706,7 +726,7 @@ mod tests {
         let paths = [plain.clone(), dir.join("h264-422-10.mp4"), plain];
         let result = probe(&paths, &ImportDefaults::default());
         let available = bae_media::component::installed();
-        assert_eq!(result.needs_decoder, !available);
+        assert_eq!(result.need_decoder.is_empty(), available);
         assert_eq!(result.files.len(), 1 + usize::from(available));
         assert_eq!(result.failed.len(), usize::from(!available));
     }
@@ -733,7 +753,7 @@ mod tests {
         .map(|name| root.join(name));
         let result = probe(&paths, &ImportDefaults::default());
         assert!(result.failed.is_empty(), "{:?}", result.failed);
-        assert!(!result.needs_decoder);
+        assert!(result.need_decoder.is_empty());
         assert_eq!(result.files.len(), paths.len());
         for (i, file) in result.files.iter().enumerate() {
             assert_eq!(
@@ -761,7 +781,7 @@ mod tests {
             &mut HashSet::new(),
             &mut result,
         );
-        assert!(!result.needs_decoder);
+        assert!(result.need_decoder.is_empty());
         assert!(result.failed[0].contains("Blackmagic RAW"));
     }
 

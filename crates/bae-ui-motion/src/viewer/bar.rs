@@ -362,6 +362,31 @@ pub(super) fn bottom_bar(
             .map_or_else(|| tr("Custom"), |n| tr(n))
     };
     let resp = field(ui, shown, 92.0).on_hover_text(tr("Resolution/Down Sample Factor Popup"));
+    // The wheel over it steps it, a notch a step; a trackpad's small movements add up to one.
+    let rest = resp.id.with("wheel");
+    if resp.hovered() && !egui::Popup::is_any_open(ui.ctx()) {
+        let by_notches = super::Magnification {
+            trackpad_zooms: true,
+            ..Default::default()
+        };
+        let turned = super::wheel(ui, by_notches).notches;
+        if turned != 0.0 {
+            let turned = turned + ui.data(|d| d.get_temp(rest)).unwrap_or(0.0);
+            ui.data_mut(|d| d.insert_temp(rest, turned.fract()));
+            let current = if auto {
+                super::render_factor_auto(mag)
+            } else {
+                factor
+            }
+            .clamp(1, 4);
+            let next = (current as i32 - turned.trunc() as i32).clamp(1, 4) as u32;
+            if next != current {
+                super::set_resolution(cx, session, [next; 2], false);
+            }
+        }
+    } else {
+        ui.data_mut(|d| d.remove_temp::<f32>(rest));
+    }
     common::popup_menu(&resp, &mut |ui| {
         for (i, name) in names.iter().enumerate() {
             let step = i as u32 + 1;
@@ -482,7 +507,7 @@ pub(super) fn bottom_bar(
             }
         }
         // Choose grid and guide options (Alt/Option-click: Title/Action Safe).
-        super::guides::options_button(ui, &mut opts, true);
+        super::guides::options_button(ui, &mut opts, Some((cx, &info.path)));
     }
     session.lock().view_options = opts;
     if room(ui, 90.0) {

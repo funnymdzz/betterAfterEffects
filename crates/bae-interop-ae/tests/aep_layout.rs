@@ -799,6 +799,11 @@ fn shapes_and_texts_are_always_rasterised() {
         let Ok(written) = aep::encode(&doc, &|m: &str| defs.get(m).cloned()) else {
             continue;
         };
+        // (The text before a Roto Brush is only put in when the file is saved.)
+        let written = match name {
+            "roto" => mended(&written).unwrap(),
+            _ => written,
+        };
         let mut old = written.clone();
         for (vector, at) in layers(&written) {
             assert_eq!(written[at] & 0x80 != 0, vector, "{name}");
@@ -2168,6 +2173,8 @@ fn psd_items(nodes: &[Node<'_>], out: &mut Vec<PsdFields>) {
             && opti.data.starts_with(b"8BPS")
         {
             let (s, o) = (sspc.data, opti.data);
+            // With 0 first, AE 26.2.1 cuts a layer in a group by the mask of the group.
+            assert_eq!(o[12..14], [1, 1]);
             let be = |b: &[u8], at: usize| u32::from_be_bytes(b[at..at + 4].try_into().unwrap());
             let at = n.children.iter().position(|c| &c.id == b"sspc").unwrap();
             let name = n
@@ -2191,8 +2198,7 @@ fn psd_items(nodes: &[Node<'_>], out: &mut Vec<PsdFields>) {
 /// One layer of a PSD as footage is written where AE keeps it (t29: the
 /// PSD imported with its layers at the canvas's size and at their own, and
 /// whole): the layer's index (a group's records counted), whether it keeps
-/// the canvas's size. Photoshop's id BAE does not know when it has the
-/// index (AE fills it in when it opens the project).
+/// the canvas's size. Photoshop's id is in the PSD, which is not here.
 #[test]
 fn psd_layers_are_laid_out_as_ae() {
     let ae = fixture("t29");
@@ -2220,6 +2226,47 @@ fn psd_layers_are_laid_out_as_ae() {
         ]
     );
     assert_eq!(looks(&theirs), looks(&ours));
+}
+
+/// Each Illustrator footage item's layer fields, sorted: its place (`sspc` 192, -1 for the
+/// whole file), whether it is as large as the page (`sspc` 199), the sides it shows and the
+/// name in the importer's options (`opti` 16, 68), and the name after `sspc`.
+type ArtFields = (i32, u8, [i32; 4], String, String);
+fn art_items(nodes: &[Node<'_>], out: &mut Vec<ArtFields>) {
+    for n in nodes {
+        if n.kind == Some(*b"Pin ")
+            && let (Some(sspc), Some(opti)) = (child(n, b"sspc"), child(n, b"opti"))
+            && opti.data.starts_with(b"TEXT")
+        {
+            let (s, o) = (sspc.data, opti.data);
+            let be = |b: &[u8], at: usize| i32::from_be_bytes(b[at..at + 4].try_into().unwrap());
+            let at = n.children.iter().position(|c| &c.id == b"sspc").unwrap();
+            let after = n.children.get(at + 1).filter(|c| &c.id == b"Utf8");
+            let end = o[68..].iter().position(|b| *b == 0).unwrap();
+            out.push((
+                be(s, 192),
+                s[199],
+                [16, 20, 24, 28].map(|at| be(o, at)),
+                utf8(&o[68..68 + end]),
+                after.map_or(String::new(), |c| utf8(c.data)),
+            ));
+        }
+        art_items(&n.children, out);
+    }
+    out.sort();
+}
+
+/// One layer of an Illustrator file as footage is written where AE keeps it (art_layers).
+#[test]
+fn illustrator_layers_are_laid_out_as_ae() {
+    let ae = fixture("art_layers");
+    let bae = written_by_bae("art_layers", &ae);
+    let (mut theirs, mut ours) = (vec![], vec![]);
+    art_items(&top(&ae), &mut theirs);
+    art_items(&top(&bae), &mut ours);
+    assert_eq!(theirs.len(), 33);
+    assert_eq!((theirs[0].0, theirs[0].3.as_str()), (-1, ""));
+    assert_eq!(theirs, ours);
 }
 
 /// A PSD layer BAE keys by Photoshop's id (as BAE's own PSD import does)
@@ -2294,7 +2341,20 @@ fn psd_layers_keyed_by_id_are_written_with_their_index() {
     psd_items(&top(&bytes), &mut items);
     // Id 2 is the second layer from the bottom: index 1, named "b" in the
     // file (not as the asset was).
-    assert!(items.contains(&(1, 1, 2, 2, 1, "b".into())), "{items:?}");
+    let second = (1, 1, 2, 2, 1, "b".into());
+    assert!(items.contains(&second), "{items:?}");
+    // From an AE project BAE has the index alone: the id is the file's.
+    let index = bae_model::Value::Int(!1);
+    set(asset, bae_model::psd::LayerImage::KEY, index);
+    let bytes = aep::encode(&doc, &lookup).unwrap();
+    let mut items = vec![];
+    psd_items(&top(&bytes), &mut items);
+    assert!(items.contains(&second), "{items:?}");
+    set(
+        asset,
+        bae_model::psd::LayerImage::KEY,
+        bae_model::Value::Int(2),
+    );
     // The file gone: the index of no layer, and the layer's name, by which AE
     // finds it when the index is wrong.
     std::fs::remove_dir_all(&dir).unwrap();

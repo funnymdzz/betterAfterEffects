@@ -33,6 +33,7 @@ pub(crate) fn create_single(
     let mut params = json!({
         "items": [item],
         "label": crate::prefs::comp_label(&prefs),
+        "like": session.lock().active_comp,
     });
     if let Some(still) = still {
         params["still_duration"] = json!(still);
@@ -123,6 +124,7 @@ impl CompFromSelection {
             "multiple": self.multiple,
             "still_duration": self.time(self.still),
             "label": crate::prefs::comp_label(&prefs),
+            "like": session.lock().active_comp,
         });
         if single {
             params["dimensions_from"] = json!(self.items[self.dims]);

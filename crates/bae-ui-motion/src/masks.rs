@@ -206,11 +206,7 @@ pub(crate) fn feather_falloff(stage: &Stage, mask: &PrimPath) -> String {
 
 /// The mode of `mask` (`add` by default).
 pub(crate) fn mode(stage: &Stage, mask: &PrimPath) -> String {
-    stage
-        .prim(mask)
-        .and_then(|v| query::static_value(&v, "mode"))
-        .and_then(|v| v.as_str().map(str::to_owned))
-        .unwrap_or_else(|| "add".to_owned())
+    bae_motion::text_path::mask_mode(stage, mask)
 }
 
 pub(crate) fn inverted(stage: &Stage, mask: &PrimPath) -> bool {
@@ -235,11 +231,22 @@ pub(crate) fn hiding_locked(stage: &Stage, layers: &[PrimPath]) -> bool {
 /// Selects the mask that a command is about to add to `layer` (AE).
 pub(crate) fn select_new(stage: &Stage, session: &SharedSession, layer: &PrimPath) {
     if let Ok(folder) = layer.child("masks") {
-        let before = stage.children(&folder);
-        let parents = vec![folder];
-        session
-            .lock()
-            .expect(crate::session::Pending::NewContent { parents, before });
+        select_added(stage, &mut session.lock(), vec![folder]);
+    }
+}
+
+/// Selects the masks that commands are about to add to `parents`, as far as those hold masks:
+/// new, pasted and duplicated ones alike (AE 26.2.1).
+pub(crate) fn select_added(
+    stage: &Stage,
+    session: &mut crate::session::Session,
+    mut parents: Vec<PrimPath>,
+) {
+    parents.retain(|p| p.name() == "masks");
+    parents.dedup();
+    if !parents.is_empty() {
+        let before = parents.iter().flat_map(|p| stage.children(p)).collect();
+        session.expect(crate::session::Pending::NewContent { parents, before });
     }
 }
 
@@ -299,11 +306,14 @@ pub(crate) fn layer_box(stage: &Stage, comp: &PrimPath, layer: &PrimPath, now: T
     let Ok(eval) = bae_anim::Evaluator::new().evaluate_comp(stage, comp, now) else {
         return fallback;
     };
-    eval.layers
-        .iter()
-        .find(|l| l.path == *layer)
-        .and_then(crate::render::layer_bounds)
-        .map_or(fallback, |(a, b)| [a.x, a.y, b.x, b.y])
+    let Some(layer) = eval.layers.iter().find(|l| l.path == *layer) else {
+        return fallback;
+    };
+    // A text's letters, a paragraph's too and not its box (AE 26.2.1).
+    if let Some([x, y, w, h]) = bae_anim::text_source_rect(layer) {
+        return [x, y, x + w, y + h];
+    }
+    crate::render::layer_bounds(layer).map_or(fallback, |(a, b)| [a.x, a.y, b.x, b.y])
 }
 
 /// `attr.set_many` edits setting `attr` of each mask to `value(mask)` now.
@@ -441,10 +451,19 @@ pub(crate) fn handle(
         }
         ids::RESET_MASK => {
             let masks = masks();
-            let e = edits(stage, &masks, now, "path", |m| {
+            let mut e = edits(stage, &masks, now, "path", |m| {
                 let layer = query::owning_layer(stage, m).unwrap_or_else(|| m.clone());
                 Value::Bezier(rect_path(layer_box(stage, comp, &layer, now)).into())
             });
+            // All but its mode (AE 26.2.1).
+            for (attr, value) in [
+                ("feather", Value::Vec2([0.0; 2])),
+                ("opacity", Value::Float(100.0)),
+                ("expansion", Value::Float(0.0)),
+                ("inverted", Value::Bool(false)),
+            ] {
+                e.extend(edits(stage, &masks, now, attr, |_| value.clone()));
+            }
             set_many(cx, e);
         }
         ids::REMOVE_MASK | ids::REMOVE_ALL_MASKS => {

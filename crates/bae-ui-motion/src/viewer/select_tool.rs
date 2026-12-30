@@ -16,7 +16,7 @@
 
 use bae_anim::glam::{DMat4, DVec2, DVec3};
 use bae_anim::{EvaluatedComp, EvaluatedLayer};
-use bae_model::{BezierPath, PrimPath};
+use bae_model::{BezierPath, ColdSort, PrimPath};
 use bae_motion::query::{self, CompInfo};
 use bae_ui::PanelContext;
 use bae_ui::theme;
@@ -31,6 +31,7 @@ use super::path_edit::{self, PathDrag, VertexSelection};
 use super::transform::{self, Kind, TransformDrag};
 use crate::render::{self, Affine, View};
 use crate::session::SharedSession;
+use crate::tools::cursor::Cursor;
 use crate::tools::{AxisMode, Tool};
 
 /// What a press landed on.
@@ -104,9 +105,52 @@ pub(crate) struct SelectState {
     pub(super) group_copy: bool,
     /// A camera's or light's point of interest being dragged.
     target: Option<super::target_drag::TargetDrag>,
+    /// The layer of a Layer panel: only its masks are edited, whichever layers are
+    /// selected, and those stay so.
+    pub(super) masks_of: Option<PrimPath>,
 }
 
 impl SelectState {
+    /// What is dragged goes where the hand is now. Called before the picture and its
+    /// handles are made of it: [`frame`] comes after them, and they would be where the
+    /// hand was a picture ago.
+    pub(super) fn follow(&mut self, ui: &Ui, resp: &Response, snapping: bool, view: &View) {
+        let Some(pos) = resp.interact_pointer_pos().or(resp.hover_pos()) else {
+            return;
+        };
+        let (shift, command) = ui.input(|i| (i.modifiers.shift, i.modifiers.command));
+        let p = view.to_comp(pos);
+        if let Some(d) = &mut self.drag {
+            d.update(p, shift, snap_reach(snapping != command, view));
+        }
+        if let Some((lead, others)) = self.group_drags.split_first_mut() {
+            lead.update(p, shift);
+            for d in others {
+                d.follow(lead, p, shift);
+            }
+        }
+        if let Some(d) = &mut self.path_drag {
+            d.update(p, shift);
+        }
+        if let Some(f) = &mut self.free
+            && f.dragging()
+        {
+            f.update(view, pos, shift, command);
+        }
+    }
+
+    /// Points of a mask or shape path are being dragged, or there is the box of Free Transform
+    /// Points.
+    pub(super) fn path_editing(&self) -> bool {
+        self.path_drag.is_some() || self.free.is_some()
+    }
+
+    /// The same, but the box only while it is dragged: open, it stops neither playback nor
+    /// what is cached meanwhile.
+    pub(super) fn path_dragging(&self) -> bool {
+        self.path_drag.is_some() || self.free.as_ref().is_some_and(FreeTransform::dragging)
+    }
+
     /// The masks or shape paths a vertex drag or free transform is changing,
     /// and their previewed values.
     pub(super) fn path_previews(&self) -> Vec<(PrimPath, BezierPath)> {
@@ -631,6 +675,11 @@ fn handle_cursor(h: transform::Handle) -> CursorIcon {
     }
 }
 
+/// How near a drag snaps, in comp pixels, where it does.
+fn snap_reach(on: bool, view: &View) -> Option<f64> {
+    on.then(|| f64::from(transform::SNAP_DISTANCE / view.scale.max(1e-6)))
+}
+
 /// Input of the Selection, Rotation and Pan Behind tools for one viewer frame.
 /// Returns a cursor to show instead of the tool's own.
 #[allow(clippy::too_many_arguments)]
@@ -645,8 +694,7 @@ pub(super) fn frame(
     view: &View,
     tool: Tool,
     painter: &Painter,
-    eval: &mut crate::common::EvalCache,
-) -> Option<CursorIcon> {
+) -> Option<Cursor> {
     if !matches!(tool, Tool::Selection | Tool::Rotation | Tool::PanBehind) {
         state.press = None;
         state.marquee = None;
@@ -665,10 +713,14 @@ pub(super) fn frame(
             i.pointer.primary_pressed(),
         )
     });
-    let selected = session.lock().selected_layers.clone();
+    let alone = state.masks_of.is_some();
+    let selected = match &state.masks_of {
+        Some(layer) => vec![layer.clone()],
+        None => session.lock().selected_layers.clone(),
+    };
     let prefs = super::prefs::ViewerPrefs::current(cx.resources);
     // The bar's Toggle Mask and Shape Path Visibility off: no paths to edit.
-    let show_paths = session.lock().view_options.paths;
+    let show_paths = alone || session.lock().view_options.paths;
     // AE's three states of a shape layer under the Selection tool: the layer
     // selected (its paths outlined), a group selected (double-click: its
     // paths' vertices show as dots and a click on one edits that path), a
@@ -705,7 +757,8 @@ pub(super) fn frame(
         .collect();
     state.vertices.masks = whole_masks(stage, &session.lock(), &paths);
     let points_mode = tool == Tool::Selection
-        && (targets.iter().any(|t| paths.iter().any(|p| &p.prim == t))
+        && (alone
+            || targets.iter().any(|t| paths.iter().any(|p| &p.prim == t))
             || !state.vertices.is_empty()
             || !state.vertices.masks.is_empty());
     // A shape layer's path in Free Transform (double-clicked) stays editable.
@@ -739,7 +792,7 @@ pub(super) fn frame(
             None => state.free = None,
         }
     }
-    let request = std::mem::take(&mut tools.lock().free_transform_request);
+    let request = !alone && std::mem::take(&mut tools.lock().free_transform_request);
     if request && tool == Tool::Selection {
         // The path with selected vertices, else the one selected in the
         // Timeline, else the first.
@@ -800,6 +853,7 @@ pub(super) fn frame(
         state.free = FreeTransform::new(&paths[pi], &sel);
         state.path_drag = None;
     } else if tool == Tool::Selection
+        && !alone
         && bae_ui::clicks::double_clicked(resp)
         && let Some(pos) = hover
     {
@@ -844,7 +898,6 @@ pub(super) fn frame(
                         layer,
                         ui.input(|i| i.modifiers.alt),
                         tool,
-                        eval,
                     );
                 }
                 None => {}
@@ -857,7 +910,10 @@ pub(super) fn frame(
     // Read again: a double-click above may have selected a group.
     state.groups = {
         let s = session.lock();
-        selected_shape_groups(stage, &s, &s.selected_layers)
+        match alone {
+            true => Vec::new(),
+            false => selected_shape_groups(stage, &s, &s.selected_layers),
+        }
     };
     if state
         .group
@@ -1002,6 +1058,7 @@ pub(super) fn frame(
         // group under the pointer on a shape layer; with a group selected, a
         // click on a group beside it selects that one; Shift adds them.
         if tool == Tool::Selection
+            && !alone
             && matches!(t, Press::Layer(_) | Press::Empty | Press::Points)
             && let Some((layer, g)) =
                 pick_group(stage, comp, view, pos, command, state.group.as_ref())
@@ -1131,12 +1188,10 @@ pub(super) fn frame(
                 s.selected_groups.clear();
                 s.selected_effects.clear();
             }
-            Press::Empty if !shift => {
-                s.selected_layers.clear();
-                s.selected_keys.clear();
-                s.selected_props.clear();
-                s.selected_groups.clear();
-                s.selected_effects.clear();
+            Press::Empty if !shift => s.deselect_all(),
+            Press::Points if alone => {
+                state.vertices.clear();
+                deselect_masks(stage, &mut s);
             }
             Press::Points => {
                 // AE: a click away from the points leaves point editing and
@@ -1201,12 +1256,16 @@ pub(super) fn frame(
                 };
                 let (path_edit::Hit::Handle { path: pi, .. }
                 | path_edit::Hit::Vertex { path: pi, .. }) = h;
-                let lines = super::guides::snap_lines(
-                    stage,
-                    info,
-                    &session.lock().view_options,
-                    &bae_ui::settings::GridGuides::current(cx.resources),
-                );
+                // (The composition's guides are not the layer's.)
+                let lines = match alone {
+                    true => Vec::new(),
+                    false => super::guides::snap_lines(
+                        stage,
+                        info,
+                        &session.lock().view_options,
+                        &bae_ui::settings::GridGuides::current(cx.resources),
+                    ),
+                };
                 let reach = f64::from(transform::SNAP_DISTANCE / view.scale.max(1e-6));
                 state.path_drag = Some(
                     PathDrag::new(paths[pi].clone(), h, &state.vertices, at)
@@ -1320,7 +1379,15 @@ pub(super) fn frame(
                         },
                     },
                 );
-                state.drag = Some(drag.with_snapping(comp, &layer, anchor, options.snap_features));
+                let lines = super::guides::snap_lines(
+                    stage,
+                    info,
+                    &session.lock().view_options,
+                    &bae_ui::settings::GridGuides::current(cx.resources),
+                );
+                let reach = f64::from(transform::SNAP_DISTANCE / view.scale.max(1e-6));
+                let drag = drag.with_snapping(comp, &layer, anchor, options.snap_features);
+                state.drag = Some(drag.with_lines(lines, reach));
             }
             Press::Layer(layer) => {
                 let layers = {
@@ -1396,9 +1463,7 @@ pub(super) fn frame(
             Press::Empty if tool == Tool::Selection => {
                 let base = if shift { selected.clone() } else { Vec::new() };
                 if !shift {
-                    let mut s = session.lock();
-                    s.selected_layers.clear();
-                    s.selected_keys.clear();
+                    session.lock().deselect_all();
                 }
                 state.marquee = Some(Marquee {
                     origin,
@@ -1436,8 +1501,7 @@ pub(super) fn frame(
     }
 
     // Drags follow the pointer.
-    let snap = (options.snapping != command)
-        .then(|| f64::from(transform::SNAP_DISTANCE / view.scale.max(1e-6)));
+    let snap = snap_reach(options.snapping != command, view);
     if let Some(d) = state.drag.as_mut()
         && let Some(pos) = pointer
     {
@@ -1449,20 +1513,15 @@ pub(super) fn frame(
             let mut s = session.lock();
             let time = s.time(&info.path);
             let auto_key = s.auto_key;
-            for e in d
-                .edits
-                .iter()
-                .take(64)
-                .filter(|e| e.now.position != e.start.position)
-            {
-                transform::position_edits(stage, &e.path, e.now.position, &mut |attr, value| {
-                    s.moving_layers.push(crate::DragSample {
-                        path: e.path.clone(),
-                        attr: attr.into(),
-                        value,
-                        time,
-                        auto_key,
-                    });
+            let values = d.values(stage, time).into_iter();
+            let moved = values.filter(|(_, attr, _)| attr.starts_with("transform:position"));
+            for (e, attr, value) in moved.take(64) {
+                s.moving_layers.push(crate::DragSample {
+                    path: e.path.clone(),
+                    attr: attr.into(),
+                    value,
+                    time,
+                    auto_key,
                 });
             }
         }
@@ -1550,7 +1609,7 @@ pub(super) fn frame(
         }
         // Keep the comp's stacking order.
         let order = query::comp_layers(stage, &info.path);
-        sel.sort_by_key(|l| order.iter().position(|x| x == l));
+        sel.cold_sort_by_cached_key(|l| order.iter().position(|x| x == l));
         m.hits = sel;
         transform::paint_marquee(painter, r);
     }
@@ -1588,8 +1647,10 @@ pub(super) fn frame(
         if let Some(d) = state.drag.take()
             && d.changed()
         {
-            let edits = d.commit(stage, time);
+            let keys = session.lock().selected_keys.clone();
+            let edits = crate::common::with_selected_keys(stage, &keys, d.commit(stage, time));
             if !edits.is_empty() {
+                crate::common::keep_selected(stage, session, &edits);
                 // Timeline ▸ Enable Auto-keyframe: the moved properties get keys.
                 let auto_key = session.lock().auto_key;
                 cx.invoke_with(
@@ -1691,6 +1752,13 @@ pub(super) fn frame(
         shown.into_iter().partition(|p| dotted.contains(&p.prim));
     path_edit::paint(painter, view, &points, &state.vertices);
     path_edit::paint_dots(painter, view, &dots);
+    if alone {
+        let on = hover.filter(|_| !state.busy());
+        return match (&state.free, on) {
+            (Some(f), Some(pos)) => f.cursor(view, pos),
+            _ => None,
+        };
+    }
     for (layer, g, q) in group_quads(state) {
         let c = label_color(stage, &layer);
         group_edit::paint(painter, &q, view, c);
@@ -1792,10 +1860,10 @@ pub(super) fn frame(
         && let Some(pos) = hover
     {
         match target(pos, state) {
-            Press::Handle(_, h) => cursor = Some(handle_cursor(h)),
+            Press::Handle(_, h) => cursor = Some(Cursor::System(handle_cursor(h))),
             // AE: Alt over a selected group's box shows the duplicate pointer.
             Press::Group(_) | Press::GroupHandle(..) if alt => {
-                cursor = Some(CursorIcon::Copy);
+                cursor = Some(Cursor::System(CursorIcon::Copy));
             }
             // AE: the layer a click would pick shows its corners (Selection
             // and Rotation tools, not with Alt held).

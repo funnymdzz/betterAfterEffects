@@ -32,10 +32,14 @@ fn inflate(deflated: &[u8]) -> String {
 }
 
 /// Before [`host_js`] in the host module: `__lib.indexed` (the native
-/// engine's 1-based collections) as a Proxy.
+/// engine's 1-based collections) as a Proxy, and `__lib.named` (the class of
+/// the objects with a prototype).
 const PRELUDE_HEAD: &str = concat!(
     "var __lib = { indexed: function (base, at) { return new Proxy(base, { get: function (t, k) {",
-    " return typeof k === 'string' && /^[0-9]+$/.test(k) ? at(Number(k)) : t[k]; } }); } };\n",
+    " return typeof k === 'string' && /^[0-9]+$/.test(k) ? at(Number(k)) : t[k]; } }); },\n",
+    " missing: function () {},\n",
+    " named: function (prototype, name) {",
+    " Object.defineProperty(prototype, Symbol.toStringTag, { configurable: true, value: name }); } };\n",
 );
 
 /// After [`host_js`] in the host module: the exports plugins import from "bae".

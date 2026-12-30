@@ -1496,6 +1496,57 @@ fn keyframes_changed_by_two_people_at_once_all_stay() {
     }
 }
 
+/// A new value in a stronger sublayer takes the place of the one below without a copy of that:
+/// a long text or a mesh would be in the document, and sent to the others, once more. The
+/// keyframes and the expression below come along.
+#[test]
+fn a_new_value_does_not_bring_the_old_one_along() {
+    let reg = CommandRegistry::with_builtins();
+    let mut stage = base_stage(&reg);
+    let (ann, agent) = (author("user:a"), sl("agent/x"));
+    let title = p("/comps/main/layers/title");
+    let set = |attr: &str, value: &str| Op::SetValue {
+        path: title.clone(),
+        attr: attr.into(),
+        value: Some(Value::String(value.into())),
+    };
+    let long: String = (0..60_000u32)
+        .map(|n| char::from(b'a' + (n.wrapping_mul(2_654_435_761) >> 27) as u8 % 26))
+        .collect();
+    let key = Op::SetKeyframe {
+        path: title.clone(),
+        attr: "keyed".into(),
+        time: Time::ZERO,
+        keyframe: Keyframe::linear(Value::String("key".into())),
+    };
+    let below = [set("note", &long), set("keyed", &long), key];
+    stage
+        .transact(&ann, "below", |tx| {
+            below.into_iter().try_for_each(|op| tx.apply(op))
+        })
+        .unwrap();
+    stage.create_sublayer(agent.clone(), 0).unwrap();
+    stage.set_edit_target(&agent).unwrap();
+    let above = [set("note", "short"), set("keyed", "short")];
+    stage
+        .transact(&ann, "above", |tx| {
+            above.into_iter().try_for_each(|op| tx.apply(op))
+        })
+        .unwrap();
+    let whole = stage.sublayer(&agent).unwrap().export_snapshot().unwrap();
+    assert!(whole.len() < 8_000, "{} bytes", whole.len());
+    let shown = |attr: &str| stage.prim(&title).unwrap().attr(attr).unwrap().clone();
+    let short = Some(Value::String("short".into()));
+    assert_eq!(
+        (shown("note").value, shown("note").keyframes.len()),
+        (short.clone(), 0)
+    );
+    assert_eq!(
+        (shown("keyed").value, shown("keyed").keyframes.len()),
+        (short, 1)
+    );
+}
+
 /// A step that writes a property again and again, among other edits and moves of its prim,
 /// goes back at once to how all was, comes again as it was, and leaves nothing when it fails.
 #[test]

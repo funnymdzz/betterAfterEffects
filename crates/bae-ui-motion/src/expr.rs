@@ -66,6 +66,10 @@ fn property_ref(stage: &Stage, layer: &PrimPath, path: &PrimPath, attr: &str) ->
         // is Feather): the same in every UI language and unambiguous where
         // names repeat; `effect(…)(n)` reads it back. An effect the app has
         // no definition of reads its parameter id.
+        if attr == bae_model::effect::OPACITY_ATTR {
+            let of = r#"("Compositing Options")("Effect Opacity")"#;
+            return Some(format!("effect({name}){of}"));
+        }
         let id: u32 = attr.strip_prefix("param:")?.parse().ok()?;
         let of = query::static_value(&prim, "match_name");
         if of.as_ref().and_then(Value::as_str) == Some(bae_motion::puppet::PUPPET)
@@ -318,6 +322,26 @@ pub(crate) fn default_expression(stage: &Stage, path: &PrimPath, attr: &str) -> 
     query::owning_layer(stage, path)
         .and_then(|l| reference(stage, &l, path, Some(attr)))
         .unwrap_or_else(|| "value".into())
+}
+
+/// Alt+click on a stopwatch: the expression of the property goes, or it gets the
+/// default one and the Timeline opens for it to be written.
+pub(crate) fn add_or_remove(
+    cx: &mut PanelContext<'_>,
+    session: &crate::session::SharedSession,
+    path: &PrimPath,
+    attr: &str,
+) {
+    let stage = cx.stage;
+    let has = query::attr_spec(stage, path, attr).is_some_and(|s| s.expression.is_some());
+    let source = (!has).then(|| default_expression(stage, path, attr));
+    if source.is_some() {
+        crate::reveal::edit_expression(stage, &mut session.lock(), path, attr);
+    }
+    cx.invoke_with(
+        "attr.set_expression",
+        json!({"path": path, "attr": attr, "source": source}),
+    );
 }
 
 /// Number of values of a property (1 for a number, 2 for a point of a 2D layer).

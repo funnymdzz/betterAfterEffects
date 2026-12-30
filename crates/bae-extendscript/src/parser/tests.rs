@@ -46,13 +46,23 @@ fn precedence_and_associativity() {
             })
         }
     );
+    // AE's scripts go from left to right; BAE's own host code is the standard's.
     assert_eq!(
         expr("x || y && z"),
         Expr::Logical(
-            LogicalOp::Or,
-            name("x"),
-            Box::new(Expr::Logical(LogicalOp::And, name("y"), name("z")))
+            LogicalOp::And,
+            Box::new(Expr::Logical(LogicalOp::Or, name("x"), name("y"))),
+            name("z")
         )
+    );
+    let mut host = parse_host("x || y && z").unwrap();
+    assert!(
+        host.body.remove(0).kind
+            == StmtKind::Expr(Expr::Logical(
+                LogicalOp::Or,
+                name("x"),
+                Box::new(Expr::Logical(LogicalOp::And, name("y"), name("z")))
+            ))
     );
 }
 
@@ -240,4 +250,40 @@ fn compat_scripts_parse() {
         }
     }
     assert!(n >= 10, "{n} scripts");
+}
+
+#[test]
+fn what_the_standard_reads_otherwise_is_told_by_its_line() {
+    use Mixed::*;
+    let told = |src: &str| read_otherwise(src);
+    // Said twice in one line, or with parentheses, or the same either way.
+    assert_eq!(told("x = a ? b : c ? d : e ? f : g;"), [(Conditions, 1)]);
+    for same in [
+        "x = a ? b : (c ? d : e);",
+        "x = (a ? b : c) ? d : e;",
+        "x = a ? b ? c : d : e;",
+        "x = a ? b : f(c ? d : e);",
+        "x = a && b || c;",
+        "x = a && b || c || d;",
+        "x = a || (b && c);",
+        "x = !(a || b) && c;",
+        "x = a & b ^ c | (d ^ e);",
+        "x = a | b || c & d;",
+        "x = a == b || c != d;",
+        "x = '? : && ||'; // a || b && c",
+        "x = a || ;",
+    ] {
+        assert_eq!(told(same), [], "{same}");
+    }
+    let script = "var x = a\n  || b\n  && c;\nfunction f() {\n  return a && b || c && d;\n}\nx = 1 | 2 & 3;\nif (a ? 1 : b ? 2 : 3 || 4 && 5) x();";
+    assert_eq!(
+        told(script),
+        [
+            (Conditions, 8),
+            (Logic, 3),
+            (Logic, 5),
+            (Logic, 8),
+            (Bits, 7)
+        ]
+    );
 }

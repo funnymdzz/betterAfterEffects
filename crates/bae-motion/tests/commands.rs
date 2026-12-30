@@ -1233,6 +1233,38 @@ fn comp_settings_resize_keeps_layers_in_place_and_undo_restores() {
     );
 }
 
+/// A comp's default camera keeps its zoom when the comp is resized (AE 26.2.1: 1080 across made
+/// 2160 is still seen with 1500), and one with a place of its own its place around the middle.
+#[test]
+fn a_resized_comp_keeps_its_default_camera() {
+    let mut fx = Fx::new();
+    let comp = fx.comp();
+    let kept = |fx: &Fx, attr: &str| fx.value(&comp, &format!("default_camera:{attr}"));
+    let resize = |fx: &mut Fx, what: Json| {
+        let mut p = what;
+        p["comp"] = json!(comp);
+        fx.run("comp.set_settings", p);
+    };
+    resize(&mut fx, json!({"fps": 25}));
+    assert_eq!(kept(&fx, "zoom"), None);
+    let of_1920 = Some(Value::Float(1920.0 * 50.0 / 36.0));
+    resize(&mut fx, json!({"width": 3840, "height": 2160}));
+    assert_eq!(kept(&fx, "zoom"), of_1920);
+    assert_eq!(kept(&fx, "position"), None);
+    resize(&mut fx, json!({"width": 1000, "pixel_aspect": 2.0}));
+    assert_eq!(kept(&fx, "zoom"), of_1920);
+    let at = |v: [f64; 3]| Some(Value::Vec3(v));
+    fx.run(
+        "attr.set",
+        json!({"path": comp, "attr": "default_camera:position", "value": {"type": "vec3", "value": [500, 1080, -900]}}),
+    );
+    resize(
+        &mut fx,
+        json!({"width": 1200, "height": 2000, "anchor": "top_left"}),
+    );
+    assert_eq!(kept(&fx, "position"), at([600.0, 1000.0, -900.0]));
+}
+
 #[test]
 fn comp_settings_anchor_and_validation() {
     let mut fx = Fx::new();
@@ -1729,6 +1761,41 @@ fn replace_a_shared_solid_with_one_precomp_preserves_both_layer_instances() {
     );
 }
 
+/// AE 26.2.1 copies the comp's markers into the new comp when the layers move there, not onto the
+/// layer that shows it, and none when the attributes are left. (With the duration adjusted scripts
+/// cannot ask it: none.)
+#[test]
+fn precompose_copies_the_comps_markers() {
+    for (params, count) in [
+        (json!({"mode": "move"}), 2),
+        (json!({"mode": "move", "adjust_duration": true}), 0),
+        (json!({"mode": "leave"}), 0),
+    ] {
+        let mut fx = Fx::new();
+        let comp = fx.comp();
+        for (at, comment) in [(1, "a"), (2, "b")] {
+            fx.run(
+                "marker.add",
+                json!({"owner": comp, "time": at * SEC, "comment": comment}),
+            );
+        }
+        let layer = fx.layer(&comp, "solid", json!({}));
+        let mut params = params;
+        params["layers"] = json!([layer]);
+        let out = fx.run("layer.precompose", params);
+        let [made, outer] = ["comp", "layer"].map(|k| p(out[k].as_str().unwrap()));
+        let markers = |of: &PrimPath| bae_motion::markers::markers_of(&fx.stage, of);
+        let copied = markers(&made);
+        assert_eq!(copied.len(), count);
+        if let [(_, first), (second, _)] = copied.as_slice() {
+            assert_eq!(first.0, SEC);
+            let comment = fx.stage.prim(second).unwrap().value("comment").cloned();
+            assert_eq!(comment, Some(Value::String("b".into())));
+        }
+        assert_eq!((markers(&comp).len(), markers(&outer).len()), (2, 0));
+    }
+}
+
 /// AE 26.2.1: a pre-comp has the switches, the shutter and the other settings of the comp it was
 /// made in, so that layers with motion blur look the same in it; its start timecode is 0.
 #[test]
@@ -1798,6 +1865,51 @@ fn precompose_keeps_the_comps_settings() {
         }
         let start = query::comp_info(&fx.stage, &made).unwrap().display_start;
         assert_eq!(start, Time::ZERO);
+    }
+}
+
+/// The view without a camera, turned with the orbit tool, goes along with the layers, also where
+/// the comp has a camera; the comp keeps it. Not with Leave All Attributes (AE 26.2.1).
+#[test]
+fn precompose_takes_the_turned_view_along() {
+    let mut fx = Fx::new();
+    let comp = fx.comp();
+    let turned = [
+        (
+            "default_camera:position",
+            json!({"type": "vec3", "value": [600.0, 20.0, -450.0]}),
+        ),
+        (
+            "default_camera:zoom",
+            json!({"type": "float", "value": 700.0}),
+        ),
+    ];
+    for (attr, value) in &turned {
+        let set = json!({"path": comp, "attr": attr, "value": value});
+        fx.run("attr.set", set);
+    }
+    let view = |fx: &Fx, comp: &PrimPath| {
+        let comp = fx.stage.prim(comp).unwrap();
+        turned.each_ref().map(|(attr, _)| comp.value(attr).cloned())
+    };
+    let was = view(&fx, &comp);
+    assert!(was.iter().all(Option::is_some));
+    for (mode, camera, goes_along) in [
+        ("move", false, true),
+        ("leave", false, false),
+        ("move", true, true),
+    ] {
+        if camera {
+            fx.layer(&comp, "camera", json!({}));
+        }
+        let layer = fx.layer(&comp, "solid", json!({}));
+        let out = fx.run("layer.precompose", json!({"layers": [layer], "mode": mode}));
+        let made = p(out["comp"].as_str().unwrap());
+        assert_eq!(view(&fx, &made) == was, goes_along, "{mode}, {camera}");
+        assert_eq!(view(&fx, &comp), was);
+        fx.stage.undo(&fx.author).unwrap();
+        assert!(!fx.stage.has_prim(&made), "one step");
+        assert_eq!(view(&fx, &comp), was);
     }
 }
 
@@ -2450,10 +2562,14 @@ fn in_and_out_points_stop_at_the_source() {
     };
     set(&mut fx, &layer, "stretch", Value::Float(200.0));
     assert_eq!(trim(&mut fx, &layer, None, Some(99)), (1, 21));
-    // What an older project has past it stays, until that end is set.
+    // What an older project has past it stays in the layer, until that end is
+    // set, though the layer ends with its source.
+    let kept = |fx: &Fx| query::stored_timing(&fx.stage, &layer).out_point.0 / SEC;
     set(&mut fx, &layer, "out_point", Value::Time(Time(40 * SEC)));
-    assert_eq!(trim(&mut fx, &layer, Some(3), None), (3, 40));
+    assert_eq!(trim(&mut fx, &layer, Some(3), None), (3, 21));
+    assert_eq!(kept(&fx), 40);
     assert_eq!(trim(&mut fx, &layer, None, Some(35)), (3, 21));
+    assert_eq!(kept(&fx), 21);
     fx.run(
         "layer.time_remap",
         json!({"layers": [layer], "enabled": true}),
@@ -2959,6 +3075,78 @@ fn exponential_scale_and_sequence_layers() {
     assert_eq!(fx.keys(&a, opacity), vec![2 * SEC, 3 * SEC]);
 }
 
+/// Layers with no out point of their own end with their comp: artwork that was pasted, what an
+/// agent or a script made, layers of older projects. Moved, they keep their length (AE): each
+/// starts `overlap` before the one before it ends, in the order they were selected.
+#[test]
+fn layers_that_end_with_the_comp_keep_their_length_when_they_are_moved() {
+    let mut fx = Fx::new();
+    let comp = fx.comp();
+    let end = query::comp_info(&fx.stage, &comp).unwrap().duration.0;
+    let frame = SEC / 30;
+    let span = |fx: &Fx, l: &PrimPath| {
+        let t = query::layer_timing(&fx.stage, l);
+        (t.start_time.0, t.in_point.0, t.out_point.0)
+    };
+    let made = fx.layer(&comp, "shape", json!({}));
+    let old = fx.layer(&comp, "solid", json!({}));
+    fx.run(
+        "layer.trim",
+        json!({"layers": [old], "in_point": 0, "out_point": SEC}),
+    );
+    fx.run("attr.clear", json!({"path": old, "attr": "out_point"}));
+    let drawn = bae_motion::copy_layers(&fx.stage, std::slice::from_ref(&made), Time::ZERO);
+    let out = fx.run(
+        "layer.paste_artwork",
+        json!({"comp": comp, "layers": drawn}),
+    );
+    let pasted = p(out["paths"][0].as_str().unwrap());
+    let title = fx.layer(&comp, "text", json!({}));
+    let picked = [&pasted, &title, &old, &made];
+    for l in picked {
+        let own = fx.stage.prim(l).unwrap().value("out_point").is_some();
+        assert!(!own, "{l} has an out point");
+        assert_eq!(span(&fx, l), (0, 0, end), "{l}");
+    }
+    // One undo step, whatever their order in the comp is.
+    let steps = |fx: &mut Fx, layers: [&PrimPath; 4], overlap: i64, step: i64| {
+        fx.run(
+            "layer.sequence",
+            json!({"layers": layers, "overlap": overlap}),
+        );
+        for (n, l) in layers.into_iter().enumerate() {
+            let at = n as i64 * step;
+            assert_eq!(span(fx, l), (at, at, at + end), "{n}: {l}");
+        }
+        fx.stage.undo(&fx.author).unwrap();
+        for l in layers {
+            assert_eq!(span(fx, l), (0, 0, end), "undone: {l}");
+        }
+    };
+    steps(&mut fx, picked, end - 5 * frame, 5 * frame);
+    let [a, b, c, d] = picked;
+    steps(&mut fx, [d, b, a, c], end - 5 * frame, 5 * frame);
+    steps(&mut fx, picked, 0, end);
+    // Each fades in over what it shares with the one before.
+    fx.run(
+        "layer.sequence",
+        json!({"layers": [a, b, c], "overlap": SEC, "transition": "cross_dissolve"}),
+    );
+    let opacity = "transform:opacity";
+    assert_eq!(fx.keys(b, opacity), vec![0, SEC, end - SEC, end]);
+    assert_eq!(fx.keys(c, opacity), vec![0, SEC]);
+    assert_eq!(span(&fx, c).1, 2 * (end - SEC));
+    fx.stage.undo(&fx.author).unwrap();
+    // Pasted at the current time.
+    let copied = bae_motion::copy_layers(&fx.stage, std::slice::from_ref(d), Time::ZERO);
+    let out = fx.run(
+        "layer.paste",
+        json!({"comp": comp, "layers": copied, "time": 2 * SEC}),
+    );
+    let later = p(out["paths"][0].as_str().unwrap());
+    assert_eq!(span(&fx, &later), (2 * SEC, 2 * SEC, 2 * SEC + end));
+}
+
 #[test]
 fn crop_comp_resizes_and_keeps_the_kept_part_in_place() {
     let mut fx = Fx::new();
@@ -3020,6 +3208,29 @@ fn remove_unused_consolidate_and_reduce_project() {
     assert_eq!(out["removed"], 2);
     assert!(fx.stage.has_prim(&side) && !fx.stage.has_prim(&main) && !fx.stage.has_prim(&a));
     assert!(fx.try_run("item.reduce", json!({"items": []})).is_err());
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// Two layers of one Photoshop or Illustrator file are not the same footage; the same layer
+/// twice is.
+#[test]
+fn consolidating_keeps_the_layers_of_a_file_apart() {
+    let dir = std::env::temp_dir().join(format!("bae-consolidate-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    for (name, key) in [("art.psd", "psd:layer"), ("art.ai", "ai:layer")] {
+        let file = dir.join(name);
+        std::fs::write(&file, b"art").unwrap();
+        let mut fx = Fx::new();
+        let mut import = |layer: i64| {
+            let attrs = json!({ key: Value::Int(layer) });
+            let files = json!({"files": [{"path": file, "attrs": attrs}]});
+            p(fx.run("item.import", files)["items"][0].as_str().unwrap())
+        };
+        let (first, second, again) = (import(1), import(2), import(1));
+        assert_eq!(fx.run("item.consolidate", json!({}))["removed"], 1);
+        let left = [&first, &second, &again].map(|item| fx.stage.has_prim(item));
+        assert_eq!(left, [true, true, false], "{name}");
+    }
     let _ = std::fs::remove_dir_all(dir);
 }
 
@@ -3780,6 +3991,56 @@ fn import_replace_usage_swaps_every_user_in_one_step() {
     );
 }
 
+/// Enter in the Timeline: the expressions that name the layer get its new name in the same step,
+/// so one undo takes both back (AE 26.2.1). So they do when a text layer's text is another.
+#[test]
+fn expressions_go_with_a_renamed_layer_in_one_step() {
+    let mut fx = Fx::new();
+    let comp = fx.comp();
+    let guide = fx.layer(&comp, "null", json!({"name": "Guide"}));
+    let text = fx.layer(&comp, "text", json!({"text": "Hello"}));
+    let solid = fx.layer(&comp, "solid", json!({}));
+    let set = |fx: &mut Fx, attr: &str, source: &str| {
+        let expression = json!({"path": solid, "attr": attr, "source": source});
+        fx.run("attr.set_expression", expression);
+    };
+    set(
+        &mut fx,
+        "transform:opacity",
+        "thisComp.layer(\"Guide\").transform.opacity / 2",
+    );
+    set(
+        &mut fx,
+        "transform:rotation",
+        "thisComp.layer(\"Hello\").index",
+    );
+    let said = |fx: &Fx, attr: &str| {
+        let spec = query::attr_spec(&fx.stage, &solid, attr).unwrap();
+        spec.expression.as_ref().unwrap().source.clone()
+    };
+    let before = (
+        said(&fx, "transform:opacity"),
+        said(&fx, "transform:rotation"),
+    );
+    fx.run("layer.set_name", json!({"layer": guide, "name": "Steer"}));
+    let steer = "thisComp.layer(\"Steer\").transform.opacity / 2";
+    assert_eq!(said(&fx, "transform:opacity"), steer);
+    let author = fx.author.clone();
+    fx.stage.undo(&author).unwrap();
+    assert_eq!(query::display_name_of(&fx.stage, &guide), "Guide");
+    assert_eq!(said(&fx, "transform:opacity"), before.0);
+
+    fx.run("text.set_text", json!({"layer": text, "text": "World"}));
+    assert_eq!(query::display_name_of(&fx.stage, &text), "World");
+    assert_eq!(
+        said(&fx, "transform:rotation"),
+        "thisComp.layer(\"World\").index"
+    );
+    fx.stage.undo(&author).unwrap();
+    assert_eq!(query::display_name_of(&fx.stage, &text), "Hello");
+    assert_eq!(said(&fx, "transform:rotation"), before.1);
+}
+
 #[test]
 fn default_numbers_in_one_transaction_follow_renames_and_deletes() {
     let mut fx = Fx::new();
@@ -4169,6 +4430,41 @@ fn a_presets_shapes_go_into_an_empty_shape_layer_or_a_new_one() {
         json!({"parent": parent, "items": [{"path": copied, "tree": group}]}),
     );
     assert_eq!(fx.stage.children(&parent).len(), 1);
+}
+
+/// A mask pasted into another layer is as far from its middle, for text and shapes their
+/// origin, as it was in its own; so are its keyframes (AE 26.2.1).
+#[test]
+fn a_pasted_mask_goes_by_the_middle_of_the_layer() {
+    let mut fx = Fx::new();
+    let comp = fx.comp();
+    let large = fx.layer(&comp, "solid", json!({"size": [640, 360]}));
+    let small = fx.layer(&comp, "solid", json!({"size": [200, 100]}));
+    let text = fx.layer(&comp, "text", json!({"text": "Hi"}));
+    let mask = fx.run(
+        "mask.create",
+        json!({"layer": large, "kind": "rect", "position": [140.0, 160.0], "size": [200.0, 120.0]}),
+    );
+    let mask = p(mask["mask"].as_str().unwrap());
+    let corner = |fx: &Fx, mask: &PrimPath| {
+        let Some(Value::Bezier(path)) = fx.value(mask, "path") else {
+            panic!("no path");
+        };
+        let least = |i: usize| path.vertices.iter().map(|v| v[i]).fold(f64::MAX, f64::min);
+        [least(0), least(1)]
+    };
+    let at = corner(&fx, &mask);
+    let items = bae_motion::content::copy_content(&fx.stage, std::slice::from_ref(&mask));
+    for (to, by) in [
+        (&text, [-320.0, -180.0]),
+        (&small, [-220.0, -130.0]),
+        (&large, [0.0, 0.0]),
+    ] {
+        let parent = to.child("masks").unwrap();
+        let out = fx.run("content.paste", json!({"parent": parent, "items": items}));
+        let pasted = p(out["prims"][0].as_str().unwrap());
+        assert_eq!(corner(&fx, &pasted), [at[0] + by[0], at[1] + by[1]], "{to}");
+    }
 }
 
 /// A comp may be called "layers", as what holds the layers of a comp is: what
@@ -4937,7 +5233,7 @@ fn what_a_plug_in_keeps_goes_with_its_effect() {
     let comp = fx.comp();
     let layer = fx.layer(&comp, "solid", json!({}));
     let other = fx.layer(&comp, "solid", json!({}));
-    let state = Value::Bytes((0..=255).collect());
+    let state = Value::Bytes((0..=255).collect::<Vec<u8>>().into());
     // As an AE preset brings it.
     let preset = json!([{"match_name": "Plugin/Scene", "values": {"state": state}}]);
     let out = fx.run(
@@ -5003,6 +5299,75 @@ fn footage_with_sound_only_is_an_audio_layer() {
     };
     assert_eq!(kind("beat.wav", false), Some(Value::Enum("audio".into())));
     assert_eq!(kind("take.mov", true), Some(Value::Enum("footage".into())));
+}
+
+/// A comp made from a sound is as long as that, and as large as the comp that is open (AE 26.2.1:
+/// dropped on New Composition), not one pixel; with something to see in it, as large as that.
+#[test]
+fn a_comp_from_a_sound_is_as_large_as_the_open_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut fx = Fx::new();
+    let film = json!({"width": 640, "height": 360, "fps": 25});
+    let film = fx.run("comp.create", film)["path"].clone();
+    let shot = json!({"width": 320, "height": 180, "fps": 24});
+    let shot = fx.run("comp.create", shot)["path"].clone();
+    let file = dir.path().join("beat.wav");
+    std::fs::write(&file, "beat").unwrap();
+    let out = fx.run(
+        "item.import",
+        json!({"files": [{"path": file, "attrs": {
+            "duration": {"type": "time", "value": Time::from_seconds(5.0)},
+            "has_video": {"type": "bool", "value": false},
+            "has_audio": {"type": "bool", "value": true}}}]}),
+    );
+    let sound = &out["items"][0];
+    let mut made = |params: Json| {
+        let out = fx.run("comp.create_from_items", params);
+        let comp = p(out["comps"][0].as_str().unwrap());
+        let info = query::comp_info(&fx.stage, &comp).unwrap();
+        let rate = info.frame_rate.as_f64();
+        (info.width, info.height, rate, info.duration.as_seconds())
+    };
+    let like = json!({"items": [sound], "like": film});
+    assert_eq!(made(like), (640, 360, 25.0, 5.0));
+    assert_eq!(made(json!({"items": [sound]})), (1920, 1080, 30.0, 5.0));
+    let both = json!({"items": [sound, shot], "like": film});
+    let (width, height, rate, _) = made(both);
+    assert_eq!((width, height, rate), (320, 180, 24.0));
+}
+
+/// A comp made of a footage item goes by the item's name without the ending of a file, or the
+/// frames of a sequence; with a number where an item has the name (AE 26.2.1).
+#[test]
+fn a_comp_from_footage_is_named_without_the_ending() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut fx = Fx::new();
+    let mut item = |name: &str| {
+        let file = dir.path().join("a.png");
+        std::fs::write(&file, "a").unwrap();
+        let files = json!({"files": [{"path": file, "attrs": {}}]});
+        let item = fx.run("item.import", files)["items"][0].clone();
+        let named = json!({"type": "string", "value": name});
+        fx.run(
+            "attr.set",
+            json!({"path": item, "attr": "name", "value": named}),
+        );
+        let out = fx.run("comp.create_from_items", json!({"items": [item]}));
+        let comp = p(out["comps"][0].as_str().unwrap());
+        query::display_name_of(&fx.stage, &comp)
+    };
+    for (footage, comp) in [
+        ("beat.wav", "beat"),
+        ("v1.2 final.png", "v1.2 final"),
+        ("other.name", "other"),
+        ("shot_[0001-0003].png", "shot"),
+        ("plain", "plain 2"),
+        // The third of that name.
+        ("plain.png", "plain 3"),
+        (".png", ".png 2"),
+    ] {
+        assert_eq!(item(footage), comp, "{footage}");
+    }
 }
 
 /// An AE preset's points and positions are as wide on the screen in a layer or
@@ -5191,4 +5556,133 @@ fn a_working_space_is_one_of_those_there_are() {
     f.run("attr.set", brought);
     let all = json!({"working_space": "Rec.2100 PQ W203", "linearize": true});
     f.run("project.set_settings", all);
+}
+
+/// A keyframe is set by writing those that change, not all of them. What the attribute
+/// becomes is what it does when it is worked out as a whole, whatever its keyframes are:
+/// automatic in time or in space, roving, first, last, or there already.
+#[test]
+fn one_keyframe_set_leaves_what_the_whole_attribute_becomes() {
+    use bae_model::{Keyframe, KeyframeFlags, Op};
+    let mut random = 7_u64;
+    let mut next = |below: u64| {
+        random = random
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1);
+        (random >> 33) % below
+    };
+    for name in ["rotation", "position", "scale", "orientation"] {
+        let attr = format!("transform:{name}");
+        let mut f = Fx::new();
+        let comp = f.comp();
+        let layer = f.layer(&comp, "solid", json!({}));
+        f.run(
+            "attr.set_animated",
+            json!({"path": layer, "attr": attr, "animated": true, "time": Time(SEC)}),
+        );
+        for step in 0..400 {
+            let time = Time(SEC / 10 * next(60) as i64);
+            let value = match name {
+                "rotation" => Value::Float(next(100) as f64),
+                _ => Value::Vec3([next(100) as f64, next(100) as f64, next(100) as f64]),
+            };
+            // Now and then one gets options of its own, the others being brought up to
+            // date with it.
+            if step % 7 == 3 {
+                let mut spec = query::attr_spec(&f.stage, &layer, &attr).unwrap().clone();
+                let flags = KeyframeFlags {
+                    temporal_auto_bezier: next(2) == 0,
+                    spatial_auto_bezier: name == "position" && next(2) == 0,
+                    roving: name == "position" && step > 200 && next(4) == 0,
+                    ..Default::default()
+                };
+                let key = Keyframe {
+                    flags,
+                    ..Keyframe::linear(value)
+                };
+                spec.keyframes.insert(time, key);
+                let kind = bae_anim::schema::curve_kind(&attr, &spec);
+                spec.keyframes = bae_anim::edit::update_auto_values(&spec.keyframes, kind);
+                let (path, attr) = (layer.clone(), attr.clone());
+                f.stage
+                    .transact(&f.author, "options", |tx| {
+                        let spec = Some(spec);
+                        tx.apply(Op::SetAttr { path, attr, spec })
+                    })
+                    .unwrap();
+                continue;
+            }
+            let whole = bae_motion::keys::spec_with_value_at(
+                &f.stage,
+                &layer,
+                &attr,
+                time,
+                value.clone(),
+                false,
+            );
+            f.run(
+                "attr.set_at",
+                json!({"path": layer, "attr": attr, "time": time, "value": value}),
+            );
+            let now = query::attr_spec(&f.stage, &layer, &attr).unwrap();
+            assert_eq!(*now, whole, "{attr}, step {step}");
+        }
+        assert!(
+            query::attr_spec(&f.stage, &layer, &attr)
+                .unwrap()
+                .keyframes
+                .len()
+                > 40
+        );
+    }
+}
+
+/// AE 26.2.1, 30 frames per second, a value changed in the window at frame 30 with a
+/// keyframe at 30 and a part: up to half a frame away it is that keyframe, which comes to
+/// the frame and keeps its ease; further away there are two. A script's time is exact.
+#[test]
+fn a_keyframe_beside_the_frame_is_the_one_a_value_edit_changes() {
+    use bae_model::{Interpolation, Keyframe, Op};
+    let frame = SEC / 30;
+    let part = |of: f64| Time(SEC + (of * frame as f64) as i64);
+    let cases = [0.0001, 0.02, 0.1, 0.4, -0.02, -0.1, -0.4].map(|of| (of, true));
+    for (of, same) in cases.into_iter().chain([(0.6, false), (-0.6, false)]) {
+        for exact in [false, true] {
+            let mut f = Fx::new();
+            let comp = f.comp();
+            let layer = f.layer(&comp, "solid", json!({}));
+            let eased = |v: f64| Keyframe {
+                interp_in: Interpolation::Bezier,
+                interp_out: Interpolation::Bezier,
+                ..Keyframe::linear(Value::Float(v))
+            };
+            let mut spec = bae_model::AttrSpec::default();
+            for (t, v) in [(Time(0), 0.0), (part(of), 5.0), (Time(2 * SEC), 9.0)] {
+                spec.keyframes.insert(t, eased(v));
+            }
+            let (path, attr) = (layer.clone(), "transform:rotation".to_owned());
+            f.stage
+                .transact(&f.author, "keys", |tx| {
+                    let spec = Some(spec);
+                    tx.apply(Op::SetAttr { path, attr, spec })
+                })
+                .unwrap();
+            f.run(
+                "attr.set_at",
+                json!({"path": layer, "attr": "transform:rotation", "time": SEC, "value": Value::Float(7.0), "exact": exact}),
+            );
+            let now = query::attr_spec(&f.stage, &layer, "transform:rotation").unwrap();
+            let new = &now.keyframes[&Time(SEC)];
+            assert_eq!(new.value, Value::Float(7.0), "{of} {exact}");
+            let one = same && !exact;
+            assert_eq!(now.keyframes.len(), if one { 3 } else { 4 }, "{of} {exact}");
+            if one {
+                assert_eq!(
+                    new.interp_out,
+                    Interpolation::Bezier,
+                    "{of}: its ease stays"
+                );
+            }
+        }
+    }
 }

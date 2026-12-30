@@ -233,7 +233,8 @@ fn a_marquee_from_the_empty_layer_list_reaches_over_the_bars() {
     let bars = bars(&h);
     let list = h.get_by_label("Timeline Layer List").rect();
     let graph = time_graph(&h);
-    let from = pos2(list.left() + 40.0, list.top() + 30.0);
+    // (Below the rows: the list's name is that of all that is empty in it.)
+    let from = pos2(list.left() + 40.0, below_bars(&h, 0.5).y);
     let to = pos2(graph.left() + 150.0, bars[2].center().y);
     press_and_move(&mut h, from, to, Modifiers::NONE);
     let boxes = marquees(&h);

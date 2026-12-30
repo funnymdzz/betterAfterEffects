@@ -42,6 +42,9 @@ const GAMMA: f64 = 2.4;
 /// more. (Without Unmult it is opaque up to there, as the plug-in's is.)
 const REACH: f64 = 0.49;
 const MARGIN: f64 = 53.0;
+/// The least exposure: at 0 the plug-in draws what it draws at this, pixel by pixel. (A
+/// shock wave whose exposure had come down to 0 lost its glow without it.)
+const LEAST_EXPOSURE: f64 = 0.001;
 
 /// Deep Glow as BAE draws it: in the registry ([`DEEP_GLOW_ID`]) for no plug-in, and
 /// for an installed one ([`Effect::stand_in`]) the glow with its controls.
@@ -168,7 +171,7 @@ impl Glow {
         let across = number(C::Aspect, 1.0).clamp(0.0, 2.0);
         Look {
             radius: number(C::Radius, 0.0).clamp(0.0, 2000.0),
-            exposure: number(C::Exposure, 1.0).max(0.0),
+            exposure: number(C::Exposure, 1.0).max(LEAST_EXPOSURE),
             screen: choice(C::Blend, 1) == 1,
             gamma,
             source: part(C::SourceOpacity, 100.0),

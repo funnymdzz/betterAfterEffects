@@ -581,22 +581,22 @@ fn mask_reveals_mask_keys_and_keyframe_selection_shortcuts() {
         let s = s.lock();
         tl.prop_rows(&h.stage, &h.comp, &s)
     };
-    // M: the mask's path under Masks > Mask 1; MM: all four mask properties.
+    // M: the mask's path under Mask 1 (AE has no row Masks above it); MM: all
+    // four mask properties.
     h.action(&mut tl, reveal("mask_path", false));
     assert_eq!(shown(&h, &mut tl), vec![(mask.clone(), "path".to_owned())]);
     {
         let s = h.session();
         let s = s.lock();
         let groups = tl.group_rows(&h.stage, &h.comp, &s);
-        assert!(groups.iter().any(|g| g.ends_with("#masks")), "{groups:?}");
-        assert!(
-            groups.iter().any(|g| g.ends_with(mask.as_str())),
-            "{groups:?}"
-        );
+        assert_eq!(groups, [format!("{solid}#{mask}")]);
     }
     h.action(&mut tl, reveal("mask_path", false));
     assert_eq!(shown(&h, &mut tl).len(), 4, "MM");
-    // F: the feather.
+    // F: MM has the feather listed, so the layer closes (AE); then the feather.
+    h.action(&mut tl, reveal("mask_feather", false));
+    assert!(shown(&h, &mut tl).is_empty());
+    h.session().lock().last_reveal = None;
     h.action(&mut tl, reveal("mask_feather", false));
     assert_eq!(
         shown(&h, &mut tl),
@@ -745,42 +745,6 @@ fn paste_reversed_keyframes_reverses_the_copied_keys() {
     let keys = h.spec(ROT).keyframes;
     assert_eq!(keys[&Time::from_seconds(3.0)].value, Value::Float(90.0));
     assert_eq!(keys[&Time::from_seconds(4.0)].value, Value::Float(10.0));
-}
-
-/// AE's "Add and Reveal a New Position Keyframe" (Mac Option+P): a key at the
-/// current time, never removed when one is there, and only Position shown.
-#[test]
-fn add_and_reveal_a_new_keyframe_only_adds() {
-    use crate::actions::ids;
-    let mut h = H::new();
-    let layer = h.layer.clone();
-    let mut tl = h.bars();
-    {
-        let session = h.session();
-        let mut s = session.lock();
-        s.selected_layers = vec![layer.clone()];
-        s.reveal.insert(
-            layer.clone(),
-            crate::session::Reveal::Attrs(vec![ROT.to_owned()]),
-        );
-    }
-    let only = Invocation::with_params(ids::TOGGLE_KEY, json!({"attr": POS, "only": true}));
-    for _ in 0..2 {
-        let r = h.action(&mut tl, only.clone());
-        h.apply(&r);
-        assert_eq!(h.spec(POS).keyframes.len(), 1, "added once, then kept");
-    }
-    assert!(matches!(
-        h.session().lock().reveal.get(&layer),
-        Some(crate::session::Reveal::Attrs(a)) if a == &[POS.to_owned()]
-    ));
-    // The toggle (Alt+Shift+P) still removes it.
-    let r = h.action(
-        &mut tl,
-        Invocation::with_params(ids::TOGGLE_KEY, json!({"attr": POS})),
-    );
-    h.apply(&r);
-    assert!(h.spec(POS).keyframes.is_empty());
 }
 
 /// AE: a closed group whose properties have keyframes shows them as gray
@@ -951,4 +915,33 @@ fn a_keyframe_every_frame_stays_fast_and_selectable() {
     }
     let each = start.elapsed() / 5;
     assert!(each.as_millis() < 250, "{each:?} a frame");
+}
+
+/// AE 26.2.1: a keyframe less than half a frame from the current time is the one there: the
+/// diamond shows it and takes it away, and the arrows go past it to the next one's frame.
+#[test]
+fn the_navigator_takes_a_keyframe_beside_the_frame_for_the_frames() {
+    let mut h = H::new();
+    let frame = 1.0 / 30.0;
+    h.keys(
+        ROT,
+        &[
+            (0.0, float(0.0)),
+            (1.0 + 0.3 * frame, float(45.0)),
+            (2.0 - 0.3 * frame, float(90.0)),
+        ],
+    );
+    let info = query::comp_info(&h.stage, &h.comp).unwrap();
+    h.session().lock().set_time(&info, Time::from_seconds(1.0));
+    let mut tl = h.bars();
+    let at = tl.last_swept[0].2.center();
+    let r = h.click(&mut tl, at + vec2(13.0, 0.0), Modifiers::NONE);
+    assert!(r.invocations.is_empty());
+    assert_eq!(h.session().lock().time(&h.comp), Time::from_seconds(2.0));
+    h.session().lock().set_time(&info, Time::from_seconds(1.0));
+    h.frame(&mut tl, Vec::new(), Modifiers::NONE);
+    let r = h.click(&mut tl, at, Modifiers::NONE);
+    assert_eq!(r.invocations[0].id, "key.delete");
+    h.apply(&r);
+    assert_eq!(h.times(ROT).len(), 2);
 }

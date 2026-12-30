@@ -1,4 +1,4 @@
-//! Stereo output meters and the linked master fader.
+//! Stereo output meters, and the Audio Levels of the selected layer on three sliders (AE).
 use super::*;
 use bae_ui::widgets::HotNumber;
 use egui::{Color32, Stroke};
@@ -19,12 +19,19 @@ impl Default for Options {
     fn default() -> Self {
         Self {
             percentage: false,
-            minimum_db: -60,
+            minimum_db: -12,
         }
     }
 }
 
+/// How far the master volume goes down.
+const QUIETEST: f64 = -60.0;
+
 impl Options {
+    /// Where the meters begin: at −24 dB with AE's slider minimum of −12 dB.
+    fn meter_db(self) -> i8 {
+        self.minimum_db.min(-24)
+    }
     fn display(self, db: f64) -> String {
         if self.percentage {
             format!("{:.1}%", 100.0 * 10.0_f64.powf(db / 20.0))
@@ -41,7 +48,7 @@ impl Options {
             .parse::<f64>()
             .ok()?;
         if self.percentage {
-            (value >= 0.0).then(|| (20.0 * (value / 100.0).log10()).max(f64::from(self.minimum_db)))
+            (value >= 0.0).then(|| (20.0 * (value / 100.0).log10()).max(QUIETEST))
         } else {
             Some(value)
         }
@@ -52,6 +59,9 @@ impl Options {
 pub struct AudioOptionsDialog {
     current: Arc<Mutex<Options>>,
     draft: Options,
+    session: SharedSession,
+    /// The volume BAE plays at (AE has none of its own).
+    master_db: f64,
 }
 
 impl AudioOptionsDialog {
@@ -63,7 +73,7 @@ impl AudioOptionsDialog {
             |ui| {
                 ui.set_width(290.0);
                 ui.spacing_mut().item_spacing.y = 8.0;
-                let labels = [tr("Units"), tr("Slider Minimum")];
+                let labels = [tr("Units"), tr("Slider Minimum"), tr("Master Volume")];
                 let units = [tr("Decibels (dB)"), tr("Percentage")];
                 let label = labels
                     .iter()
@@ -91,30 +101,53 @@ impl AudioOptionsDialog {
                 let mut i = MINIMUMS.iter().position(|m| *m == current).unwrap_or(4);
                 choose(ui, labels[1], "minimum", &mut i, &names);
                 self.draft.minimum_db = MINIMUMS[i];
+                dialog::line(ui, dialog::CONTROL_H, |ui| {
+                    dialog::label_to(ui, label, labels[2]);
+                    dialog::at_x(ui, label + 8.0);
+                    let options = self.draft;
+                    let display = move |db: f64| options.display(db);
+                    let parse = move |text: &str| options.parse(text);
+                    ui.add(
+                        HotNumber::new(&mut self.master_db)
+                            .label(labels[2])
+                            .range(QUIETEST..=12.0)
+                            .speed(0.1)
+                            .decimals(1)
+                            .text(&display, &parse)
+                            .boxed(70.0),
+                    );
+                });
                 dialog::buttons(ui, true)
             },
         );
         if outcome == Some(Outcome::Ok) {
             *self.current.lock().unwrap() = self.draft;
+            let mut s = self.session.lock();
+            s.master_db = self.master_db as f32;
+            if let Some(output) = &s.output {
+                output.set_gain(10.0_f32.powf(s.master_db / 20.0));
+            }
         }
         !matches!(outcome, Some(Outcome::Ok | Outcome::Cancel))
     }
 }
 
-pub(super) struct AudioPanel {
+pub(crate) struct AudioPanel {
     levels: [f32; 2],
     options: Arc<Mutex<Options>>,
+    eval: EvalCache,
 }
 
 impl AudioPanel {
-    pub(super) fn from_state(saved: Option<&serde_json::Value>) -> Self {
+    pub(crate) fn from_state(saved: Option<&serde_json::Value>) -> Self {
         let options: Options = saved
             .and_then(|v| serde_json::from_value(v.clone()).ok())
             .filter(|o: &Options| MINIMUMS.contains(&o.minimum_db))
             .unwrap_or_default();
         Self {
-            levels: [f32::from(options.minimum_db); 2],
+            levels: [f32::from(options.meter_db()); 2],
             options: Arc::new(Mutex::new(options)),
+            eval: EvalCache::default(),
         }
     }
 
@@ -130,11 +163,15 @@ impl Panel for AudioPanel {
 
     fn menu(&mut self, ui: &mut Ui, cx: &mut PanelContext<'_>) {
         if ui.button(tr("Options...")).clicked() {
+            let session = common::session(cx.resources);
+            let master_db = session.lock().master_db.into();
             crate::dialogs::audio_options(
                 cx,
                 AudioOptionsDialog {
                     current: self.options.clone(),
                     draft: self.options(),
+                    session,
+                    master_db,
                 },
             );
             ui.close();
@@ -147,24 +184,31 @@ impl Panel for AudioPanel {
 
     fn ui(&mut self, ui: &mut Ui, cx: &mut PanelContext<'_>) {
         let session = common::session(cx.resources);
-        let (peaks, monitoring, mut master_db) = {
-            let s = session.lock();
+        let (peaks, monitoring, now, layer) = {
+            let mut s = session.lock();
+            s.sync(cx.stage);
+            // (One layer that sounds: with several selected AE's sliders are gray.)
+            let layer = match s.selected_layers.as_slice() {
+                [one] => bae_media::audio::layer_footage(cx.stage, one).map(|_| one.clone()),
+                _ => None,
+            };
             (
                 s.output.as_ref().map(|o| o.peaks()),
                 s.monitoring_audio(),
-                s.master_db,
+                s.active_time(),
+                layer,
             )
         };
         let options = self.options();
-        let minimum = f32::from(options.minimum_db);
+        let minimum = f32::from(options.meter_db());
         let decay = ui.input(|i| i.stable_dt) * 32.0;
         for (channel, level) in self.levels.iter_mut().enumerate() {
             *level = peaks.map_or(minimum, |p| {
                 (20.0 * p[channel].log10()).max(*level - decay).max(minimum)
             });
         }
-        // AE 26: the meters at the left with their scale, the slider with its
-        // own after them, its value under it.
+        // AE 26: the meters at the left with their scale, then the sliders of the selected
+        // layer's left side, of both and of its right side, their scale and the two values.
         let area = ui.available_rect_before_wrap();
         let height = (ui.available_height() - 38.0).max(48.0);
         let top = area.top() + 14.0;
@@ -174,38 +218,89 @@ impl Panel for AudioPanel {
         scale(
             ui,
             meters,
-            meters.center().x + 30.0,
+            meters.center().x + 34.0,
             Align2::CENTER_CENTER,
             &marks.meters,
         );
-        let line = area.left() + 100.0;
-        let slide = Rect::from_min_size(pos2(line - 9.0, top), vec2(18.0, height));
-        let before = master_db;
-        volume_slider(ui, slide, &mut master_db, minimum..=12.0);
-        scale(ui, slide, line + 14.0, Align2::LEFT_CENTER, &marks.slider);
-        let value = Rect::from_center_size(pos2(line, slide.bottom() + 14.0), vec2(64.0, 18.0));
-        let mut child = ui.new_child(egui::UiBuilder::new().max_rect(value).layout(
-            egui::Layout::centered_and_justified(egui::Direction::LeftToRight),
-        ));
-        let display = move |db: f64| options.display(db);
-        let parse = move |text: &str| options.parse(text);
-        let mut db = f64::from(master_db);
-        child.add(
-            HotNumber::new(&mut db)
-                .label(tr("Master Volume"))
-                .range(f64::from(minimum)..=12.0)
-                .speed(0.1)
-                .decimals(1)
-                .text(&display, &parse),
-        );
-        master_db = db as f32;
-        ui.advance_cursor_after_rect(Rect::from_min_max(area.min, value.max));
-        if master_db != before {
-            let mut s = session.lock();
-            s.master_db = master_db;
-            if let Some(output) = &s.output {
-                output.set_gain(10.0_f32.powf(master_db / 20.0));
+        let value = layer.as_ref().and_then(|l| {
+            let shown = session.lock().preview_value(l, common::LEVELS).cloned();
+            shown.or_else(|| {
+                let eval = self.eval.get(cx.stage);
+                common::current_value(eval, cx.stage, l, common::LEVELS, now)
+            })
+        });
+        let value = match value {
+            Some(Value::Vec2(v)) => Some(v),
+            _ => None,
+        };
+        let levels = value.unwrap_or_default();
+        let middle = (levels[0] + levels[1]) / 2.0;
+        let mut edit = common::Edit::None;
+        let mut apply = |n: common::Num, i: usize| {
+            let to = |x: f64| {
+                let by = [x - levels[0], x - middle, x - levels[1]][i];
+                Value::Vec2([0, 1].map(|c| {
+                    if i == 1 || i == 2 * c {
+                        levels[c] + by
+                    } else {
+                        levels[c]
+                    }
+                }))
+            };
+            match n {
+                common::Num::None => {}
+                common::Num::Typing => edit = common::Edit::Typing,
+                common::Num::Live(x) => edit = common::Edit::Live(to(x)),
+                common::Num::Commit(x) | common::Num::Typed(x) => {
+                    edit = common::Edit::Commit(to(x));
+                }
             }
+        };
+        let names = [tr("Left"), tr("Left and Right"), tr("Right")];
+        let slide = |i: usize| {
+            let x = area.left() + 92.0 + 23.5 * i as f32;
+            Rect::from_min_size(pos2(x - 9.0, top), vec2(18.0, height))
+        };
+        ui.add_enabled_ui(value.is_some(), |ui| {
+            for (i, db) in [levels[0], middle, levels[1]].into_iter().enumerate() {
+                let n = level_slider(ui, slide(i), names[i], db, options.minimum_db.into());
+                apply(n, i);
+                if i == 1 {
+                    continue;
+                }
+                let at = pos2(slide(i).center().x, top + height + 14.0);
+                let mut child = ui.new_child(
+                    egui::UiBuilder::new()
+                        .max_rect(Rect::from_center_size(at, vec2(44.0, 18.0)))
+                        .layout(egui::Layout::centered_and_justified(
+                            egui::Direction::LeftToRight,
+                        )),
+                );
+                let style = common::NumStyle {
+                    trim: true,
+                    places: Some(1),
+                    share: options.percentage,
+                    range: layer
+                        .as_ref()
+                        .and_then(|l| common::value_range(cx.stage, l, common::LEVELS)),
+                    ..Default::default()
+                };
+                let id = ui.id().with(("level", i));
+                let ink = color::ACCENT;
+                let n =
+                    common::number(&mut child, id, db, common::LEVELS, "", names[i], ink, style);
+                apply(n, i);
+            }
+        });
+        let last = slide(2);
+        let x = last.center().x + 15.0;
+        scale(ui, last, x, Align2::LEFT_CENTER, &marks.slider);
+        ui.advance_cursor_after_rect(Rect::from_min_max(
+            area.min,
+            pos2(last.right(), top + height + 23.0),
+        ));
+        if let Some(layer) = &layer {
+            common::apply_edit(cx, &session, layer, common::LEVELS, now, edit);
         }
         if monitoring || self.levels.iter().any(|level| *level > minimum) {
             ui.ctx()
@@ -226,8 +321,8 @@ struct Scales {
 
 /// The two scales with as many steps as `height` has room for.
 fn marks(options: Options, height: f32) -> Scales {
-    let minimum = i32::from(options.minimum_db);
-    let scale = |top: i32| {
+    let scale = |minimum: i8, top: i32| {
+        let minimum = i32::from(minimum);
         let span = (top - minimum) as f32;
         // Half decibels: 1.5 dB apart where the panel is high enough (AE).
         let step = [3, 6, 12, 24, 48]
@@ -251,8 +346,8 @@ fn marks(options: Options, height: f32) -> Scales {
             .collect()
     };
     Scales {
-        meters: scale(0),
-        slider: scale(12),
+        meters: scale(options.meter_db(), 0),
+        slider: scale(options.minimum_db, 12),
     }
 }
 
@@ -267,7 +362,7 @@ fn scale(ui: &Ui, beside: Rect, x: f32, align: Align2, marks: &Marks) {
 /// The left and right output meters: green, yellow from −6 dB, with a box on
 /// top that turns red above 0 dB.
 fn meter_bars(ui: &Ui, at: Rect, levels: [f32; 2], options: Options) {
-    let minimum = f32::from(options.minimum_db);
+    let minimum = f32::from(options.meter_db());
     let y = |db: f32| at.bottom() - (db.clamp(minimum, 0.0) - minimum) / -minimum * at.height();
     let p = ui.painter();
     for (i, label) in ["Left output level", "Right output level"]
@@ -307,22 +402,26 @@ fn meter_bars(ui: &Ui, at: Rect, levels: [f32; 2], options: Options) {
     }
 }
 
-/// AE's upright slider: a thin line with a ring on it. A double click sets it
-/// back to 0 dB.
-fn volume_slider(ui: &Ui, at: Rect, db: &mut f32, range: std::ops::RangeInclusive<f32>) {
+/// AE's upright slider: a thin line with a ring on it, which goes where it is pressed.
+fn level_slider(ui: &Ui, at: Rect, name: &str, db: f64, minimum: f32) -> common::Num {
     const RADIUS: f32 = 6.5;
-    let span = range.end() - range.start();
-    let resp = ui.interact(at, ui.id().with("master_volume"), Sense::click_and_drag());
-    if bae_ui::clicks::double_clicked(&resp) {
-        *db = 0.0;
-    } else if let Some(p) = resp.interact_pointer_pos()
-        && resp.is_pointer_button_down_on()
-        && ui.input(|i| i.pointer.primary_down())
-    {
+    let maximum = common::LEVEL_DRAGGED as f32;
+    let span = maximum - minimum;
+    let resp = ui.interact(at, ui.id().with(name), Sense::click_and_drag());
+    let to = |p: egui::Pos2| {
         let up = ((at.bottom() - p.y) / at.height()).clamp(0.0, 1.0);
-        *db = ((range.start() + up * span) * 10.0).round() / 10.0;
-    }
-    let up = ((*db - range.start()) / span).clamp(0.0, 1.0);
+        (f64::from(minimum + up * span) * 100.0).round() / 100.0
+    };
+    let edit = match resp.interact_pointer_pos().map(to) {
+        Some(to) if resp.clicked() || resp.drag_stopped_by(egui::PointerButton::Primary) => {
+            common::Num::Commit(to)
+        }
+        Some(to) if resp.is_pointer_button_down_on() && ui.input(|i| i.pointer.primary_down()) => {
+            common::Num::Live(to)
+        }
+        _ => common::Num::None,
+    };
+    let up = ((db as f32 - minimum) / span).clamp(0.0, 1.0);
     let knob = pos2(at.center().x, at.bottom() - up * at.height());
     let p = ui.painter();
     let line = Stroke::new(1.5, color::NAVIGATOR);
@@ -333,31 +432,30 @@ fn volume_slider(ui: &Ui, at: Rect, db: &mut f32, range: std::ops::RangeInclusiv
     if knob.y + gap < at.bottom() {
         p.vline(knob.x, knob.y + gap..=at.bottom(), line);
     }
-    let ring = if resp.hovered() || resp.dragged() {
+    let ring = if !ui.is_enabled() {
+        color::NAVIGATOR
+    } else if resp.hovered() || resp.dragged() {
         Color32::WHITE
     } else {
         color::TEXT_STRONG
     };
     p.circle_stroke(knob, RADIUS - 1.0, Stroke::new(2.0, ring));
-    resp.labeled_value(
-        egui::WidgetType::Slider,
-        tr("Master Volume"),
-        &format!("{db:.1} dB"),
-    );
+    resp.labeled_value(egui::WidgetType::Slider, name, &format!("{db:.2} dB"));
+    edit
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     #[test]
-    fn changing_units_preserves_gain_and_clamps_silence_to_the_selected_floor() {
+    fn changing_units_preserves_gain_and_silence_is_the_quietest() {
         let options = Options {
             percentage: true,
             minimum_db: -84,
         };
         assert_eq!(options.display(0.0), "100.0%");
         assert_eq!(options.parse("100%"), Some(0.0));
-        assert_eq!(options.parse("0%"), Some(-84.0));
+        assert_eq!(options.parse("0%"), Some(QUIETEST));
         assert_eq!(Options::default().parse("-12 dB"), Some(-12.0));
         assert!(MINIMUMS.contains(&Options::default().minimum_db));
     }

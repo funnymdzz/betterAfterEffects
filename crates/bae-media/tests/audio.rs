@@ -523,25 +523,102 @@ fn an_mp3_without_a_length_is_counted() {
     assert!(late.samples.iter().any(|v| v.abs() > 0.05));
 }
 
+/// 24 bits with the high byte first, as QuickTime has them: 440 Hz at half of full scale.
+#[test]
+fn a_movie_says_which_byte_is_first() {
+    let mut source = FileAudio::open(&fixture("high-byte-first.mov")).unwrap();
+    let sound = source.read(0, 4800).unwrap();
+    assert_eq!((sound.sample_rate, sound.frames()), (RATE, 4800));
+    for (i, heard) in sound.samples.iter().enumerate() {
+        let tone = (i as f64 * 440.0 / 48_000.0 * std::f64::consts::TAU).sin() * 0.5;
+        assert!(
+            (f64::from(*heard) - tone).abs() < 1e-5,
+            "{i}: {heard}, not {tone}"
+        );
+    }
+}
+
+/// Bytes of an MP3 in a file of another kind are not its sound: rather none than noise. An MP3
+/// by another name is one.
+#[test]
+fn what_is_found_by_chance_is_not_played() {
+    let dir = tempfile::tempdir().unwrap();
+    let mp3 = std::fs::read(fixture("no-length.mp3")).unwrap();
+    let pieces = mp3
+        .chunks(90)
+        .flat_map(|piece| [piece, &[1, 2, 3, 4]].concat());
+    let pieces: Vec<u8> = pieces.collect();
+    let front = [&[7; 3000][..], &mp3].concat();
+    for (name, bytes, heard) in [
+        ("other.dts", &pieces, false),
+        ("other.dv", &pieces, false),
+        ("other.mka", &pieces, false),
+        ("junk-in-front.mp3", &front, true),
+        ("damaged.mp3", &pieces, true),
+        ("damaged.MP2", &pieces, true),
+        ("really-mp3.dts", &mp3, true),
+        ("really-mp3.m4a", &mp3, true),
+    ] {
+        let path = dir.path().join(name);
+        std::fs::write(&path, bytes).unwrap();
+        let opened = FileAudio::open(&path);
+        assert_eq!(opened.is_ok(), heard, "{name}: {opened:?}");
+    }
+}
+
+/// The same where the system decodes the sound: HE-AAC, and on Windows Matroska and transport
+/// streams. (The HE-AAC encoder puts 65 ms more before the sound than these files say, of which
+/// 20 are known. After Effects 26.2.1 has the tones at 0.999 and 0.523 s; in the transport
+/// streams at 0.978 and 0.459, a packet before where they were.)
+#[cfg(any(windows, target_vendor = "apple"))]
+#[test]
+fn sound_of_the_system_begins_where_the_movie_has_it() {
+    let mut movies = vec![("late-sound-he.mp4", 1.044), ("late-picture-he.mp4", 0.524)];
+    if cfg!(windows) {
+        movies.extend([("late-sound.mkv", 1.0), ("late-picture.mkv", 0.48)]);
+        movies.extend([("late-sound.ts", 1.0), ("late-picture.ts", 0.48)]);
+    }
+    for (file, tone) in movies {
+        let mut source = FileAudio::open(&fixture(file)).unwrap();
+        assert_eq!(source.info().codec, "system", "{file}");
+        heard_at(file, &mut source, tone, 0.012);
+    }
+}
+
+fn fixture(file: &str) -> std::path::PathBuf {
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
+    fixtures.join(file)
+}
+
 /// In the time of the source `file` the tone begins at `tone`, and the source is `length` long.
 fn tone_begins(file: &str, tone: f64, length: f64) {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/fixtures")
-        .join(file);
+    let path = fixture(file);
     let mut source = FileAudio::open(&path).unwrap();
     assert_eq!(audio::probe(&path)[0], *source.info(), "{file}");
     let frames = source.info().frame_count.unwrap() as f64 / f64::from(RATE);
     assert!((frames - length).abs() < 0.03, "{file}: {frames} s");
+    heard_at(file, &mut source, tone, 0.005);
+}
+
+/// The tone in `source` begins at `tone`, give or take `near`, wherever it is read from.
+fn heard_at(file: &str, source: &mut FileAudio, tone: f64, near: f64) {
+    assert_eq!(source.info().sample_rate, RATE, "{file}");
+    // (Media Foundation has two channels of HE-AAC in one.)
+    let channels = usize::from(source.info().channels);
     let whole = source.read(0, u64::from(RATE) * 3).unwrap().samples;
     let heard = whole.iter().position(|v| v.abs() > 0.1);
-    let heard = heard.unwrap_or_else(|| panic!("{file} is silent")) as f64 / f64::from(RATE);
-    assert!((heard - tone).abs() < 0.005, "{file}: heard at {heard} s");
-    // The same from anywhere: in the silence, across the beginning, after a jump back.
-    for start in [60_000, 100, 22_000, 47_000, 0, 30_000] {
+    let heard = heard.unwrap_or_else(|| panic!("{file} is silent")) / channels;
+    let heard = heard as f64 / f64::from(RATE);
+    assert!((heard - tone).abs() < near, "{file}: heard at {heard} s");
+    // (Windows' reader leaves out the last group of packets of a transport stream, here 0.32 s.)
+    let length = whole.len() / channels;
+    assert!(length > 60_000, "{file}: {length} samples");
+    // In the silence, across the beginning, after a jump back.
+    for start in [56_000, 100, 22_000, 47_000, 0, 30_000] {
         let part = source.read(start, 4000).unwrap().samples;
-        let same = &whole[start as usize..start as usize + 4000];
+        let same = &whole[start as usize * channels..(start as usize + 4000) * channels];
         let apart = |(a, b): (&f32, &f32)| (a - b).abs() > 2e-3;
-        assert_eq!(part.len(), 4000, "{file} at {start}");
+        assert_eq!(part.len(), 4000 * channels, "{file} at {start}");
         assert!(!part.iter().zip(same).any(apart), "{file} at {start}");
     }
 }

@@ -56,6 +56,8 @@ pub enum Kind {
     },
     /// System default or the stable ID of a native audio output device.
     AudioOutput,
+    /// The name of a graphics card of this computer; empty: BAE chooses.
+    GraphicsCard,
     /// Label index 0..=16, shown as label names with swatches.
     Label,
     /// `#rrggbb` color swatch.
@@ -120,8 +122,8 @@ pub struct Pref {
     pub default: DefaultValue,
     /// Unit after the field, English, translated.
     pub unit: &'static str,
-    /// `Section/Key` in AE's preferences file. Debug builds only (empty in
-    /// release builds, to keep the strings out of the executable).
+    /// `Section/Key` in After Effects' preferences files (empty: AE has none);
+    /// "Import from After Effects" reads it there (`bae_host::ae_settings`).
     pub ae: &'static str,
     pub enabled: Option<When>,
     /// Drawn indented under the control it depends on.
@@ -131,9 +133,21 @@ pub struct Pref {
     pub quiet: bool,
     /// A setting BAE does not do yet: drawn greyed.
     pub unsupported: bool,
+    /// What it does, in English, where the label does not say: shown when the pointer is on it.
+    pub hint: &'static str,
 }
 
 impl Pref {
+    /// Its value until the user changes it.
+    pub fn default_value(&self) -> serde_json::Value {
+        match self.default {
+            DefaultValue::Bool(v) => v.into(),
+            DefaultValue::Int(v) => v.into(),
+            DefaultValue::Float(v) => v.into(),
+            DefaultValue::Str(v) => v.into(),
+        }
+    }
+
     const fn new(
         key: &'static str,
         label: &'static str,
@@ -151,6 +165,7 @@ impl Pref {
             indent: false,
             quiet: false,
             unsupported: false,
+            hint: "",
         }
     }
     pub(crate) const fn unit(mut self, unit: &'static str) -> Self {
@@ -158,9 +173,7 @@ impl Pref {
         self
     }
     pub(crate) const fn ae(mut self, ae: &'static str) -> Self {
-        if cfg!(debug_assertions) {
-            self.ae = ae;
-        }
+        self.ae = ae;
         self
     }
     pub(crate) const fn when(mut self, w: When) -> Self {
@@ -173,6 +186,10 @@ impl Pref {
     }
     pub(crate) const fn quiet(mut self) -> Self {
         self.quiet = true;
+        self
+    }
+    pub(crate) const fn hint(mut self, hint: &'static str) -> Self {
+        self.hint = hint;
         self
     }
     pub(crate) const fn unsupported(mut self) -> Self {
@@ -246,6 +263,9 @@ pub(crate) const fn choice(
 pub(crate) const fn audio_output(key: &'static str, text: &'static str, v: &'static str) -> Pref {
     Pref::new(key, text, Kind::AudioOutput, DefaultValue::Str(v))
 }
+pub(crate) const fn graphics_card(key: &'static str, text: &'static str) -> Pref {
+    Pref::new(key, text, Kind::GraphicsCard, DefaultValue::Str(""))
+}
 pub(crate) const fn label(key: &'static str, text: &'static str, v: i64) -> Pref {
     Pref::new(key, text, Kind::Label, DefaultValue::Int(v))
 }
@@ -282,6 +302,10 @@ pub enum Item {
     /// A list AE fills from the system (Mercury Transmit devices): label and
     /// column titles.
     Table(&'static str, &'static [&'static str]),
+    /// Notes the host fills, each a name with a text, below their title; nothing without any.
+    Notes(&'static str),
+    /// Items shut away behind their title until the user opens them.
+    Fold(&'static str, &'static [Item]),
     /// Live preview drawn by the dialog (the expression editor's).
     Preview(&'static str),
     /// An item enabled only when the condition holds.
@@ -298,7 +322,9 @@ impl Item {
             for item in items {
                 match item {
                     Item::P(p) => out.push(p),
-                    Item::Row(list) | Item::Group(_, list) => settings(list, out),
+                    Item::Row(list) | Item::Group(_, list) | Item::Fold(_, list) => {
+                        settings(list, out)
+                    }
                     Item::Cols(cols) => cols.iter().for_each(|c| settings(c, out)),
                     Item::When(_, item) | Item::Only(_, item) => {
                         settings(std::slice::from_ref(*item), out)
@@ -329,7 +355,8 @@ pub static HIDDEN: &[Pref] = &[
         crate::keys::CACHE_FRAMES_WHEN_IDLE,
         "Cache Frames When Idle",
         true,
-    ),
+    )
+    .ae("Speculative Preview Preference Section/Cache Frames When Idle"),
     // AE 26 removed Levels of Undo from the dialog; AE's own default is 99. BAE
     // keeps its deep undo stack by default (bae_model::DEFAULT_UNDO_LIMIT).
     int("general.levels_of_undo", "Levels of Undo", 1000, 1, 100_000)
@@ -346,6 +373,18 @@ pub static HIDDEN: &[Pref] = &[
         crate::keys::AGENT_MCP_ENDPOINT,
         "Allow Agents to Connect (MCP)",
         true,
+    ),
+    // BAE: Home offers to import After Effects' settings, until the user has or says no.
+    b(
+        crate::keys::OFFER_AE_IMPORT,
+        "Offer to Import from After Effects",
+        true,
+    ),
+    // BAE: the first start with performance levels asks for one, once.
+    b(
+        crate::keys::LEVEL_ASKED,
+        "The Performance Level Was Asked For",
+        false,
     ),
     // BAE: the folders added on the page Plug-in & Script Folders, one on each line.
     text(crate::keys::ADDED_FOLDERS, "Added Folders", ""),
@@ -382,14 +421,15 @@ pub fn visit(items: &'static [Item], f: &mut impl FnMut(&'static Pref)) {
 fn visit_item(item: &'static Item, f: &mut impl FnMut(&'static Pref)) {
     match item {
         Item::P(p) => f(p),
-        Item::Row(items) | Item::Group(_, items) => visit(items, f),
+        Item::Row(items) | Item::Group(_, items) | Item::Fold(_, items) => visit(items, f),
         Item::Cols(cols) => {
             for col in *cols {
                 visit(col, f);
             }
         }
         Item::Only(_, item) | Item::When(_, item) => visit_item(item, f),
-        Item::Button(..) | Item::Info(..) | Item::Table(..) | Item::Preview(_) => {}
+        Item::Button(..) | Item::Info(..) | Item::Table(..) | Item::Notes(_) | Item::Preview(_) => {
+        }
     }
 }
 
@@ -400,14 +440,18 @@ pub fn visit_here(items: &'static [Item], f: &mut impl FnMut(&'static Pref)) {
         match item {
             Item::Only(os, _) if !os.current() => {}
             Item::Only(_, item) | Item::When(_, item) => visit_here(std::slice::from_ref(*item), f),
-            Item::Row(items) | Item::Group(_, items) => visit_here(items, f),
+            Item::Row(items) | Item::Group(_, items) | Item::Fold(_, items) => visit_here(items, f),
             Item::Cols(cols) => {
                 for col in *cols {
                     visit_here(col, f);
                 }
             }
             Item::P(p) => f(p),
-            Item::Button(..) | Item::Info(..) | Item::Table(..) | Item::Preview(_) => {}
+            Item::Button(..)
+            | Item::Info(..)
+            | Item::Table(..)
+            | Item::Notes(_)
+            | Item::Preview(_) => {}
         }
     }
 }
@@ -425,6 +469,22 @@ pub fn all() -> &'static [&'static Pref] {
     })
 }
 
+/// Where the dialog has the preference `key`: the titles of its page and its box (`""`: in
+/// none). `None`: AE keeps it without showing it.
+pub fn place_of(key: &str) -> Option<(&'static str, &'static str)> {
+    fn holds(items: &'static [Item], key: &str) -> bool {
+        let mut found = false;
+        visit(items, &mut |p| found |= p.key == key);
+        found
+    }
+    let page = PAGES.iter().find(|p| holds(p.items, key))?;
+    let group = page.items.iter().find_map(|item| match item {
+        Item::Group(title, items) if holds(items, key) => Some(*title),
+        _ => None,
+    });
+    Some((page.title, group.unwrap_or_default()))
+}
+
 /// The preference with `key`.
 pub fn find(key: &str) -> Option<&'static Pref> {
     all().iter().copied().find(|p| p.key == key)
@@ -436,6 +496,13 @@ mod unsupported_tests {
 
     /// The greyed group and settings come from the generator's data, not from
     /// names in the dialog.
+    #[test]
+    fn preferences_have_a_place_in_the_dialog() {
+        let grid = Some(("Grids & Guides", "Grid"));
+        assert_eq!(place_of(crate::keys::GRID_COLOR), grid);
+        assert_eq!(place_of(crate::keys::LEVELS_OF_UNDO), None);
+    }
+
     #[test]
     fn unsupported_settings_come_from_the_generated_pages() {
         let groups: Vec<_> = PAGES

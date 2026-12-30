@@ -488,7 +488,7 @@
   ```
   - Luma weights 0.299 / 0.587 / 0.114 (measured to five digits, AE 26.2.1, `tests/ae/blend_depths.txt`), not the 0.30 / 0.59 / 0.11 of PDF 1.7.
   - 32 bpc (measured): `ClipColor` is used as it is where `l > 1`: the light is kept, the largest channel becomes 1 and the others go above it. (A grey stays.)
-- **AE 26.2.1 实测（8 bpc）：** 上述四个函数在半透明像素上的底色取自“底图覆盖源图”的结果。令 `ao = ab + as*(1-ab)`，若 `ao > 0`，则 `D = (cbp + csp*(1-ab))/ao`，最终预乘颜色为 `ao * lerp(D, B(D, Cs), as)`。整数位深在 alpha、预乘底色和直通底色处取整。用 6 对 RGB × 前后景各 4 档不透明度（25/50/75/100%）逐像素对比，色相、饱和度、颜色、明度的最大通道差分别为 2、3、1、2（满值 255）。这些数值只针对该 96 格网格。当时用的亮度权重是 0.30 / 0.59 / 0.11，差就是它造成的；16、32 bpc 见 `tests/blend_depths.rs`（#1227）。[校准记录 #257](https://github.com/FELIXDAD/betterAfterEffects/issues/257)
+- **AE 26.2.1 实测（8 bpc）：** 上述四个函数在半透明像素上的底色取自“底图覆盖源图”的结果。令 `ao = ab + as*(1-ab)`，若 `ao > 0`，则 `D = (cbp + csp*(1-ab))/ao`，最终预乘颜色为 `ao * lerp(D, B(D, Cs), as)`。整数位深在 alpha、预乘底色和直通底色处取整。用 6 对 RGB × 前后景各 4 档不透明度（25/50/75/100%）逐像素对比，色相、饱和度、颜色、明度的最大通道差分别为 2、3、1、2（满值 255）。这些数值只针对该 96 格网格。当时用的亮度权重是 0.30 / 0.59 / 0.11，差就是它造成的；16、32 bpc 见 `tests/blend_depths.rs`（#1227）。[校准记录 #257](https://github.com/FELIXDAD/BetterEffects/issues/257)
 - **Priority:** P1 — Color and Luminosity are commonly used for tinting/grading.
 - **Owner:** bae-render (+ bae-color)
 - **Notes:** Lottie `bm` 12 Hue, 13 Saturation, 14 Color, 15 Luminosity (lottie-web: CSS `hue`/`saturation`/`color`/`luminosity`, which are this W3C definition). Implementation hint: all four share one shader function set; avoid branches by sorting with `min/max`.
@@ -1273,10 +1273,14 @@
   point_of_interest = (W/2, H/2, 0)
   orientation/rotation = 0; depth of field = Off
   ```
-  UNVERIFIED: the default camera zoom equals the 50 mm preset (strongly supported by matching a new 50 mm camera layer, which renders identically to the no-camera view); exact value may differ in older versions.
-  - Because a point at depth `zc = zoom` maps 1:1, every 3D layer at comp z = 0 with no rotation renders identically to 2D; changing the default camera zoom only changes perspective for z ≠ 0.
+  Those are the values of a new comp. AE keeps the default camera with the comp, and they stay what they were when the comp changes (measured in AE 26.2.1, `crates/bae-interop-ae/tests/aep/build_default_camera.jsx`):
+  - It is a camera layer like any other, hidden (`DLay` in an `.aep`), and all a camera layer has counts: position, point of interest or none (one-node), orientation, rotations, zoom, depth of field. A comp with a camera layer's settings in it is drawn pixel for pixel as with that layer. The file leaves out what is still AE's own.
+  - **Resizing the comp or changing its pixel aspect ratio does not change it.** 1080 x 1080 made 2160 x 2160 is still seen with zoom 1500, not 3000: layers off z = 0 keep their perspective. From a script (`comp.width = …`) the position stays too, so 3D layers move against 2D ones; a file with a zoom and no position has it at `(W/2, H/2, -zoom)`.
+  - The camera tools in the Default view, and View > Default Camera Settings (AE 25.x), change it, and with it the render.
+  - An effect on a 3D layer is told this camera (`AEGP_GetEffectCamera`, `AEGP_GetEffectCameraMatrix`); one on a 2D layer gets AE's own for the comp's size from `AEGP_GetEffectCameraMatrix`, and so does `AEGP_GetDefaultCameraDistanceToImagePlane`.
+  - BAE keeps it in the comp's `default_camera:*`, named like a camera layer's attributes; unset is AE's own. `comp.set_settings` keeps the zoom when the size changes, and the place around the comp's middle.
+  - Because a point at depth `zc = zoom` maps 1:1, every 3D layer at comp z = 0 with no rotation renders identically to 2D while the camera stands its zoom in front of the comp.
   - Selection rule: the default camera is used if no camera layer is active at time t (AE-CMP-423), and in the "Default Camera" view even when cameras exist.
-  - Default Camera Settings (AE 25.x, 2025): View > Default Camera Settings / Layer > Camera > Default Camera Settings lets the user edit the default camera and custom views with the same Camera Settings dialog; orthographic views (Front, Left, Top, Back, Right, Bottom) are not editable. Stored per comp. UNVERIFIED: exact version (help page dated 2025).
 - **Priority:** P0
 - **Owner:** bae-render (+ bae-model)
 - **Notes:** Nested comps that are not collapsed render their 3D layers with their own active camera or this default camera (AE-CMP-424).
@@ -1286,7 +1290,7 @@
 - **What it does:** Decides which 3D layer appears in front in a 3D group: by depth from the camera, not by Timeline stacking order.
 - **Exact semantics:**
   - Inside one 3D group (AE-CMP-406) the Classic 3D renderer composites layers by camera-space depth per pixel (it resolves intersections, AE-CMP-405), so the visible result equals: for every comp pixel, collect each layer fragment covering it with its camera-space depth `zc`, sort far→near, composite with each layer's opacity and blend mode.
-  - Ties (exactly coplanar layers, or equal depth at a pixel): the layer higher in the Timeline stacking order (lower index) is in front. Measured in AE 26.2.1 by 04: "equal" means within about 1 px of depth along the view ray — the seam of a layer crossing a camera-facing one at 45° sits one pixel into the lower layer's half.
+  - Ties (exactly coplanar layers, or equal depth at a pixel): the layer higher in the Timeline stacking order (lower index) is in front. "Exactly" is meant literally (measured, AE 26.2.1, Mac, 2026-12-29): of two parallel layers seen from 556 px away the nearer one is in front from 0.0001 px on, facing the camera, turned or seen from behind; 0.00001 px apart, or 0.001 px apart 4556 px away, they count as coplanar.
   - Non-intersecting whole-layer ordering, where AE needs one (e.g. for the CPU legacy path and for shadows): sort by camera-space distance of the layer's centre. UNVERIFIED: AE documentation never states whether layer centre or anchor point is used; community reports favour the layer bounding-box centre for Classic 3D. BAE decision: use per-pixel depth (exact) so the question only affects AE-incompatible corner cases.
   - Semi-transparent layers composite correctly in depth order (no order-dependent artefacts) because sorting is per fragment.
   - 2D layers inside the comp are never depth-sorted; they composite by stacking order and split 3D groups.
@@ -1301,6 +1305,8 @@
   - Occurs only between 3D layers rendered in the same 3D group with the Classic 3D (or C4D/Advanced 3D) renderer.
   - Does **not** occur between layers separated by any group-breaking layer (AE-CMP-406), or between a 3D layer and a layer inside a non-collapsed precomp.
   - The intersection edge is antialiased per the layer's Quality setting (Best = antialiased).
+  - Where the edge is (measured, AE 26.2.1, Mac, 2026-12-29: 24 directions of the edge, angles between the layers of 2° to 90°, comps 400 to 1920 wide, other lenses and distances; the rule fits all within 0.02 px). Let a layer's nearness at a pixel be zoom ÷ depth. Each layer's nearness is read one pixel farther left where the layer's right side is the nearer one, and one pixel farther up where its bottom is; the higher layer gets 0.0001 more. The layer with the greater nearness shows. So a layer turned by 45° through one that faces the camera is cut 1 px to the right of the line where they meet when its right side is the nearer one, and on the line when its left side is; at 2° the higher layer has 1.6 px more.
+  - That is Classic 3D. Advanced 3D (`ADBE Calder`, measured the same day) cuts layers right on the line where they meet, whichever is higher. Parallel layers there are told apart from somewhere between 0.001 and 0.01 px on; nearer than that their pixels are mixed.
   - Shadows cast across intersections leave a gap near the intersection line whose width depends on the shadow-map resolution (AE-CMP-408).
 - **Priority:** P0
 - **Owner:** bae-render

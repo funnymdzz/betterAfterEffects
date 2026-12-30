@@ -312,6 +312,32 @@ pub(super) struct ShortcutEditor {
     pub(super) session: Option<Session>,
 }
 
+/// What the user has of a keymap.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ShortcutsInUse {
+    /// The preset's file name; `None`: BAE's own shortcuts.
+    pub preset: Option<String>,
+    pub changes: KeymapOverrides,
+}
+
+impl ShortcutsInUse {
+    /// To be written down: the preset's name, and the changes as a preset's file has them.
+    pub fn to_json(&self) -> serde_json::Value {
+        use serde_json::Value;
+        let file = presets::PresetFile::new("", self.changes.clone());
+        let preset = self.preset.clone().map_or(Value::Null, Value::String);
+        Value::Array(vec![preset, Value::String(file.text().unwrap_or_default())])
+    }
+
+    /// Of what [`Self::to_json`] gave.
+    pub fn of_json(json: &serde_json::Value) -> Option<Self> {
+        Some(Self {
+            preset: json[0].as_str().map(str::to_owned),
+            changes: presets::PresetFile::read(json[1].as_str()?)?.changes,
+        })
+    }
+}
+
 impl Workbench {
     /// Commands listed in the shortcut editor, one row per command and parameters:
     /// every bound command, the named variants of UI actions ("Back 10 Frames"), the
@@ -545,6 +571,54 @@ impl Workbench {
             self.save_requested = true;
         }
         self.editor = ShortcutEditor::default();
+    }
+
+    /// What the user has of keymap `keymap`: its preset and the changes.
+    pub fn shortcuts_in_use(&self, keymap: &str) -> ShortcutsInUse {
+        ShortcutsInUse {
+            preset: self.state.shortcut_presets.get(keymap).cloned(),
+            changes: self.keymap_overrides(keymap),
+        }
+    }
+
+    pub fn use_shortcuts(&mut self, keymap: &str, shortcuts: ShortcutsInUse) {
+        match shortcuts.preset {
+            Some(preset) => self
+                .state
+                .shortcut_presets
+                .insert(keymap.to_owned(), preset),
+            None => self.state.shortcut_presets.remove(keymap),
+        };
+        self.set_keymap_overrides(keymap, shortcuts.changes);
+        self.save_requested = true;
+    }
+
+    /// Makes a preset called `name` (with a number if there is one already) of `changes`
+    /// to keymap `keymap`, and uses it. What it is called.
+    pub fn add_shortcuts(
+        &mut self,
+        keymap: &str,
+        name: &str,
+        changes: KeymapOverrides,
+    ) -> std::io::Result<String> {
+        let mut presets = presets::PresetStore::load(self.shortcut_presets_dir.as_deref(), keymap);
+        let names = std::iter::once(name.to_owned());
+        let names = names.chain((2..100).map(|n| format!("{name} {n}")));
+        let mut names = names.filter_map(|name| presets::file_name(&name));
+        let name = names.find(|n| !presets.contains(n));
+        let name = name.ok_or(std::io::ErrorKind::InvalidFilename)?;
+        presets.put(&name, changes.clone());
+        presets.apply()?;
+        let preset = Some(name.clone());
+        self.use_shortcuts(keymap, ShortcutsInUse { preset, changes });
+        Ok(name)
+    }
+
+    /// Deletes the preset `name` of keymap `keymap`; the shortcuts in use stay.
+    pub fn delete_shortcuts(&mut self, keymap: &str, name: &str) -> std::io::Result<()> {
+        let mut presets = presets::PresetStore::load(self.shortcut_presets_dir.as_deref(), keymap);
+        presets.remove(name);
+        presets.apply()
     }
 
     /// Cancel: everything changed in the dialog is dropped.
@@ -1552,6 +1626,7 @@ fn paint_warning(p: &egui::Painter, r: Rect) {
 /// for the panels behind it (AE's dialog is modal).
 fn block_background(ctx: &egui::Context, id: Id) {
     let rect = ctx.content_rect();
+    crate::panel::set_see_through(ctx, id.with("blocker"));
     egui::Area::new(id.with("blocker"))
         .order(egui::Order::Middle)
         .fixed_pos(rect.min)

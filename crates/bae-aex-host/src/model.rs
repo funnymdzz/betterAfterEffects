@@ -97,6 +97,17 @@ pub struct ModelParam {
     pub gaps: Vec<ModelGap>,
 }
 
+/// Where a number that starts at `default` starts in AE: at the nearest end when that is outside
+/// what the parameter takes (26.0: PixelSorter's seed of 0 in 1 to 65536 is 1; a menu that
+/// starts at its item 0 is at its first).
+fn within(default: f64, least: f64, most: f64) -> f64 {
+    if least <= most {
+        default.clamp(least, most)
+    } else {
+        default
+    }
+}
+
 fn slider_display(d: ValueDisplay) -> String {
     if d.percent {
         "percent".to_owned()
@@ -131,7 +142,9 @@ pub fn param_def(p: &ParamDescriptor) -> ModelParam {
                 integer: true,
                 display: "none".to_owned(),
             },
-            Some(Value::Int((*default).into())),
+            Some(Value::Int(
+                within((*default).into(), valid.0.into(), valid.1.into()) as i64,
+            )),
         ),
         ParamKind::FixedSlider {
             valid,
@@ -155,7 +168,11 @@ pub fn param_def(p: &ParamDescriptor) -> ModelParam {
                     slider_display(*display)
                 },
             },
-            Some(Value::Float(default.to_f64())),
+            Some(Value::Float(within(
+                default.to_f64(),
+                valid.0.to_f64(),
+                valid.1.to_f64(),
+            ))),
         ),
         ParamKind::FloatSlider {
             valid,
@@ -174,7 +191,7 @@ pub fn param_def(p: &ParamDescriptor) -> ModelParam {
                 integer: false,
                 display: slider_display(*display),
             },
-            Some(Value::Float(*default)),
+            Some(Value::Float(within(*default, valid.0, valid.1))),
         ),
         ParamKind::Angle { default } => (ModelKind::Angle, Some(Value::Float(default.to_f64()))),
         ParamKind::Checkbox { default, label } => {
@@ -213,11 +230,13 @@ pub fn param_def(p: &ParamDescriptor) -> ModelParam {
                     })
                     .collect(),
             },
-            Some(Value::Int((*default).into())),
+            Some(Value::Int(
+                (*default).clamp(1, choices.len().max(1) as u32).into(),
+            )),
         ),
         ParamKind::ArbitraryData { default_flat, .. } => (
             ModelKind::ArbitraryData,
-            Some(Value::Bytes(default_flat.clone())),
+            Some(Value::Bytes(default_flat.clone().into())),
         ),
         ParamKind::Path { .. } => (ModelKind::Path, None),
         ParamKind::GroupStart => (ModelKind::GroupStart, None),
@@ -234,6 +253,13 @@ pub fn param_def(p: &ParamDescriptor) -> ModelParam {
         }
     };
 
+    // A checkbox can have its text beside the box alone: AE calls it that then.
+    let beside = match &p.kind {
+        ParamKind::Checkbox { label, .. } if p.name.as_str().trim().is_empty() => {
+            Some(label).filter(|l| !l.is_empty())
+        }
+        _ => None,
+    };
     let f = &p.flags;
     let ui = &p.ui;
     let custom_ui = ui.topic || ui.control || matches!(p.kind, ParamKind::NoData);
@@ -255,6 +281,7 @@ pub fn param_def(p: &ParamDescriptor) -> ModelParam {
         // float one, a no-data parameter not a button.
         ae_type: Some(pf_param_type(&p.kind)),
         former_id: p.former_id.map(|id| id.0),
+        nameless: beside.is_some(),
     };
     // Checkboxes, popups and references hold in BAE anyway; only numeric
     // params lose the hold-only behaviour.
@@ -292,7 +319,7 @@ pub fn param_def(p: &ParamDescriptor) -> ModelParam {
     ModelParam {
         def: EffectParamDef {
             id: p.disk_id.0,
-            name: p.name.as_str().to_owned(),
+            name: beside.map_or(p.name.as_str(), |l| l.as_str()).to_owned(),
             // Set by `effect_def`, which knows the effect's match name.
             match_name: None,
             kind,
@@ -714,5 +741,43 @@ mod tests {
         );
         assert_eq!(param_match_name("FMT Fluid", 215), "FMT Fluid-0215");
         assert_eq!(param_match_name("PEDG2", (-42i32) as u32), "PEDG2--042");
+    }
+
+    /// A plug-in may start a parameter outside its own range; AE starts it at the nearest end
+    /// (the seven of the 5090's 11112 that do: menus at 0, a seed at 0).
+    #[test]
+    fn parameters_start_within_their_range() {
+        let start = |kind| param_def(&p(1, kind)).def.default.unwrap();
+        let popup = |default| {
+            let choices = ["A", "B"].map(|name| PopupChoice::Item(name.into())).into();
+            start(ParamKind::Popup { choices, default })
+        };
+        assert_eq!([popup(0), popup(1), popup(9)], [1, 1, 2].map(Value::Int));
+        let whole = |default| {
+            start(ParamKind::IntSlider {
+                valid: (1, 65536),
+                slider: (1, 100),
+                default,
+            })
+        };
+        assert_eq!(
+            [whole(0), whole(7), whole(70000)],
+            [1, 7, 65536].map(Value::Int)
+        );
+        let float = |default| {
+            start(ParamKind::FloatSlider {
+                valid: (-1.0, 2.0),
+                slider: (0.0, 1.0),
+                default,
+                precision: 1,
+                display: ValueDisplay::default(),
+                want_phase: false,
+                curve_tolerance: 0.0,
+            })
+        };
+        assert_eq!(
+            [float(-3.0), float(0.5), float(3.0)],
+            [-1.0, 0.5, 2.0].map(Value::Float)
+        );
     }
 }

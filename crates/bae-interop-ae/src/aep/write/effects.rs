@@ -10,16 +10,16 @@
 //! the group and button rows, always); AE takes the others' defaults.
 
 use super::super::{
-    Fields, arbitrary_map, lumetri, mesh_warp, old_text, paint, profiles, puppet, shown,
+    Fields, arbitrary_map, lumetri, mesh_warp, old_text, paint, profiles, puppet, roto, shown,
 };
 use super::ae_params::{AE_PARAMS, KINDS};
 use super::definitions::{Definition, Definitions};
 use super::streams::mask_id;
 use super::*;
-use bae_model::EffectDef;
 use bae_model::effect::{
     EffectParamDef, OWN_LAYER, ParamKind, PointDefaultSpace, ae_name, layer_stage_id, param_id,
 };
+use bae_model::{ColdCollect, EffectDef};
 use std::borrow::Cow;
 
 // `PF_Param_*`.
@@ -311,7 +311,7 @@ pub(super) fn plan<'a>(
         .iter()
         .filter_map(|(k, a)| Some((param_id(k)?, a)))
         .filter(|(id, _)| !arbitrary_map::is_own(mn, *id))
-        .collect();
+        .cold_map();
     let mut out = Vec::new();
     if mn == puppet::EFFECT {
         // The rest is in its group (`super::puppet`).
@@ -389,6 +389,7 @@ pub(super) fn param_name(mn: &str, id: u32) -> String {
     let own: &[(&str, i32)] = match mn {
         paint::EFFECT => &paint::PARAMS,
         puppet::EFFECT => &puppet::PARAMS,
+        roto::EFFECT => &roto::PARAMS,
         _ => &[],
     };
     match own.iter().find(|(_, n)| *n as u32 == id) {
@@ -673,6 +674,10 @@ fn pard(kind: u8, p: Option<&EffectParamDef>, size: [f64; 2]) -> ([u8; 148], Opt
             word(&mut d, 56, dflt as u32);
             d[60] = dflt as u8;
             text = Some(String::new());
+            if let Some(p) = p.filter(|p| p.flags.nameless) {
+                d[16..48].fill(0);
+                text = Some(p.name.clone());
+            }
         }
         COLOR => {
             if let Some(Value::Color([r, g, b, a])) = p.and_then(|p| p.default.as_ref()) {
@@ -882,10 +887,10 @@ impl Chunks {
         let stage = |id: u32| {
             let attr = bae_model::effect::param_attr(layer_stage_id(id));
             let said = effect.spec.attrs.get(attr.as_str());
-            let menu = match said.and_then(|a| a.value.as_ref()) {
-                Some(Value::Int(n)) => *n,
-                _ => super::super::first_stage(mn, id),
-            };
+            // (An exported parameter is a float.)
+            let menu = said.and_then(|a| a.value.as_ref()?.as_f64());
+            let first = || super::super::first_stage(mn, id);
+            let menu = menu.map_or_else(first, |n| n.round() as i64);
             let mut known = super::super::STAGES.iter();
             known.find(|(n, _)| *n == menu).map_or(0, |(_, ae)| *ae)
         };
@@ -928,7 +933,11 @@ impl Chunks {
                 {
                     let starts = p.def.map_or(0, |p| p.flags.default_ref);
                     let (tag, id) = match (p.kind, value) {
-                        (LAYER, Some(Value::PrimRef(r))) => (b"tdpi", layer_id(r.as_str())),
+                        // (One that is gone: where it starts, as AE has it.)
+                        (LAYER, Some(Value::PrimRef(r))) => {
+                            let own = (starts == OWN_LAYER).then_some(layer);
+                            (b"tdpi", layer_id(r.as_str()).or(own))
+                        }
                         (LAYER, _) if p.attr.is_none() && starts == OWN_LAYER => {
                             (b"tdpi", Some(layer))
                         }
@@ -1007,7 +1016,7 @@ impl Chunks {
         stream.list(b"tdgp", props.end());
         let state = arbitrary_map::data(mn, &effect.spec.attrs).or(state);
         match value(effect, bae_model::effect::STATE_ATTR) {
-            Some(Value::Bytes(kept)) => stream.leaf(b"sdat", state.as_ref().unwrap_or(kept)),
+            Some(Value::Bytes(kept)) => stream.leaf(b"sdat", state.as_deref().unwrap_or(kept)),
             _ => {
                 if let Some(state) = state.or_else(|| defs.new_state(mn)) {
                     stream.leaf(b"sdat", &state);
@@ -1031,7 +1040,7 @@ impl Chunks {
         (size, sourced): ([f64; 3], bool),
         layer_id: &dyn Fn(&str) -> Option<u32>,
         defs: &Definitions<'_>,
-        marks: bool,
+        (marks, defaults): (bool, bool),
     ) -> Result<()> {
         let effects = children(&t.children, "effects");
         if effects.is_empty() {
@@ -1047,9 +1056,7 @@ impl Chunks {
                 (size, sourced),
                 layer_id,
                 defs,
-                // Into a file that has definitions of its own, with other
-                // defaults than BAE's.
-                marks,
+                defaults,
             );
             let name = string(effect, "match_name").map(ae_name);
             let (mn, stream) = match (written, name) {
@@ -1083,6 +1090,7 @@ pub(in crate::aep) fn on_own_layer(name: &str, own: &[u8]) -> Option<Vec<u8>> {
         base: field(b"tdb4", 12)?,
         start: 0.,
         stretch: 1.,
+        preset: false,
     };
     let mut out = Chunks(Vec::new());
     out.reference(name, timing, b"tdpi", field(b"tdpi", 0)?);
@@ -1282,7 +1290,7 @@ mod tests {
     /// AE starts it on one (Stroke's Path: the first); one that has a mask is
     /// written with that mask's id, one left at AE's start is left out. A layer
     /// is always written, as in AE's own files: the effect's own too, which a
-    /// parameter nobody touched starts on.
+    /// parameter nobody touched starts on, and one whose layer is gone.
     #[test]
     fn references_are_written_where_ae_would_start_elsewhere() {
         use crate::aep::{Chunk, Fields, parse_chunks};
@@ -1305,6 +1313,8 @@ mod tests {
                 on(4, "Map", ParamKind::Layer, OWN_LAYER),
                 on(5, "Other Map", ParamKind::Layer, OWN_LAYER),
                 on(6, "No Map", ParamKind::Layer, 0),
+                on(7, "Gone Map", ParamKind::Layer, OWN_LAYER),
+                on(8, "Gone Other", ParamKind::Layer, 0),
             ],
             thread_safe: true,
             gpu: false,
@@ -1324,6 +1334,12 @@ mod tests {
             "param:0002".into(),
             AttrSpec::with_value(Value::PrimRef(second)),
         );
+        // Two that had a layer which is gone.
+        let gone = PrimPath::new("/comps/C/layers/M").unwrap();
+        for id in ["param:0007", "param:0008"] {
+            let gone = Value::PrimRef(gone.clone());
+            effect.attrs.insert(id.into(), AttrSpec::with_value(gone));
+        }
         // None, chosen in its menu.
         effect.attrs.insert(
             "param:0005".into(),
@@ -1351,6 +1367,7 @@ mod tests {
             base: 24,
             start: 0.,
             stretch: 1.,
+            preset: false,
         };
         let defs = |m: &str| (m == def.match_name).then(|| def.clone());
         let nothing = Interchange::new(crate::format::Generator {
@@ -1365,7 +1382,7 @@ mod tests {
             ([100.; 3], true),
             &|_| None,
             &defs,
-            false,
+            (false, false),
         )
         .unwrap();
         fn references(chunks: &[Chunk<'_>], out: &mut Vec<(String, Option<u32>)>) {
@@ -1396,6 +1413,8 @@ mod tests {
                 ("X Along Path-0004".to_owned(), Some(1)),
                 ("X Along Path-0005".to_owned(), Some(0)),
                 ("X Along Path-0006".to_owned(), Some(0)),
+                ("X Along Path-0007".to_owned(), Some(1)),
+                ("X Along Path-0008".to_owned(), Some(0)),
             ]
         );
     }
@@ -1448,11 +1467,12 @@ mod tests {
                 base: 24,
                 start: 0.,
                 stretch: 1.,
+                preset: false,
             };
             let mut out = Chunks(Vec::new());
             let defs = Definitions::new(&doc, &defs);
             let size = ([100.; 3], true);
-            out.effects(&layer, timing, 1, size, &|_| None, &defs, false)
+            out.effects(&layer, timing, 1, size, &|_| None, &defs, (false, false))
                 .unwrap();
             fn names(chunks: &[crate::aep::Chunk<'_>], out: &mut Vec<String>) {
                 for c in chunks {
@@ -1526,11 +1546,12 @@ mod tests {
                 base: 24,
                 start: 0.,
                 stretch: 1.,
+                preset: false,
             };
             let mut out = Chunks(Vec::new());
             let defs = Definitions::new(&nothing, &defs);
             let size = ([100.; 3], true);
-            out.effects(&layer, timing, 1, size, &|_| None, &defs, false)
+            out.effects(&layer, timing, 1, size, &|_| None, &defs, (false, false))
                 .unwrap();
             fn names(chunks: &[Chunk<'_>], out: &mut Vec<String>) {
                 for c in chunks {

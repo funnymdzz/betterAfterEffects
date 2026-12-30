@@ -165,7 +165,7 @@ pub const GROUPS: &[Group] = &[
             field(
                 8,
                 "ADBE Blend Ranges",
-                "Use Source's Blend Ranges",
+                "Use Blend Ranges from Source",
                 "使用源的混合范围",
                 Switch(true),
             ),
@@ -823,7 +823,7 @@ impl<'a> Pattern<'a> {
     pub fn to_value(&self) -> Value {
         let [w, h] = self.size.map(u32::to_le_bytes);
         let head = [w, h, self.angle.to_le_bytes()].concat();
-        Value::Bytes([&head, self.pixels].concat())
+        Value::Bytes([&head, self.pixels].concat().into())
     }
 
     pub fn from_value(value: &'a Value) -> Option<Self> {
@@ -838,6 +838,79 @@ impl<'a> Pattern<'a> {
             pixels,
         })
     }
+}
+
+/// What is left of a layer's styles where Windows' own old software graphics card draws
+/// ([`without_a_card`]).
+#[derive(Debug, PartialEq, Eq)]
+pub struct WithoutACard {
+    /// Parameters to switch off; `None`: the layer is drawn as one without styles, blending
+    /// options too.
+    pub off: Option<Vec<u32>>,
+    /// Something is missing in the picture then.
+    pub lacks: bool,
+}
+
+/// What a computer without a graphics card and with an old software one draws of styles with
+/// these parameters: a drop shadow without noise, a colour over the layer and a stroke in one
+/// colour, which have programs of their own (`light_stack` in bae-effects' `stack.wgsl`).
+/// The large program for the rest takes minutes there and draws it wrong. `among`: the layer has
+/// a track matte or keeps the transparency below it, which is that program's too.
+pub fn without_a_card<'v>(param: impl Fn(u32) -> Option<&'v Value>, among: bool) -> WithoutACard {
+    const NOISE: u32 = 109;
+    const SHADOW_MODE: u32 = 101;
+    const LINEAR_BURN: f64 = 7.;
+    let number = |id: u32| {
+        param(id).and_then(|v| match v {
+            Value::Bool(b) => Some(f64::from(*b)),
+            v => v.as_f64(),
+        })
+    };
+    let on = |id: u32, unless: bool| number(id).map_or(unless, |v| v != 0.);
+    let [blending, styles @ ..] = GROUPS else {
+        unreachable!("the blending options are the first group")
+    };
+    let field = |name: &str| blending.fields.iter().find(|f| f.match_name == name);
+    let id = |name: &str| field(name).map_or(0, |f| f.id);
+    let shown = |token: &str| {
+        styles
+            .iter()
+            .any(|g| g.token == token && on(g.enabled, false))
+    };
+
+    let channels = ["R", "G", "B"].map(|c| on(id(&format!("ADBE {c} Channel Blend")), true));
+    let ranges = matches!(param(SOURCE_BLEND_RANGES), Some(Value::FloatList(r)) if !r.is_empty())
+        && on(id("ADBE Blend Ranges"), true);
+    let fill = number(id("ADBE Layer Fill Opacity2")).unwrap_or(100.);
+    if among || channels.contains(&false) || ranges {
+        let any = styles.iter().any(|g| on(g.enabled, false));
+        return WithoutACard {
+            off: None,
+            lacks: any || ranges || channels.contains(&false) || fill != 100.,
+        };
+    }
+    let drawn = |g: &Group| match g.token {
+        "dropShadow" => {
+            number(NOISE).unwrap_or(0.) == 0. && number(SHADOW_MODE) != Some(LINEAR_BURN)
+        }
+        "solidFill" => true,
+        "frameFX" => param(STROKE_GRADIENT).is_none(),
+        _ => false,
+    };
+    let mut off: Vec<u32> = (styles.iter())
+        .filter(|g| on(g.enabled, false) && !drawn(g))
+        .map(|g| g.enabled)
+        .collect();
+    let mut lacks = !off.is_empty();
+    // The layer and what is on it blend as one: with nothing on it that is the same.
+    let as_one = id("ADBE Blend Interior");
+    if on(as_one, false) {
+        lacks |= shown("solidFill");
+        off.push(as_one);
+    }
+    let left = |g: &Group| on(g.enabled, false) && !off.contains(&g.enabled);
+    let off = (fill != 100. || styles.iter().any(left)).then_some(off);
+    WithoutACard { off, lacks }
 }
 
 pub fn group(token: &str) -> Option<&'static Group> {
@@ -890,4 +963,59 @@ pub fn effective_styles(stage: &Stage, layer: &PrimPath) -> Option<PrimPath> {
         return None;
     }
     source_styles(stage, layer)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn what_an_old_software_card_draws_of_the_styles() {
+        let ask = |params: &[(u32, Value)], among| {
+            let param = |id| params.iter().find(|(p, _)| *p == id).map(|(_, v)| v);
+            without_a_card(param, among)
+        };
+        let on = |id| (id, Value::Bool(true));
+        let some = |off: &[u32], lacks| WithoutACard {
+            off: Some(off.to_vec()),
+            lacks,
+        };
+        let none = |lacks| WithoutACard { off: None, lacks };
+        // A shadow, a colour and a stroke, alone or together.
+        assert_eq!(ask(&[on(100)], false), some(&[], false));
+        assert_eq!(ask(&[on(100), on(700), on(900)], false), some(&[], false));
+        assert_eq!(ask(&[(3, Value::Float(30.))], false), some(&[], false));
+        // What needs the large program is left out, the rest stays.
+        assert_eq!(
+            ask(&[on(100), on(400), on(500)], false),
+            some(&[400, 500], true)
+        );
+        assert_eq!(ask(&[on(100), on(1000)], false), some(&[1000], true));
+        let noise = (109, Value::Float(60.));
+        assert_eq!(ask(&[on(100), noise, on(700)], false), some(&[100], true));
+        let linear_burn = (101, Value::Int(7));
+        assert_eq!(
+            ask(&[on(100), linear_burn, on(700)], false),
+            some(&[100], true)
+        );
+        let gradient = (STROKE_GRADIENT, Value::FloatList(vec![0.; 8]));
+        assert_eq!(
+            ask(&[on(900), gradient, on(100)], false),
+            some(&[900], true)
+        );
+        // As one with the layer: the same where there is nothing on it.
+        assert_eq!(ask(&[on(7), on(100)], false), some(&[7], false));
+        assert_eq!(ask(&[on(7), on(700)], false), some(&[7], true));
+        // Nothing is left to draw: a layer without styles.
+        assert_eq!(ask(&[], false), none(false));
+        assert_eq!(ask(&[on(300), on(600)], false), none(true));
+        // A matte, a channel that is off, Blend If: none of it.
+        assert_eq!(ask(&[on(100)], true), none(true));
+        assert_eq!(ask(&[], true), none(false));
+        assert_eq!(ask(&[(3, Value::Float(30.))], true), none(true));
+        assert_eq!(ask(&[(4, Value::Bool(false))], false), none(true));
+        let ranges = (SOURCE_BLEND_RANGES, Value::FloatList(vec![0.; 8]));
+        assert_eq!(ask(std::slice::from_ref(&ranges), false), none(true));
+        assert_eq!(ask(&[ranges, (8, Value::Bool(false))], false), none(false));
+    }
 }

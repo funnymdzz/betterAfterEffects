@@ -60,6 +60,15 @@ impl PresetFile {
             changes,
         }
     }
+
+    /// What is in the file.
+    pub fn text(&self) -> std::io::Result<String> {
+        serde_json::to_string_pretty(self).map_err(std::io::Error::other)
+    }
+
+    pub fn read(text: &str) -> Option<Self> {
+        serde_json::from_str(text).ok()
+    }
 }
 
 /// A preset name as typed in Save As, made a file name (`My Keys` → `My Keys.txt`);
@@ -107,7 +116,7 @@ impl PresetStore {
                 }
                 match std::fs::read_to_string(&path)
                     .ok()
-                    .and_then(|t| serde_json::from_str::<PresetFile>(&t).ok())
+                    .and_then(|t| PresetFile::read(&t))
                 {
                     Some(f) if f.kind == KIND && f.keymap == keymap => {
                         presets.insert(name.to_owned(), f.changes);
@@ -186,7 +195,7 @@ impl PresetStore {
         }
         for (name, changes) in std::mem::take(&mut self.saves) {
             let file = PresetFile::new(&self.keymap, changes);
-            let json = serde_json::to_string_pretty(&file).map_err(std::io::Error::other)?;
+            let json = file.text()?;
             let path = dir.join(&name);
             let tmp = path.with_extension("txt.tmp");
             std::fs::write(&tmp, json + "\n")?;

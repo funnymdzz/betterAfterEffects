@@ -163,13 +163,40 @@ unsafe extern "C" fn item_label(item: ae::AEGP_ItemH, label: *mut ae::AEGP_Label
     unsafe { answer(item, label, |f| f.label as ae::AEGP_LabelID) }
 }
 
-/// AEGP_GetItemComment (since AEGP_ItemSuite8).
+/// AEGP_GetItemComment (since AEGP_ItemSuite9).
 unsafe extern "C" fn item_comment(
     item: ae::AEGP_ItemH,
     comment: *mut ae::AEGP_MemHandle,
 ) -> ae::A_Err {
     // SAFETY: the plug-in's out value.
     unsafe { answer(item, comment, |f| utf16_handle(&f.comment)) }
+}
+
+/// AEGP_GetItemCommentLength (to AEGP_ItemSuite8): in the system's code page.
+unsafe extern "C" fn item_comment_length(
+    item: ae::AEGP_ItemH,
+    length: *mut ae::A_u_long,
+) -> ae::A_Err {
+    let bytes = |f: &Facts| crate::host::to_platform_text(&f.comment).len();
+    // SAFETY: the plug-in's out value.
+    unsafe { answer(item, length, |f| bytes(f) as ae::A_u_long) }
+}
+
+/// AEGP_GetItemComment (to AEGP_ItemSuite8): as much as goes into the plug-in's buffer.
+unsafe extern "C" fn item_comment_old(
+    item: ae::AEGP_ItemH,
+    room: ae::A_u_long,
+    comment: *mut c_char,
+) -> ae::A_Err {
+    let (Some(f), false) = (facts(item), comment.is_null()) else {
+        return bad();
+    };
+    if room > 0 {
+        let bytes = crate::host::platform_text_in(&f.comment, room as usize);
+        // SAFETY: the plug-in's buffer of `room` bytes.
+        unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr().cast(), comment, bytes.len()) };
+    }
+    ok()
 }
 
 /// AEGP_GetItemType: comps, and footage (solids too, as in AE).
@@ -319,6 +346,11 @@ fn implemented(version: i32) -> Vec<(&'static str, Stub)> {
             unsafe extern "C" fn(I, *mut ae::A_Ratio) -> E
         ),
         f!(
+            "AEGP_GetItemMRUView",
+            super::comp_frame::view,
+            unsafe extern "C" fn(I, *mut ae::AEGP_ItemViewP) -> E
+        ),
+        f!(
             "AEGP_GetItemDuration",
             item_duration,
             unsafe extern "C" fn(I, *mut ae::A_Time) -> E
@@ -345,13 +377,26 @@ fn implemented(version: i32) -> Vec<(&'static str, Stub)> {
         item_label,
         unsafe extern "C" fn(I, *mut ae::AEGP_LabelID) -> E
     ));
-    // Names and comments became UTF-16 handles in AEGP_ItemSuite8.
-    if version >= ae::kAEGPItemSuiteVersion8 as i32 {
+    // Comments became UTF-16 handles in AEGP_ItemSuite9, names in AEGP_ItemSuite8.
+    if version >= ae::kAEGPItemSuiteVersion9 as i32 {
         fns.push(f!(
             "AEGP_GetItemComment",
             item_comment,
             unsafe extern "C" fn(I, *mut ae::AEGP_MemHandle) -> E
         ));
+    } else {
+        fns.push(f!(
+            "AEGP_GetItemComment",
+            item_comment_old,
+            unsafe extern "C" fn(I, ae::A_u_long, *mut c_char) -> E
+        ));
+        fns.push(f!(
+            "AEGP_GetItemCommentLength",
+            item_comment_length,
+            unsafe extern "C" fn(I, *mut ae::A_u_long) -> E
+        ));
+    }
+    if version >= ae::kAEGPItemSuiteVersion8 as i32 {
         fns.push(f!(
             "AEGP_GetItemName",
             item_name,

@@ -744,6 +744,107 @@ fn extreme_controls_draw_finite_pixels() {
     }
 }
 
+/// The back of CC Page Turn's page without a Back Page is Paper Color, as transparent
+/// as the layer; a Back Page of another size is stretched over the layer (AE 26.2.1,
+/// 8 bits of 16 bpc over black).
+#[test]
+fn the_back_of_the_page_is_paper_or_a_layer_stretched() {
+    use bae_effects::Standalone;
+    use bae_model::PrimPath;
+    use bae_render::{EffectParams, effect::LayerDependency};
+    let Some(gpu) = context() else { return };
+    let rect = IRect::from_size(320, 240);
+    let color = |x: i32, y: i32| {
+        let blue = if (x / 16 + y / 16) % 2 == 1 {
+            1.
+        } else {
+            128. / 255.
+        };
+        [x as f32 / 319., y as f32 / 239., blue]
+    };
+    let full = Pixels::new(rect, |x, y| {
+        let [r, g, b] = color(x, y);
+        [r, g, b, 1.]
+    });
+    let holes = Pixels::new(rect, |x, y| {
+        let a = if x > 120 && x < 200 && y > 170 {
+            128. / 255.
+        } else {
+            1.
+        };
+        let [r, g, b] = color(x, y).map(|c| c * a);
+        [r, g, b, a]
+    });
+    let small = Pixels::new(IRect::from_size(160, 120), |x, y| {
+        let c = [255 - x, y * 2, x, 255];
+        c.map(|c| c as f32 / 255.)
+    });
+    const GREEN: [f64; 4] = [0., 1., 0., 1.];
+    const GRAY: [f64; 4] = [0.5, 0.5, 0.5, 1.];
+    let layer = PrimPath::new("/comps/main/layers/b").unwrap();
+    let draw = |input: &Pixels, more: Vec<(u32, Value)>, stretched: bool| {
+        let back = if stretched {
+            Value::PrimRef(layer.clone())
+        } else {
+            Value::Int(0)
+        };
+        let mut params = vec![i(8, 1), p(1, 170., 110.), f(2, -60.), f(3, 32.7)];
+        params.extend([f(4, -60.), f(9, 100.), (5, back)]);
+        params.push((6, Value::Color(GREEN)));
+        for (id, value) in more {
+            params.retain(|(other, _)| *other != id);
+            params.push((id, value));
+        }
+        let inst = instance("CC Page Turn", params);
+        let p = EffectParams {
+            layer_bounds: rect,
+            ..EffectParams::new(&inst)
+        };
+        let mut target = Standalone::new(gpu.clone(), F32);
+        if stretched {
+            let dependency = LayerDependency::source(layer.clone(), p.comp_time);
+            target.set_effect_inputs(vec![(dependency, small.upload(&gpu, F32))], vec![]);
+        }
+        let fx = builtin("CC Page Turn");
+        let out = fx.render(&mut target, &p, &input.upload(&gpu, F32), rect);
+        let out = out.unwrap();
+        target.finish().unwrap();
+        Pixels::download(&gpu, &out)
+    };
+    let gray = |light: f64| vec![(6, Value::Color(GRAY)), f(4, light)];
+    let places = [(60, 60), (130, 90), (205, 75), (150, 196), (203, 96)];
+    #[rustfmt::skip]
+    let cases = [
+        ("paper", &full, vec![], false, [[48, 64, 128], [0, 255, 0], [94, 255, 94], [53, 255, 53], [165, 255, 165]]),
+        ("half", &full, vec![f(9, 50.)], false, [[48, 64, 128], [52, 176, 127], [129, 168, 111], [88, 233, 154], [164, 179, 146]]),
+        ("back only", &full, vec![i(7, 2)], false, [[0; 3], [0, 255, 0], [94, 255, 94], [53, 255, 53], [165, 255, 165]]),
+        ("front only", &full, vec![i(7, 3)], false, [[48, 64, 128], [104, 96, 255], [164, 80, 128], [122, 211, 255], [164, 103, 128]]),
+        ("toward the light", &full, gray(-60.), false, [[48, 64, 128], [127; 3], [175; 3], [154; 3], [210; 3]]),
+        ("away from it", &full, gray(90.), false, [[48, 64, 128], [127; 3], [120; 3], [98; 3], [107; 3]]),
+        ("holes", &holes, vec![], false, [[48, 64, 128], [0, 255, 0], [94, 255, 94], [57, 181, 90], [165, 255, 165]]),
+    ];
+    for (name, input, more, stretched, want) in cases {
+        let got = draw(input, more, stretched);
+        for ((x, y), want) in places.into_iter().zip(want) {
+            let c = got.get(x, y).map(|c| c * 255.);
+            let near = (0..3).all(|k| (c[k] - want[k] as f32).abs() < 3.);
+            assert!(near, "{name} at {x}, {y}: {c:?}, AE {want:?}");
+        }
+    }
+    let got = draw(&full, vec![], true);
+    #[rustfmt::skip]
+    let ae = [((130, 90), [107, 186, 148]), ((180, 60), [107, 127, 148]), ((160, 140), [136, 185, 119]), ((200, 80), [143, 143, 155]), ((60, 60), [48, 64, 128])];
+    for ((x, y), want) in ae {
+        let c = got.get(x, y).map(|c| c * 255.);
+        let near = (0..3).all(|k| (c[k] - want[k] as f32).abs() < 3.);
+        assert!(near, "stretched at {x}, {y}: {c:?}, AE {want:?}");
+    }
+    // The fold is soft: some of the paper next to it, and nothing past it.
+    let got = draw(&full, vec![i(7, 2)], false);
+    let soft = (0..320).filter(|x| (0.05..0.95).contains(&got.get(*x, 100)[3]));
+    assert!((1..=3).contains(&soft.count()));
+}
+
 /// CC Mr. Smoothie takes its colors from between the samples in 256 steps, by a
 /// flow layer stretched to the layer's size (AE 26.2.1).
 #[test]

@@ -7,6 +7,8 @@ use std::path::Path;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
+use bae_model::ColdSort as _;
+
 use bae_platform::process::without_console;
 
 use crate::patience::patiently;
@@ -83,7 +85,7 @@ pub(crate) fn unpack(
         .unwrap_or(&program)
         .to_string_lossy()
         .replace('\\', "/");
-    files.sort_by_key(|file| (*file == last, file.clone()));
+    files.cold_sort_by_cached_key(|file| (*file == last, file.clone()));
     // What takes its time is done now, not when BAE is closed.
     if place.kind == Kind::Folder {
         crate::step::keep(place, &files).map_err(of)?;

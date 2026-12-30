@@ -1,5 +1,7 @@
 //! Main-thread AppKit entry points and owned results from the modal panels.
-use bae_ui::files::ImportSelection;
+use std::ffi::c_char;
+
+use bae_ui::files::{ImportSelection, OpenRequest};
 use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
 use objc2_foundation::{NSArray, NSString, NSURL};
@@ -11,9 +13,11 @@ use crate::i18n::tr;
 unsafe extern "C" {
     fn bae_import_panel(
         view: *mut AnyObject,
+        multiple: bool,
         labels: &NSArray<NSString>,
         sequence_extensions: &NSArray<NSString>,
         sequence_formats: &NSArray<NSString>,
+        in_series: extern "C" fn(*const c_char) -> bool,
         sequences: &mut bool,
         alphabetical: &mut bool,
         create_comp: &mut bool,
@@ -44,9 +48,17 @@ fn labels(text: &[&str]) -> Retained<NSArray<NSString>> {
     )
 }
 
-pub fn import(window: Option<&Window>, title: &str) -> ImportSelection {
+/// [`super::import_options::in_series`] of the file at `path`, as the panel asks it.
+extern "C" fn in_series(path: *const c_char) -> bool {
+    use std::os::unix::ffi::OsStrExt;
+    // SAFETY: the file system path of the panel's URL, which lives as long as this call.
+    let path = unsafe { std::ffi::CStr::from_ptr(path) };
+    super::import_options::in_series(std::ffi::OsStr::from_bytes(path.to_bytes()).as_ref())
+}
+
+pub fn import(window: Option<&Window>, request: &OpenRequest) -> ImportSelection {
     let labels = labels(&[
-        title,
+        &request.title,
         tr("Sequence not available"),
         tr("Create Composition"),
         tr("Force alphabetical order"),
@@ -69,9 +81,11 @@ pub fn import(window: Option<&Window>, title: &str) -> ImportSelection {
     let urls = unsafe {
         Retained::from_raw(bae_import_panel(
             view(window),
+            request.multiple,
             &labels,
             &extensions,
             &formats,
+            in_series,
             &mut sequences,
             &mut alphabetical,
             &mut create_comp,

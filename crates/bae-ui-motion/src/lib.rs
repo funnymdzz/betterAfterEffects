@@ -26,6 +26,7 @@ pub mod ae_panels;
 mod ae_shells;
 pub mod artwork;
 mod assist;
+mod attr_names;
 mod audio_analysis;
 pub mod catalog;
 mod common;
@@ -54,6 +55,7 @@ mod graph;
 mod i18n;
 pub mod import;
 mod interop;
+mod item_icon;
 mod item_keys;
 mod layer_panel;
 mod layer_styles;
@@ -71,11 +73,16 @@ mod panel_columns;
 mod panels;
 mod path_menu;
 mod path_nulls;
+mod pick;
 mod playback;
 mod prefs;
 mod presets;
+mod styles_lacking;
 mod vision_bake;
-pub use presets::{RecentPresets, register_preset_index, register_recent_presets};
+pub use presets::{
+    FindPlugged, PluggedPreset, RecentPresets, WritePreset, presets_changed, register_preset_index,
+    register_preset_writer, register_recent_presets,
+};
 pub use vision_bake::last_failure as generation_failure;
 pub mod presence;
 mod preview_snapshot;
@@ -85,14 +92,17 @@ mod props;
 mod remote_drag;
 mod render;
 pub mod render_queue;
+mod reveal;
 pub mod scopes;
 pub mod script_services;
 pub mod scripts;
 mod scriptui;
+pub use scriptui::key as script_panel_id;
 pub mod session;
 pub use remote_drag::DragSample;
 mod source_view_menu;
 mod text_outlines;
+mod thumbnails;
 mod timeline;
 pub mod tools;
 mod tracker;
@@ -105,7 +115,7 @@ pub mod why;
 mod workspaces;
 
 use bae_app::{AppBuilder, AppModule};
-use bae_ui::{ActionHandler, ActionInfo, KeymapBindings, MenuItemSpec, PanelKind};
+use bae_ui::{ActionHandler, ActionInfo, KeymapBindings, MenuItemSpec, PanelKind, tr};
 
 pub use ae_panels::character::installed_fonts_changed;
 pub use bae_effects::registries::ae_effect_lookup;
@@ -130,18 +140,39 @@ pub fn attr_display_name(
     attr: &str,
 ) -> String {
     let view = stage.prim(path);
+    let match_name = (view.as_ref())
+        .and_then(|v| v.value("match_name"))
+        .and_then(|m| m.as_str());
+    attr_name_of(view.as_ref().and_then(|v| v.prim_type()), match_name, attr)
+}
+
+/// [`attr_display_name`] of a prim of type `prim_type` (an effect: with this match name).
+fn attr_name_of(
+    prim_type: Option<&bae_model::PrimType>,
+    match_name: Option<&str>,
+    attr: &str,
+) -> String {
+    let zh = bae_ui::i18n::lang() == bae_ui::Lang::Zh;
     if let Some(id) = attr
         .strip_prefix("param:")
         .and_then(|n| n.parse::<u32>().ok())
-        && let Some(match_name) = view
-            .as_ref()
-            .and_then(|v| v.value("match_name"))
-            .and_then(|m| m.as_str())
-        && let Some(label) = effects::param_label_of(match_name, id)
     {
-        return label;
+        let name = match match_name {
+            Some(effect) => effects::param_label_of(effect, id),
+            None => layer_styles::label_of(id).map(|(en, name)| if zh { name } else { en }.into()),
+        };
+        // (A parameter of an effect that is not here has a number, no name.)
+        return name.unwrap_or_else(|| tr("a parameter").to_owned());
     }
-    common::attr_label(view.as_ref().and_then(|v| v.prim_type()), attr, false)
+    if let Some(name) = attr_names::of(prim_type, attr) {
+        return tr(name).to_owned();
+    }
+    let name = common::attr_label(prim_type, attr, false);
+    // What has no name in the program's windows is not shown as it is stored.
+    if attr.starts_with("ae:") || (zh && name.is_ascii()) {
+        return tr("a setting").to_owned();
+    }
+    name
 }
 
 /// What each module registers itself: its Chinese strings (`ZH`) and panels.
@@ -209,6 +240,9 @@ impl AppModule for MotionUiModule {
             register(app);
         }
         bae_ui::i18n::register(tools::ZH);
+        bae_ui::i18n::register(attr_names::ZH);
+        bae_ui::names::set_property_names(attr_name_of);
+        bae_ui::names::set_effect_names(effects::named);
         bae_ui::i18n::register(catalog::menu_zh());
         bae_ui::i18n::register(ae_panels::ZH);
         bae_ui::i18n::register(ae_shells::ZH);

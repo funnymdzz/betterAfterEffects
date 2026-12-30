@@ -33,10 +33,30 @@ enum Shared {
 /// when creation fails for another reason.
 pub fn shared_context() -> Option<Arc<GpuContext>> {
     static SHARED: OnceLock<Shared> = OnceLock::new();
-    let shared = SHARED.get_or_init(|| {
+    shared(&SHARED, GpuContextDescriptor::default())
+}
+
+/// [`shared_context`] whose shaders Windows' compiler does not optimize
+/// ([`GpuContextDescriptor::shaders_as_written`]); elsewhere it is the same one. For what
+/// compares with a shader no package has, because optimizing it takes that compiler more than
+/// half an hour: a picture a package draws is tested with [`shared_context`].
+pub fn context_as_written() -> Option<Arc<GpuContext>> {
+    if cfg!(not(windows)) {
+        return shared_context();
+    }
+    static SHARED: OnceLock<Shared> = OnceLock::new();
+    let descriptor = GpuContextDescriptor {
+        shaders_as_written: true,
+        ..GpuContextDescriptor::default()
+    };
+    shared(&SHARED, descriptor)
+}
+
+fn shared(slot: &OnceLock<Shared>, descriptor: GpuContextDescriptor) -> Option<Arc<GpuContext>> {
+    let shared = slot.get_or_init(|| {
         #[cfg(windows)]
         keep_compiled_shaders();
-        match GpuContext::new_headless(GpuContextDescriptor::default().with_env()) {
+        match GpuContext::new_headless(descriptor.with_env()) {
             Ok(ctx) => Shared::Ready(ctx),
             Err(error @ GpuError::NoAdapter { .. }) => Shared::NoAdapter(error.to_string()),
             Err(error) => Shared::Failed(error.to_string()),

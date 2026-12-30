@@ -197,6 +197,39 @@ fn check_audio_display(
         signal
     );
     assert!(!fx.eval.audio_preparation_pending());
+
+    // The same sound in a comp of its own, which the layer shows (AE 26.2.1 draws the same).
+    let inner = fx.comp();
+    fx.run(
+        "layer.create",
+        json!({"kind":"audio","comp":inner,"source":asset}),
+    );
+    let shows = fx.run(
+        "layer.create",
+        json!({"kind":"pre_comp","comp":comp,"source":inner}),
+    )["path"]
+        .clone();
+    fx.param(&effect, 1, json!({"type":"prim_ref","value":shows}));
+    let alpha = |fx: &mut Fx, y, time| {
+        let time = Time::from_seconds(time);
+        fx.pixel_at(&comp, x, y, time).unwrap()[3]
+    };
+    assert_eq!(alpha(&mut fx, y, 0.1), 0);
+    assert!(alpha(&mut fx, y, 0.5) > 128);
+    // Where the layer begins does not matter, its direction does: backwards there is not even
+    // the line of silence.
+    let set = |fx: &mut Fx, attr: &str, value: Json| {
+        fx.run(
+            "attr.set",
+            json!({"path": shows, "attr": attr, "value": value}),
+        );
+    };
+    let late = serde_json::to_value(bae_model::Value::Time(Time::from_seconds(0.8))).unwrap();
+    set(&mut fx, "in_point", late);
+    assert!(alpha(&mut fx, y, 0.5) > 128);
+    assert!(alpha(&mut fx, 16, 0.1) > 128);
+    set(&mut fx, "stretch", json!({"type":"float","value":-100.0}));
+    assert_eq!(alpha(&mut fx, 16, 0.1), 0);
 }
 
 #[test]

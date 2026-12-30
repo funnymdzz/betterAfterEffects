@@ -22,7 +22,8 @@ impl std::fmt::Debug for AudioWindows {
     }
 }
 impl AudioWindows {
-    /// A window on the composition clock. Muting a layer's speakers leaves its source available.
+    /// A window on the composition clock. Muting a layer's speakers leaves its source available,
+    /// and so does what its in and out points leave of it (AE 26.2.1).
     pub fn read(
         &mut self,
         path: &Path,
@@ -100,30 +101,45 @@ impl AudioWindows {
         count: usize,
         channel: i64,
     ) -> Result<Vec<f32>, MediaError> {
-        let sr = f64::from(source.info().sample_rate);
+        let (rate, channels) = (source.info().sample_rate, source.info().channels);
         let mut joined = Vec::new();
-        let time = |i: usize| start + sample_to_time(i as i64, RATE);
-        let pos = |i| timing.layer_time(time(i)).as_seconds() * sr;
-        let mut out = vec![0.0; count];
-        for (chunk, window) in out.chunks_mut(1024).enumerate() {
-            let i = chunk * 1024;
-            let Some(a) = (i..i + window.len()).find(|&j| timing.is_active(time(j))) else {
-                continue;
-            };
-            let b = (a..i + window.len())
-                .take_while(|&j| timing.is_active(time(j)))
-                .last()
-                .unwrap_or(a);
-            let x = pos(a);
-            let y = pos(b);
-            if x.max(y) < 0.0 {
-                continue;
-            }
-            let first = x.min(y).max(0.0).floor() as u64;
-            let ch = usize::from(source.info().channels);
-            let count = x.max(y).floor() as u64 - first + 2;
-            let pcm = sound.read(source, &mut joined, first, count)?;
-            let frames = pcm.len() / ch;
+        window(
+            f64::from(rate),
+            usize::from(channels),
+            (timing, start, count, channel),
+            |first, count, hear| {
+                hear(sound.read(source, &mut joined, first, count)?);
+                Ok(())
+            },
+        )
+    }
+}
+
+/// A window on the composition clock of what a layer shows with the place `timing`: from
+/// `start` on `count` samples of `channel`, before its in point and past its out point, too
+/// (AE 26.2.1). `read` gives what is heard, `rate` rows of
+/// `channels` a second, from a row on as many as asked for or less.
+pub fn window<E>(
+    rate: f64,
+    channels: usize,
+    (timing, start, count, channel): (LayerTiming, Time, usize, i64),
+    mut read: impl FnMut(u64, u64, &mut dyn FnMut(&[f32])) -> Result<(), E>,
+) -> Result<Vec<f32>, E> {
+    let time = |i: usize| start + sample_to_time(i as i64, RATE);
+    let pos = |i| timing.layer_time(time(i)).as_seconds() * rate;
+    let mut out = vec![0.0; count];
+    for (chunk, window) in out.chunks_mut(1024).enumerate() {
+        let i = chunk * 1024;
+        let (a, b) = (i, i + window.len() - 1);
+        let x = pos(a);
+        let y = pos(b);
+        if x.max(y) < 0.0 {
+            continue;
+        }
+        let first = x.min(y).max(0.0).floor() as u64;
+        let count = x.max(y).floor() as u64 - first + 2;
+        read(first, count, &mut |pcm| {
+            let frames = pcm.len() / channels;
             for j in a..=b {
                 let p = pos(j) - first as f64;
                 if !(0.0..frames as f64).contains(&p) {
@@ -131,8 +147,8 @@ impl AudioWindows {
                 }
                 let ix = p.floor() as usize;
                 let read = |row: usize| {
-                    let left = pcm[row * ch];
-                    let right = pcm[row * ch + 1.min(ch - 1)];
+                    let left = pcm[row * channels];
+                    let right = pcm[row * channels + 1.min(channels - 1)];
                     match channel {
                         2 => left,
                         3 => right,
@@ -142,9 +158,9 @@ impl AudioWindows {
                 let l = read(ix);
                 window[j - i] = l + (read((ix + 1).min(frames - 1)) - l) * p.fract() as f32;
             }
-        }
-        Ok(out)
+        })?;
     }
+    Ok(out)
 }
 
 /// AE's Audio Waveform samples: the window's sample intervals cut into

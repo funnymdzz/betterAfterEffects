@@ -546,14 +546,22 @@
               "type": "checkbox",
               "labelZh": "打开项目时保留当前工作区",
               "labelEn": "Preserve Current Workspace When Opening Projects",
-              "default": true
+              "default": true,
+              "preferencesKey": {
+                "section": "Main Pref Section v2",
+                "key": "Maintain current workspace when opening projects"
+              }
             },
             {
               "id": "dynamic_link_highest_number",
               "type": "checkbox",
               "labelZh": "与 After Effects 链接的 Dynamic Link 将项目文件名与最大编号结合使用",
               "labelEn": "Dynamic Link with After Effects Uses Project Filename with Highest Number",
-              "default": false
+              "default": false,
+              "preferencesKey": {
+                "section": "Main Pref Section v2",
+                "key": "DynamicLink Server Follows Project Versions"
+              }
             }
           ]
         },
@@ -598,7 +606,11 @@
               "labelZh": "",
               "labelEn": "",
               "default": "",
-              "note": "显示所选模板文件路径"
+              "note": "显示所选模板文件路径",
+              "preferencesKey": {
+                "section": "Template Project",
+                "key": "Location"
+              }
             }
           ]
         },
@@ -746,7 +758,11 @@
               "type": "readonly_text",
               "labelZh": "自定义自动保存路径",
               "labelEn": "Custom Auto-Save Path",
-              "default": "<Documents>/Adobe/After Effects"
+              "default": "<Documents>/Adobe/After Effects",
+              "preferencesKey": {
+                "section": "Auto Save",
+                "key": "Auto Save Folder"
+              }
             }
           ]
         }
@@ -802,7 +818,11 @@
               "type": "checkbox",
               "labelZh": "默认的空间插值为线性",
               "labelEn": "Default Spatial Interpolation to Linear",
-              "default": true
+              "default": true,
+              "preferencesKey": {
+                "section": "Main Pref Section v2",
+                "key": "Pref_DEFAULT_SP_INTERP_LIN"
+              }
             },
             {
               "id": "default_position_separate_dimensions",
@@ -820,14 +840,22 @@
               "type": "checkbox",
               "labelZh": "钢笔工具快捷方式在钢笔和蒙版羽化工具之间切换",
               "labelEn": "Pen Tool Shortcut Toggles Between Pen and Mask Feather Tools",
-              "default": true
+              "default": true,
+              "preferencesKey": {
+                "section": "Tool Palette Settings v4",
+                "key": "Pen Shortcut Cycles All Tools"
+              }
             },
             {
               "id": "preserve_constant_vertex_feather_count",
               "type": "checkbox",
               "labelZh": "在编辑蒙版时保持固定的顶点和羽化点数",
               "labelEn": "Preserve Constant Vertex and Feather Point Count when Editing Masks",
-              "default": true
+              "default": true,
+              "preferencesKey": {
+                "section": "Main Pref Section v2",
+                "key": "Pref_USE_SMART_MASK"
+              }
             },
             {
               "id": "show_bounding_box_precomp_layers",
@@ -845,7 +873,11 @@
               "type": "checkbox",
               "labelZh": "开关影响嵌套的合成",
               "labelEn": "Switches Affect Nested Comps",
-              "default": true
+              "default": true,
+              "preferencesKey": {
+                "section": "Main Pref Section v2",
+                "key": "Pref_SET_QUAL_RECURSIVELY"
+              }
             },
             {
               "id": "synchronize_time_all_related_items",
@@ -865,7 +897,11 @@
               "labelEn": "Use System Shortcut Keys",
               "default": false,
               "visibleOnWindows": false,
-              "platformNotes": "Windows 上隐藏（STATE_SYSTEM_INVISIBLE）；仅 macOS 显示"
+              "platformNotes": "Windows 上隐藏（STATE_SYSTEM_INVISIBLE）；仅 macOS 显示",
+              "preferencesKey": {
+                "section": "Main Pref Section v2",
+                "key": "Pref_USE_STD_SYSTEM_SHORTCUTS_v2"
+              }
             }
           ]
         },
@@ -892,7 +928,11 @@
                   "labelZh": "“源素材”面板",
                   "labelEn": "Source Footage Panel"
                 }
-              ]
+              ],
+              "preferencesKey": {
+                "section": "Main Pref Section v2",
+                "key": "Footage layers open layer panel"
+              }
             },
             {
               "id": "double_click_comp_layer",
@@ -911,14 +951,22 @@
                   "labelZh": "“源合成”面板",
                   "labelEn": "Source Composition Panel"
                 }
-              ]
+              ],
+              "preferencesKey": {
+                "section": "Main Pref Section v2",
+                "key": "Comp layers open layer panel"
+              }
             },
             {
               "id": "double_click_paint_roto_opens_layer",
               "type": "checkbox",
               "labelZh": "使用绘图、Roto 笔刷和调整边缘工具双击时将打开“图层”面板",
               "labelEn": "Double-Clicking with Paint, Roto Brush, and Refine Edge Tools Opens the Layer Panel",
-              "default": true
+              "default": true,
+              "preferencesKey": {
+                "section": "Main Pref Section v2",
+                "key": "Adapt layer-opening behavor to tool"
+              }
             }
           ]
         },
@@ -947,7 +995,11 @@
                 }
               ],
               "hasNoteText": true,
-              "noteSummary": "控制新建纯色、文本、摄像机、灯光等合成图层的初始长度"
+              "noteSummary": "控制新建纯色、文本、摄像机、灯光等合成图层的初始长度",
+              "preferencesKey": {
+                "section": "Main Pref Section v2",
+                "key": "Pref_DEFAULT_SYNTHETIC_OUT_POINT v2"
+              }
             },
             {
               "id": "synthetic_layers_duration_timecode",
@@ -957,7 +1009,11 @@
               "inlineWith": "synthetic_layers_duration_mode:fixed_duration",
               "default": "0:00:01:00",
               "timebaseLabelZh": "是 0:00:01:00  基础 30",
-              "timebaseLabelEn": "is 0:00:01:00  base 30"
+              "timebaseLabelEn": "is 0:00:01:00  base 30",
+              "preferencesKey": {
+                "section": "Main Pref Section v2",
+                "key": "Pref_DEFAULT_SYNTHETIC_OUT_POINT v2"
+              }
             }
           ]
         }
@@ -1047,7 +1103,11 @@
                   "labelZh": "更准确",
                   "labelEn": "More Accurate"
                 }
-              ]
+              ],
+              "preferencesKey": {
+                "section": "Item Window Settings",
+                "key": "Viewer Odd Zoom Quality v2 ( 0=low, 1=high except for cached preview, 2=high )"
+              }
             },
             {
               "id": "color_management_quality",
@@ -1071,7 +1131,11 @@
                   "labelZh": "更准确",
                   "labelEn": "More Accurate"
                 }
-              ]
+              ],
+              "preferencesKey": {
+                "section": "Item Window Settings",
+                "key": "Viewer Odd Color Management Quality (0=low, 1=high except for cached preview, 2=high)"
+              }
             }
           ]
         },
@@ -1244,7 +1308,7 @@
               ],
               "preferencesKey": {
                 "section": "Magnification",
-                "key": "Magnification Behavior (0"
+                "key": "Magnification Behavior (0=Centered, 1=Follow Cursor) (default=1)"
               }
             },
             {
@@ -1267,7 +1331,7 @@
               ],
               "preferencesKey": {
                 "section": "Magnification",
-                "key": "Magnification Scrolling (0"
+                "key": "Magnification Scrolling (0=Zooms, 1=Pans) (default=1)"
               }
             }
           ]
@@ -1320,7 +1384,11 @@
               "type": "checkbox",
               "labelZh": "使用系统拾色器",
               "labelEn": "Use System Color Picker",
-              "default": false
+              "default": false,
+              "preferencesKey": {
+                "section": "Main Pref Section v2",
+                "key": "Use Adobe Color Picker"
+              }
             },
             {
               "id": "show_rendering_progress_in_info_flowchart",
@@ -1361,7 +1429,11 @@
               "type": "checkbox",
               "labelZh": "显示工具提示",
               "labelEn": "Show Tool Tips",
-              "default": true
+              "default": true,
+              "preferencesKey": {
+                "section": "Main Pref Section v2",
+                "key": "Pref_TOOL_TIPS"
+              }
             },
             {
               "id": "show_coachmarks",
@@ -1442,14 +1514,22 @@
               "type": "checkbox",
               "labelZh": "对图层手柄和路径使用标签颜色",
               "labelEn": "Use Label Color for Layer Handles and Paths",
-              "default": true
+              "default": true,
+              "preferencesKey": {
+                "section": "Item Window Settings",
+                "key": "Use Label Color For Paths and Handles"
+              }
             },
             {
               "id": "use_label_color_for_related_tabs",
               "type": "checkbox",
               "labelZh": "对相关选项卡使用标签颜色",
               "labelEn": "Use Label Color for Related Tabs",
-              "default": true
+              "default": true,
+              "preferencesKey": {
+                "section": "Item Window Settings",
+                "key": "Use Label Color to colorize Tabs"
+              }
             },
             {
               "id": "cycle_mask_colors",
@@ -1486,7 +1566,11 @@
               "type": "checkbox",
               "labelZh": "使用渐变色",
               "labelEn": "Use Gradients",
-              "default": true
+              "default": true,
+              "preferencesKey": {
+                "section": "Main Pref Section v2",
+                "key": "Enable Gradients"
+              }
             }
           ]
         },
@@ -1522,7 +1606,11 @@
                   "labelZh": "指定时长",
                   "labelEn": "No More Than (Time)"
                 }
-              ]
+              ],
+              "preferencesKey": {
+                "section": "Main Pref Section v2",
+                "key": "Pref_COMP_PATH_DISPLAY_PRE"
+              }
             },
             {
               "id": "motion_path_max_keyframes",
@@ -1537,6 +1625,10 @@
               "range": {
                 "min": 1,
                 "max": 999
+              },
+              "preferencesKey": {
+                "section": "Main Pref Section v2",
+                "key": "Pref_COMP_PATH_DISPLAY_PRE"
               }
             },
             {
@@ -1547,7 +1639,11 @@
               "inlineWith": "motion_path_mode:time_window",
               "default": "0:00:15:00",
               "timebaseLabelZh": "是 0:00:15:00  基础 30",
-              "timebaseLabelEn": "is 0:00:15:00  base 30"
+              "timebaseLabelEn": "is 0:00:15:00  base 30",
+              "preferencesKey": {
+                "section": "Main Pref Section v2",
+                "key": "Pref_COMP_PATH_DISPLAY_PRE"
+              }
             }
           ]
         }
@@ -2315,6 +2411,10 @@
               "preferencesKey": {
                 "section": "Label Preference Color Section 5",
                 "key": "Label Color ID 2 # 1"
+              },
+              "nameKey": {
+                "section": "Label Preference Text Section 7",
+                "key": "Label Text ID 2 # 1"
               }
             },
             {
@@ -2329,6 +2429,10 @@
               "preferencesKey": {
                 "section": "Label Preference Color Section 5",
                 "key": "Label Color ID 2 # 2"
+              },
+              "nameKey": {
+                "section": "Label Preference Text Section 7",
+                "key": "Label Text ID 2 # 2"
               }
             },
             {
@@ -2343,6 +2447,10 @@
               "preferencesKey": {
                 "section": "Label Preference Color Section 5",
                 "key": "Label Color ID 2 # 3"
+              },
+              "nameKey": {
+                "section": "Label Preference Text Section 7",
+                "key": "Label Text ID 2 # 3"
               }
             },
             {
@@ -2357,6 +2465,10 @@
               "preferencesKey": {
                 "section": "Label Preference Color Section 5",
                 "key": "Label Color ID 2 # 4"
+              },
+              "nameKey": {
+                "section": "Label Preference Text Section 7",
+                "key": "Label Text ID 2 # 4"
               }
             },
             {
@@ -2371,6 +2483,10 @@
               "preferencesKey": {
                 "section": "Label Preference Color Section 5",
                 "key": "Label Color ID 2 # 5"
+              },
+              "nameKey": {
+                "section": "Label Preference Text Section 7",
+                "key": "Label Text ID 2 # 5"
               }
             },
             {
@@ -2385,6 +2501,10 @@
               "preferencesKey": {
                 "section": "Label Preference Color Section 5",
                 "key": "Label Color ID 2 # 6"
+              },
+              "nameKey": {
+                "section": "Label Preference Text Section 7",
+                "key": "Label Text ID 2 # 6"
               }
             },
             {
@@ -2399,6 +2519,10 @@
               "preferencesKey": {
                 "section": "Label Preference Color Section 5",
                 "key": "Label Color ID 2 # 7"
+              },
+              "nameKey": {
+                "section": "Label Preference Text Section 7",
+                "key": "Label Text ID 2 # 7"
               }
             },
             {
@@ -2413,6 +2537,10 @@
               "preferencesKey": {
                 "section": "Label Preference Color Section 5",
                 "key": "Label Color ID 2 # 8"
+              },
+              "nameKey": {
+                "section": "Label Preference Text Section 7",
+                "key": "Label Text ID 2 # 8"
               }
             },
             {
@@ -2427,6 +2555,10 @@
               "preferencesKey": {
                 "section": "Label Preference Color Section 5",
                 "key": "Label Color ID 2 # 9"
+              },
+              "nameKey": {
+                "section": "Label Preference Text Section 7",
+                "key": "Label Text ID 2 # 9"
               }
             },
             {
@@ -2441,6 +2573,10 @@
               "preferencesKey": {
                 "section": "Label Preference Color Section 5",
                 "key": "Label Color ID 2 # 10"
+              },
+              "nameKey": {
+                "section": "Label Preference Text Section 7",
+                "key": "Label Text ID 2 # 10"
               }
             },
             {
@@ -2455,6 +2591,10 @@
               "preferencesKey": {
                 "section": "Label Preference Color Section 5",
                 "key": "Label Color ID 2 # 11"
+              },
+              "nameKey": {
+                "section": "Label Preference Text Section 7",
+                "key": "Label Text ID 2 # 11"
               }
             },
             {
@@ -2469,6 +2609,10 @@
               "preferencesKey": {
                 "section": "Label Preference Color Section 5",
                 "key": "Label Color ID 2 # 12"
+              },
+              "nameKey": {
+                "section": "Label Preference Text Section 7",
+                "key": "Label Text ID 2 # 12"
               }
             },
             {
@@ -2483,6 +2627,10 @@
               "preferencesKey": {
                 "section": "Label Preference Color Section 5",
                 "key": "Label Color ID 2 # 13"
+              },
+              "nameKey": {
+                "section": "Label Preference Text Section 7",
+                "key": "Label Text ID 2 # 13"
               }
             },
             {
@@ -2497,6 +2645,10 @@
               "preferencesKey": {
                 "section": "Label Preference Color Section 5",
                 "key": "Label Color ID 2 # 14"
+              },
+              "nameKey": {
+                "section": "Label Preference Text Section 7",
+                "key": "Label Text ID 2 # 14"
               }
             },
             {
@@ -2511,6 +2663,10 @@
               "preferencesKey": {
                 "section": "Label Preference Color Section 5",
                 "key": "Label Color ID 2 # 15"
+              },
+              "nameKey": {
+                "section": "Label Preference Text Section 7",
+                "key": "Label Text ID 2 # 15"
               }
             },
             {
@@ -2525,6 +2681,10 @@
               "preferencesKey": {
                 "section": "Label Preference Color Section 5",
                 "key": "Label Color ID 2 # 16"
+              },
+              "nameKey": {
+                "section": "Label Preference Text Section 7",
+                "key": "Label Text ID 2 # 16"
               }
             }
           ]
@@ -2847,7 +3007,11 @@
                 }
               ],
               "hasNoteText": true,
-              "noteSummary": "控制导入静帧图像格式（JPG/PNG/TIFF 等）的初始图层长度"
+              "noteSummary": "控制导入静帧图像格式（JPG/PNG/TIFF 等）的初始图层长度",
+              "preferencesKey": {
+                "section": "Main Pref Section v2",
+                "key": "Pref_DEFAULT_STILL_OUT_POINT v2"
+              }
             },
             {
               "id": "still_footage_duration_timecode",
@@ -2857,7 +3021,11 @@
               "inlineWith": "still_footage_duration_mode:fixed_duration",
               "default": "0:00:01:00",
               "timebaseLabelZh": "是 0:00:01:00  基础 30",
-              "timebaseLabelEn": "is 0:00:01:00  base 30"
+              "timebaseLabelEn": "is 0:00:01:00  base 30",
+              "preferencesKey": {
+                "section": "Main Pref Section v2",
+                "key": "Pref_DEFAULT_STILL_OUT_POINT v2"
+              }
             }
           ]
         },
@@ -2918,7 +3086,11 @@
               "type": "checkbox",
               "labelZh": "启用硬件加速解码（需要重新启动）",
               "labelEn": "Enable Hardware Accelerated Decoding (Requires Restart)",
-              "default": true
+              "default": true,
+              "preferencesKey": {
+                "section": "MC Prefs",
+                "key": "Project.Prefs.EnablehHWAcceleratedDecode"
+              }
             }
           ]
         },
@@ -2989,7 +3161,11 @@
               "type": "checkbox",
               "labelZh": "渲染队列输出期间预览输出",
               "labelEn": "Preview Output During Render Queue Output",
-              "default": true
+              "default": true,
+              "preferencesKey": {
+                "section": "MacOS Video Preview Pref Section",
+                "key": "Video Preview During Render"
+              }
             },
             {
               "id": "play_sound_when_render_finishes",
@@ -3009,7 +3185,11 @@
               "labelEn": "Enable Hardware Accelerated Encoding for ProRes (if available)",
               "default": false,
               "defaultEnabled": false,
-              "platformNotes": "Windows 无 ProRes 硬件编码器时默认置灰；Apple Silicon macOS 上可用"
+              "platformNotes": "Windows 无 ProRes 硬件编码器时默认置灰；Apple Silicon macOS 上可用",
+              "preferencesKey": {
+                "section": "MC Prefs",
+                "key": "Project.Prefs.EnablehHWAcceleratedProResEncode"
+              }
             }
           ]
         },
@@ -3023,7 +3203,11 @@
               "type": "checkbox",
               "labelZh": "序列拆分为",
               "labelEn": "Segment Sequences At",
-              "default": false
+              "default": false,
+              "preferencesKey": {
+                "section": "Main Pref Section v2",
+                "key": "Pref_LIMIT_FILES_PER_FOLDER v2"
+              }
             },
             {
               "id": "segment_sequences_files",
@@ -3051,7 +3235,11 @@
               "labelEn": "Segment Video-Only Movies At",
               "default": false,
               "hasNoteText": true,
-              "noteSummary": "含音频的影片文件无法分段"
+              "noteSummary": "含音频的影片文件无法分段",
+              "preferencesKey": {
+                "section": "Main Pref Section v2",
+                "key": "Pref_LIMIT_FILESIZE_K"
+              }
             },
             {
               "id": "segment_video_only_movies_mb",
@@ -3387,7 +3575,11 @@
               "type": "readonly_text",
               "labelZh": "磁盘缓存路径",
               "labelEn": "Disk Cache Path",
-              "default": "<LocalAppData>/Adobe/After Effects/26.0/Disk Cache"
+              "default": "<LocalAppData>/Adobe/After Effects/26.0/Disk Cache",
+              "preferencesKey": {
+                "section": "Disk Cache Controls",
+                "key": "Folder 7"
+              }
             },
             {
               "id": "empty_disk_cache",
@@ -3443,14 +3635,22 @@
               "type": "button",
               "labelZh": "数据库: 选择文件夹...",
               "labelEn": "Database: Choose Folder...",
-              "default": "<AppData>/Adobe/Common/"
+              "default": "<AppData>/Adobe/Common/",
+              "preferencesKey": {
+                "section": "Media Cache",
+                "key": "DatabasePath"
+              }
             },
             {
               "id": "media_cache_choose",
               "type": "button",
               "labelZh": "缓存: 选择文件夹...",
               "labelEn": "Cache: Choose Folder...",
-              "default": "<AppData>/Adobe/Common/"
+              "default": "<AppData>/Adobe/Common/",
+              "preferencesKey": {
+                "section": "Media Cache",
+                "key": "FolderPath"
+              }
             },
             {
               "id": "clean_database_and_cache",
@@ -3472,7 +3672,11 @@
               "labelEn": "Write XMP IDs to Files on Import",
               "default": false,
               "hasNoteText": true,
-              "noteSummary": "与 Premiere/Audition/AME 共享的 XMP ID 设置"
+              "noteSummary": "与 Premiere/Audition/AME 共享的 XMP ID 设置",
+              "preferencesKey": {
+                "section": "Media Cache",
+                "key": "InsertDocIDsOnImport2"
+              }
             },
             {
               "id": "create_layer_markers_from_xmp",

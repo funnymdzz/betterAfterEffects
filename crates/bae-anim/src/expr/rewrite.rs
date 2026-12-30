@@ -60,17 +60,66 @@ pub fn rewrite(source: &str) -> Result<Rewritten, SyntaxError> {
     })
 }
 
-fn rewrite_here(source: &str) -> Result<Rewritten, SyntaxError> {
-    let tokens = lex(source)?;
-    let mut p = Parser {
-        t: tokens,
-        i: 0,
-        idents: HashSet::new(),
-        declared: HashSet::new(),
-        assigned: Vec::new(),
-        in_generator: false,
-        es3_error: None,
+/// `source` as AE's legacy ExtendScript engine reads it, written so that the JavaScript engine reads
+/// it the same; `None` when both do, or when it is no expression there either. The legacy engine
+/// goes from left to right: `a ? b : c ? d : e` is `(a ? b : c) ? d : e` to it, `||` binds as `&&`
+/// does, `|` as `&`. It also has strings in three quotes, and does without some semicolons.
+pub(crate) fn from_extendscript(source: &str) -> Option<String> {
+    super::depth::with_room(source, || from_extendscript_here(source)).flatten()
+}
+
+fn from_extendscript_here(source: &str) -> Option<String> {
+    let tokens = scan::<false>(source, true, |_, _, _| {}).ok()?;
+    let mut p = Parser::new(tokens);
+    p.older = Some(Vec::new());
+    while !p.at_end() {
+        p.statement().ok()?;
+    }
+    let mut edits = p.older.take()?;
+    for t in &p.t {
+        if let Tok::Str(s) = &t.tok
+            && t.at.len() != s.chars().count()
+        {
+            edits.push((t.at.start, Edit::Replace(t.at.end, s.clone())));
+        }
+    }
+    if edits.is_empty() {
+        return None;
+    }
+    // (At one place what closes comes before what opens.)
+    let order = |edit: &Edit| match edit {
+        Edit::Insert(")") => 0,
+        Edit::Insert("(") => 2,
+        _ => 1,
     };
+    edits.sort_by_key(|(at, edit)| (*at, order(edit)));
+    let chars: Vec<char> = source.chars().collect();
+    let (mut out, mut done) = (String::with_capacity(source.len() + 16), 0);
+    for (at, edit) in edits {
+        out.extend(&chars[done..at.max(done)]);
+        done = at.max(done);
+        match edit {
+            Edit::Insert(text) => out.push_str(text),
+            Edit::Replace(end, text) => {
+                out.push_str(&text);
+                done = end;
+            }
+        }
+    }
+    out.extend(&chars[done..]);
+    Some(out)
+}
+
+/// What [`from_extendscript`] changes at a place (in characters).
+#[derive(Debug)]
+enum Edit {
+    Insert(&'static str),
+    /// Up to there.
+    Replace(usize, String),
+}
+
+fn rewrite_here(source: &str) -> Result<Rewritten, SyntaxError> {
+    let mut p = Parser::new(lex(source)?);
     let mut stmts = Vec::new();
     while !p.at_end() {
         let line = p.t[p.i].line;
@@ -126,6 +175,8 @@ struct Token {
     /// A line break precedes this token (for ASI and restricted productions).
     nl: bool,
     line: usize,
+    /// Where it is, in characters.
+    at: std::ops::Range<usize>,
 }
 
 const PUNCTS: &[&str] = &[
@@ -234,18 +285,20 @@ pub fn expression_tokens(src: &str) -> Vec<(std::ops::Range<usize>, ExpressionTo
         .chain([src.len()])
         .collect();
     let mut spans = Vec::new();
-    let _ = scan::<true>(src, |start, end, tok| {
+    let _ = scan::<true>(src, false, |start, end, tok| {
         spans.push((offsets[start]..offsets[end], ExpressionToken::classify(tok)));
     });
     spans
 }
 
 fn lex(src: &str) -> Result<Vec<Token>, SyntaxError> {
-    scan::<false>(src, |_, _, _| {})
+    scan::<false>(src, false, |_, _, _| {})
 }
 
+/// `older`: with the strings in three quotes of AE's legacy engine, as a string of one line.
 fn scan<const EDITING: bool>(
     src: &str,
+    older: bool,
     mut visit: impl FnMut(usize, usize, Option<&Tok>),
 ) -> Result<Vec<Token>, SyntaxError> {
     let chars: Vec<char> = src.chars().collect();
@@ -341,6 +394,35 @@ fn scan<const EDITING: bool>(
                 }
             }
             Tok::Num(chars[start..i].iter().collect())
+        } else if older && (c == '"' || c == '\'') && chars[i..].starts_with(&[c; 3]) {
+            i += 3;
+            let from = i;
+            while i < chars.len()
+                && !(chars[i..].starts_with(&[c; 3]) && chars.get(i + 3) != Some(&c))
+            {
+                line += usize::from(chars[i] == '\n');
+                i += 1 + usize::from(chars[i] == '\\');
+            }
+            if i >= chars.len() {
+                return Err(err(line, "unterminated string"));
+            }
+            let mut text = String::from(c);
+            let mut inside = chars[from..i].iter().peekable();
+            while let Some(&d) = inside.next() {
+                match d {
+                    '\r' if inside.peek() == Some(&&'\n') => {}
+                    '\r' | '\n' => text.push_str("\\n"),
+                    '\\' => {
+                        text.push(d);
+                        text.extend(inside.next().map(|d| if *d == '\n' { 'n' } else { *d }));
+                    }
+                    d if d == c => text.extend(['\\', d]),
+                    d => text.push(d),
+                }
+            }
+            text.push(c);
+            i += 3;
+            Tok::Str(text)
         } else if c == '"' || c == '\'' {
             i += 1;
             while i < chars.len() && chars[i] != c {
@@ -426,13 +508,19 @@ fn scan<const EDITING: bool>(
             }
         };
         visit(start, i, Some(&tok));
-        out.push(Token { tok, nl, line });
+        out.push(Token {
+            tok,
+            nl,
+            line,
+            at: start..i,
+        });
         nl = false;
     }
     out.push(Token {
         tok: Tok::Eof,
         nl: true,
         line,
+        at: chars.len()..chars.len(),
     });
     Ok(out)
 }
@@ -629,6 +717,12 @@ struct Parser {
     /// The earliest syntax after ES3 met: token index, line, AE ExtendScript's
     /// message (measured in AE 26).
     es3_error: Option<(usize, usize, String)>,
+    /// Reading as AE's legacy engine does ([`from_extendscript`]), and what to change for the other.
+    older: Option<Vec<(usize, Edit)>>,
+    /// Where the last operand read begins.
+    operand: usize,
+    /// The statement being read has a function expression.
+    has_function: bool,
 }
 
 type PResult<T> = Result<T, SyntaxError>;
@@ -653,6 +747,21 @@ fn pattern_names(e: &Expr, out: &mut Vec<String>) {
 }
 
 impl Parser {
+    fn new(t: Vec<Token>) -> Self {
+        Self {
+            t,
+            i: 0,
+            idents: HashSet::new(),
+            declared: HashSet::new(),
+            assigned: Vec::new(),
+            in_generator: false,
+            es3_error: None,
+            older: None,
+            operand: 0,
+            has_function: false,
+        }
+    }
+
     fn declare(&mut self, pattern: &Expr) {
         let mut names = Vec::new();
         pattern_names(pattern, &mut names);
@@ -757,6 +866,18 @@ impl Parser {
 
     /// Statement terminator with automatic semicolon insertion.
     fn semicolon(&mut self) -> PResult<()> {
+        // The legacy engine does without one before these, too, and after a function expression.
+        if self.older.is_some()
+            && !self.nl_before()
+            && !matches!(self.peek(), Tok::Punct(";" | "}") | Tok::Eof)
+            && (self.has_function
+                || ["case", "default", "while", "break"]
+                    .iter()
+                    .any(|w| self.is_word(w)))
+        {
+            self.change(self.i, Edit::Insert(";"));
+            return Ok(());
+        }
         // Also before `else` on the same line: `if (a) b else c` is common in AE
         // expressions (the legacy ExtendScript engine accepted it).
         if self.eat_punct(";")
@@ -771,7 +892,41 @@ impl Parser {
         self.error(format!("expected ';', found {found}"))
     }
 
+    /// (While [`from_extendscript`] reads.)
+    fn change(&mut self, token: usize, edit: Edit) {
+        let at = self.t[token].at.start;
+        if let Some(edits) = &mut self.older {
+            edits.push((at, edit));
+        }
+    }
+
+    /// Parentheses around the tokens from `first` to the one before the current.
+    fn wrap(&mut self, first: usize) {
+        let (open, close) = (self.t[first].at.start, self.t[self.i - 1].at.end);
+        if let Some(edits) = &mut self.older {
+            edits.push((open, Edit::Insert("(")));
+            edits.push((close, Edit::Insert(")")));
+        }
+    }
+
+    /// `if (a) { … }; else …`: the legacy engine goes over the semicolon.
+    fn skip_semicolons_before(&mut self, word: &str) {
+        let next = (self.i..self.t.len()).find(|i| self.t[*i].tok != Tok::Punct(";"));
+        if self.older.is_some()
+            && let Some(next) = next
+            && next > self.i
+            && self.t[next].tok == Tok::Ident(word.to_owned())
+        {
+            for i in self.i..next {
+                let end = self.t[i].at.end;
+                self.change(i, Edit::Replace(end, String::new()));
+            }
+            self.i = next;
+        }
+    }
+
     fn statement(&mut self) -> PResult<Stmt> {
+        self.has_function = false;
         if self.eat_punct(";") {
             return Ok(Stmt::Empty);
         }
@@ -803,6 +958,7 @@ impl Parser {
                     let test = self.expression()?;
                     self.expect_punct(")")?;
                     let then = Box::new(self.statement()?);
+                    self.skip_semicolons_before("else");
                     let otherwise = if self.eat_word("else") {
                         Some(Box::new(self.statement()?))
                     } else {
@@ -1312,6 +1468,11 @@ impl Parser {
             return self.arrow(false);
         }
         let lhs = self.conditional()?;
+        self.assigned(lhs)
+    }
+
+    /// `lhs`, or what is assigned to it.
+    fn assigned(&mut self, lhs: Expr) -> PResult<Expr> {
         if let Tok::Punct(op) = self.peek().clone()
             && matches!(
                 op,
@@ -1338,11 +1499,16 @@ impl Parser {
                 "??=" => self.es3("? does not have a value"),
                 _ => {}
             }
+            let target = self.operand;
             self.bump();
             if let Expr::Atom(a) = &lhs {
                 self.assigned.push(a.clone());
             }
             let rhs = self.assignment()?;
+            // `a && b = c` is `a && (b = c)` to the legacy engine.
+            if matches!(lhs, Expr::Binary(..) | Expr::BinaryWord(..)) {
+                self.wrap(target);
+            }
             return Ok(Expr::Assign(op, Box::new(lhs), Box::new(rhs)));
         }
         Ok(lhs)
@@ -1373,7 +1539,24 @@ impl Parser {
     }
 
     fn conditional(&mut self) -> PResult<Expr> {
-        let test = self.binary(0)?;
+        let first = self.i;
+        let mut test = self.binary(0)?;
+        if self.older.is_some() {
+            let mut again = false;
+            while self.is_punct("?") {
+                if again {
+                    self.wrap(first);
+                }
+                again = true;
+                self.bump();
+                let a = self.assignment()?;
+                self.expect_punct(":")?;
+                let b = self.binary(0)?;
+                let b = self.assigned(b)?;
+                test = Expr::Cond(Box::new(test), Box::new(a), Box::new(b));
+            }
+            return Ok(test);
+        }
         if self.eat_punct("?") {
             let a = self.assignment()?;
             self.expect_punct(":")?;
@@ -1393,6 +1576,8 @@ impl Parser {
             _ => return None,
         };
         let prec = match p {
+            "||" | "&&" if self.older.is_some() => 2,
+            "|" | "^" | "&" if self.older.is_some() => 4,
             "??" => 1,
             "||" => 2,
             "&&" => 3,
@@ -1411,10 +1596,20 @@ impl Parser {
     }
 
     fn binary(&mut self, min_prec: u8) -> PResult<Expr> {
+        let first = self.i;
         let mut lhs = self.unary()?;
+        self.operand = first;
+        let mut last = None;
         while let Some((op, prec)) = self.binary_op() {
             if prec < min_prec {
                 break;
+            }
+            // What the legacy engine puts together here, the other does not.
+            if let (true, BinOp::Punct(p)) = (matches!(prec, 2 | 4), &op) {
+                if last.is_some_and(|q| q != *p) {
+                    self.wrap(first);
+                }
+                last = Some(*p);
             }
             match op {
                 BinOp::Punct("??") => self.es3("? does not have a value"),
@@ -1635,7 +1830,9 @@ impl Parser {
             }
             Tok::Ident(w) => {
                 if w == "function" {
-                    return self.function(true, false);
+                    let function = self.function(true, false)?;
+                    self.has_function = true;
+                    return Ok(function);
                 }
                 if w == "async" && matches!(self.peek_at(1), Tok::Ident(s) if s == "function") {
                     self.bump();
@@ -2789,6 +2986,47 @@ mod tests {
             "var __c;__c=($bm_div($bm_div(a,b),c));return __c;"
         );
         assert_eq!(rw("(a) / 2"), "var __c;__c=($bm_div(a,2));return __c;");
+    }
+
+    /// What AE 26.2.1's legacy engine makes of these is what the JavaScript engine makes of the
+    /// text on the right.
+    #[test]
+    fn the_older_engine_goes_from_left_to_right() {
+        for (source, same) in [
+            ("a ? b : c ? d : e", "(a ? b : c) ? d : e"),
+            ("a?1:b?2:c?3:4", "((a?1:b)?2:c)?3:4"),
+            ("x = a ? 1 : b ? 2 : 3; x", "x = (a ? 1 : b) ? 2 : 3; x"),
+            ("a ? (b ? 1 : 2) : 3", ""),
+            ("a || b && c", "(a || b) && c"),
+            ("a && b || c && d", "((a && b) || c) && d"),
+            ("a || b || c", ""),
+            ("a && b && c == 1", ""),
+            ("a || (b && c)", ""),
+            ("if (a || b && c) 1 else 2", "if ((a || b) && c) 1 else 2"),
+            ("1 | 2 & 4", "(1 | 2) & 4"),
+            ("a || 1 | 2 & 4", "a || (1 | 2) & 4"),
+            ("a == 1 && b = 5; b", "a == 1 && (b = 5); b"),
+            ("a && b.c += d ? 1 : 2", "a && (b.c += d ? 1 : 2)"),
+            ("a ? b : c = 5", ""),
+            ("if (a) { 1 }; else { 2 }", "if (a) { 1 } else { 2 }"),
+            ("if (a) 1; else 2", ""),
+            (
+                "var f = function () { return 4 } f()",
+                "var f = function () { return 4 } ;f()",
+            ),
+            ("var f = function () { return 4 }\nf()", ""),
+            ("s = \"\"\"a\"b\nc\"\"\"; s", r#"s = "a\"b\nc"; s"#),
+            ("'''it''' + \"\"", "'it' + \"\""),
+            (
+                "linear(time, 0, 1, a ? 1 : b ? 2 : 3, 4)",
+                "linear(time, 0, 1, (a ? 1 : b) ? 2 : 3, 4)",
+            ),
+            ("wiggle(2, 3)", ""),
+            ("a = (2", ""),
+        ] {
+            let got = from_extendscript(source).unwrap_or_default();
+            assert_eq!(got, same, "{source}");
+        }
     }
 
     #[test]

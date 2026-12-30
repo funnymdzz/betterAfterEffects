@@ -3,9 +3,10 @@
 //! (depth 24) or ARGB (depth 32); sound is little-endian PCM (`lpcm`): 8, 16
 //! or 24-bit integer or 32-bit float.
 //! Written here rather than by a platform encoder, so Windows and macOS make
-//! the same file (neither system has an Animation encoder).
+//! the same file (neither system has an Animation encoder). ProRes movies are
+//! written here, too, where the system has no encoder for them (macOS has).
 //!
-//! Worker threads run-length code the frames; this side writes them to
+//! Worker threads code the frames; this side writes them to
 //! `mdat` in order, interleaved with the sound as it arrives, and appends
 //! `moov` (the sample tables) at the end. A `wide` atom before `mdat` leaves
 //! room for a 64-bit size, so movies over 4 GiB need no rewrite.
@@ -21,11 +22,11 @@ use std::sync::mpsc::{Receiver, Sender, SyncSender, channel, sync_channel};
 use std::time::{Duration, Instant};
 
 use crate::export::{
-    EncodeOutput, EncodeSettings, EncodeStats, Encoder, EncoderFormat, VideoCodec,
+    EncodeOutput, EncodeSettings, EncodeStats, Encoder, EncoderFormat, ProResProfile, VideoCodec,
     check_frame_size, convert_frame_cow, sequence_threads,
 };
 use crate::pcm::Pcm;
-use crate::prores::Wish;
+use crate::prores::{Wish, encode as prores};
 use crate::quicktime::{
     SoundTrack, TimecodeTrack, atom, chunk_offsets, data_header, file_type, mac_time, matrix,
     media_header, media_info, put16, put32, sat32, sound_track, track_header,
@@ -39,7 +40,7 @@ use crate::{
     MediaInfo, MediaKind, MediaSource, PixelAspect, PixelFormat, SampleType, VideoInfo, mp4,
 };
 
-/// The Animation movie writer ([`VideoCodec::Animation`]).
+/// The writer of Animation movies ([`VideoCodec::Animation`]) and, but on macOS, of ProRes.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct AnimationFormat;
 
@@ -50,6 +51,7 @@ impl EncoderFormat for AnimationFormat {
 
     fn supports(&self, settings: &EncodeSettings) -> bool {
         settings.codec == VideoCodec::Animation
+            || matches!(settings.codec, VideoCodec::ProRes(_)) && !cfg!(target_vendor = "apple")
     }
 
     fn create(&self, settings: &EncodeSettings) -> Result<Box<dyn Encoder>, MediaError> {
@@ -121,7 +123,7 @@ struct Done {
     encode: Duration,
 }
 
-/// Run-length coding threads.
+/// Coding threads.
 struct Workers {
     jobs: Option<SyncSender<Job>>,
     done: Receiver<Done>,
@@ -135,6 +137,10 @@ impl Workers {
         let receiver = Arc::new(parking_lot::Mutex::new(receiver));
         let (sender, done) = channel::<Done>();
         let settings = Arc::new(settings.clone());
+        let movie = prores_movie(&settings);
+        // Few large frames at a time: each on several threads.
+        let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
+        let each = cores.div_ceil(threads);
         let handles = (0..threads)
             .map(|i| {
                 let (receiver, sender, settings): (_, Sender<Done>, _) =
@@ -150,7 +156,14 @@ impl Workers {
                             let started = Instant::now();
                             let done = Done {
                                 index: job.index,
-                                sample: encode_rle(&settings, &job.frame),
+                                sample: match &movie {
+                                    Some(movie) => {
+                                        let to = (PixelFormat::Rgba16, settings.alpha);
+                                        let frame = convert_frame_cow(&job.frame, to.0, to.1);
+                                        prores::encode(movie, &frame.data, each)
+                                    }
+                                    None => encode_rle(&settings, &job.frame),
+                                },
                                 encode: started.elapsed(),
                             };
                             if sender.send(done).is_err() {
@@ -158,7 +171,7 @@ impl Workers {
                             }
                         }
                     })
-                    .expect("spawn Animation thread")
+                    .expect("spawn a coding thread")
             })
             .collect();
         Workers {
@@ -184,7 +197,38 @@ enum Pending {
     Audio(Vec<u8>, u32),
 }
 
-/// An Animation movie being written.
+/// How `settings` want ProRes; `None`: another codec.
+fn prores_movie(settings: &EncodeSettings) -> Option<prores::Movie> {
+    let VideoCodec::ProRes(profile) = settings.codec else {
+        return None;
+    };
+    let color = &settings.color;
+    let matrix = color.movie_matrix();
+    // What has no code is 709, as on macOS.
+    let code = |code: u8| if code == 2 { 1 } else { code };
+    Some(prores::Movie {
+        profile: match profile {
+            ProResProfile::Proxy => &prores::PROXY,
+            ProResProfile::Lt => &prores::LT,
+            ProResProfile::Standard => &prores::STANDARD,
+            ProResProfile::Hq => &prores::HQ,
+            ProResProfile::P4444 => &prores::P4444,
+            ProResProfile::P4444Xq => &prores::P4444_XQ,
+        },
+        width: settings.width as usize,
+        height: settings.height as usize,
+        alpha: settings.has_alpha(),
+        luma_weights: matrix.luma_weights(settings.width, settings.height),
+        color: [
+            code(color.primaries.to_cicp()),
+            code(color.transfer.to_cicp()),
+            matrix.to_cicp(),
+        ],
+        rate: (settings.frame_rate.num, settings.frame_rate.den),
+    })
+}
+
+/// An Animation or ProRes movie being written.
 pub struct AnimationEncoder {
     settings: EncodeSettings,
     path: PathBuf,
@@ -215,9 +259,12 @@ impl AnimationEncoder {
     /// Creates the file (and its directory) and starts the coding threads.
     pub fn new(settings: &EncodeSettings) -> Result<Self, MediaError> {
         settings.validate()?;
-        if settings.codec != VideoCodec::Animation {
+        if !matches!(
+            settings.codec,
+            VideoCodec::Animation | VideoCodec::ProRes(_)
+        ) {
             return Err(MediaError::Unsupported(format!(
-                "{:?} is not an Animation movie",
+                "{:?} is not an Animation or ProRes movie",
                 settings.codec
             )));
         }
@@ -233,7 +280,8 @@ impl AnimationEncoder {
         data_header(&mut header, 0);
         out.write_all(&header)
             .map_err(|e| MediaError::write(&path, e))?;
-        let frame_bytes = u64::from(settings.width) * u64::from(settings.height) * 4;
+        let pixel = input_format(settings).bytes_per_pixel();
+        let frame_bytes = u64::from(settings.width) * u64::from(settings.height) * u64::from(pixel);
         let threads = sequence_threads(settings.threads, frame_bytes);
         let sound = settings.audio.as_ref().map(|a| SoundTrack {
             rate: a.sample_rate,
@@ -312,7 +360,7 @@ impl AnimationEncoder {
                                 },
                                 Err(_) => self.fail(
                                     index,
-                                    MediaError::Unsupported("Animation frame over 4 GiB".into()),
+                                    MediaError::Unsupported("a frame over 4 GiB".into()),
                                 ),
                             }
                         } else {
@@ -349,7 +397,7 @@ impl AnimationEncoder {
                     let index = self.video.len() as u64;
                     self.fail(
                         index,
-                        MediaError::Unsupported("Animation threads stopped".into()),
+                        MediaError::Unsupported("the coding threads stopped".into()),
                     );
                 }
             }
@@ -414,7 +462,7 @@ impl AnimationEncoder {
                     atom(b, b"stsd", |d| {
                         put32(d, 0);
                         put32(d, 1);
-                        self.rle_entry(d);
+                        self.entry(d);
                     });
                     let count = self.video.len() as u64;
                     atom(b, b"stts", |d| {
@@ -449,30 +497,45 @@ impl AnimationEncoder {
         });
     }
 
-    /// The `rle ` image description.
-    fn rle_entry(&self, d: &mut Vec<u8>) {
+    /// The image description.
+    fn entry(&self, d: &mut Vec<u8>) {
         let s = &self.settings;
-        atom(d, b"rle ", |e| {
+        let movie = prores_movie(s);
+        let (fourcc, name, quality) = match &movie {
+            Some(movie) => (movie.profile.fourcc, movie.profile.name, 0x3FF),
+            // Spatial quality: lossless.
+            None => (*b"rle ", "Animation", 0x400),
+        };
+        atom(d, &fourcc, |e| {
             e.extend_from_slice(&[0; 6]);
             put16(e, 1);
             put16(e, 0);
             put16(e, 0);
             put32(e, 0);
-            // Temporal and spatial quality: lossless.
             put32(e, 0);
-            put32(e, 0x400);
+            put32(e, quality);
             put16(e, u16::try_from(s.width).unwrap_or(u16::MAX));
             put16(e, u16::try_from(s.height).unwrap_or(u16::MAX));
             put32(e, 72 << 16);
             put32(e, 72 << 16);
             put32(e, 0);
             put16(e, 1);
-            let mut name = [0u8; 32];
-            name[0] = 9;
-            name[1..10].copy_from_slice(b"Animation");
-            e.extend_from_slice(&name);
+            let mut text = [0u8; 32];
+            text[0] = name.len() as u8;
+            text[1..=name.len()].copy_from_slice(name.as_bytes());
+            e.extend_from_slice(&text);
             put16(e, if s.has_alpha() { 32 } else { 24 });
             put16(e, 0xFFFF);
+            if let Some(movie) = &movie {
+                atom(e, b"colr", |c| {
+                    c.extend_from_slice(b"nclc");
+                    for code in movie.color {
+                        put16(c, code.into());
+                    }
+                });
+                // One field: progressive.
+                atom(e, b"fiel", |f| f.extend_from_slice(&[1, 0]));
+            }
             if !s.pixel_aspect.is_square() {
                 atom(e, b"pasp", |p| {
                     put32(p, s.pixel_aspect.num);
@@ -494,6 +557,14 @@ fn video_timescale(rate: FrameRate) -> (u32, u32) {
     match (num.checked_mul(scale), den.checked_mul(scale)) {
         (Some(n), Some(d)) => (n, d),
         _ => (num, den),
+    }
+}
+
+/// The layout the coding threads take without converting.
+fn input_format(settings: &EncodeSettings) -> PixelFormat {
+    match settings.codec {
+        VideoCodec::ProRes(_) => PixelFormat::Rgba16,
+        _ => PixelFormat::Rgba8,
     }
 }
 
@@ -519,7 +590,7 @@ impl Encoder for AnimationEncoder {
             .as_ref()
             .is_some_and(|jobs| jobs.send(Job { index, frame }).is_ok());
         if !sent {
-            return Err(MediaError::Unsupported("Animation threads stopped".into()));
+            return Err(MediaError::Unsupported("the coding threads stopped".into()));
         }
         self.queue.push_back(Pending::Video(index));
         self.queued_frames += 1;
@@ -552,7 +623,7 @@ impl Encoder for AnimationEncoder {
     }
 
     fn input_format(&self) -> Option<(PixelFormat, AlphaMode)> {
-        Some((PixelFormat::Rgba8, self.settings.alpha))
+        Some((input_format(&self.settings), self.settings.alpha))
     }
 
     fn finish(mut self: Box<Self>) -> Result<EncodeOutput, MediaError> {

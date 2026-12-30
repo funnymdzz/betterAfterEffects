@@ -1,5 +1,6 @@
 use alloc::sync::Arc;
-use core::sync::atomic::{AtomicBool, Ordering};
+use core::cell::Cell;
+use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use gpu_allocator::{d3d12::AllocationCreateDesc, MemoryLocation};
 use parking_lot::{Mutex, MutexGuard};
@@ -32,13 +33,16 @@ enum AllocationInner {
     ///
     /// This is only used for Intel Xe drivers, which have a bug that
     /// prevents suballocation from working correctly.
-    Committed { size: u64 },
+    /// BAE: or for what is in the computer's memory (`away`, [`Place::Computer`]).
+    Committed { size: u64, away: bool },
 }
 
 #[derive(Debug)]
 pub(crate) struct Allocation {
     inner: AllocationInner,
     ty: AllocationType,
+    /// BAE: its bytes in [`COUNTED`].
+    counted: u64,
 }
 
 impl Allocation {
@@ -50,20 +54,41 @@ impl Allocation {
         Self {
             inner: AllocationInner::Placed { inner, small },
             ty,
+            counted: 0,
         }
     }
 
     pub fn none(ty: AllocationType, size: u64) -> Self {
         Self {
-            inner: AllocationInner::Committed { size },
+            inner: AllocationInner::Committed { size, away: false },
             ty,
+            counted: 0,
         }
+    }
+
+    /// BAE: one in the computer's memory.
+    fn away(ty: AllocationType, size: u64) -> Self {
+        IN_COMPUTERS_MEMORY.fetch_add(size, Ordering::Relaxed);
+        Self {
+            inner: AllocationInner::Committed { size, away: true },
+            ty,
+            counted: 0,
+        }
+    }
+
+    /// BAE: [`COUNTED`].
+    fn count(mut self, place: Place) -> Self {
+        if pretends() && place == Place::Card {
+            self.counted = self.size();
+            COUNTED.fetch_add(self.counted, Ordering::Relaxed);
+        }
+        self
     }
 
     pub fn size(&self) -> u64 {
         match self.inner {
             AllocationInner::Placed { ref inner, .. } => inner.size(),
-            AllocationInner::Committed { size } => size,
+            AllocationInner::Committed { size, .. } => size,
         }
     }
 }
@@ -89,6 +114,13 @@ impl Gate {
 
 const SMALL_BLOCK: u64 = 32 << 20;
 
+/// BAE: a buffer of at most so many bytes is not refused because the process is near its
+/// budget: Windows has the last word on it. One that is written as it is made
+/// (`create_buffer_init`) has no way to fail, wgpu ends the program then; and next to the
+/// textures they are nothing. (The parameters of a pass, 256 bytes, were refused for want of
+/// the whole block they might need.)
+const SMALL_BUFFER: u64 = 16 << 20;
+
 /// BAE: [`small_memory_blocks`].
 static SMALL_BLOCKS: AtomicBool = AtomicBool::new(false);
 
@@ -99,6 +131,70 @@ static SMALL_BLOCKS: AtomicBool = AtomicBool::new(false);
 pub fn small_memory_blocks(on: bool) {
     SMALL_BLOCKS.store(on, Ordering::Relaxed);
 }
+
+/// BAE: where a resource the GPU alone uses is made.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Place {
+    Card,
+    /// The card has no room: the computer's memory, which the GPU reads and writes over the
+    /// bus. Slower, but there is a picture.
+    Computer,
+}
+
+/// BAE: [`in_computers_memory`].
+static IN_COMPUTERS_MEMORY: AtomicU64 = AtomicU64::new(0);
+
+std::thread_local! {
+    /// BAE: [`only_on_the_card`].
+    static ONLY_ON_THE_CARD: Cell<bool> = const { Cell::new(false) };
+    /// BAE: [`made_in_computers_memory`].
+    static MADE_AWAY: Cell<bool> = const { Cell::new(false) };
+}
+
+/// BAE: bytes of the textures and buffers that are in the computer's memory because the
+/// card had no room for them.
+pub fn in_computers_memory() -> u64 {
+    IN_COMPUTERS_MEMORY.load(Ordering::Relaxed)
+}
+
+/// BAE: [`lend`].
+static LENT: AtomicU64 = AtomicU64::new(0);
+
+/// BAE: at most so many bytes go to the computer's memory where the card has no room for
+/// them. Without this, or with 0, making them fails, as upstream.
+pub fn lend(bytes: u64) {
+    LENT.store(bytes, Ordering::Relaxed);
+}
+
+/// BAE: whether what this thread makes from now on fails where the card has no room for it
+/// (its maker has other ways), instead of going to the computer's memory. Returns what it
+/// was.
+pub fn only_on_the_card(only: bool) -> bool {
+    ONLY_ON_THE_CARD.replace(only)
+}
+
+/// BAE: whether any of what this thread made since the last call went to the computer's
+/// memory.
+pub fn made_in_computers_memory() -> bool {
+    MADE_AWAY.take()
+}
+
+/// BAE: [`budget_at_most`].
+static BUDGET_AT_MOST: AtomicU64 = AtomicU64::new(u64::MAX);
+
+/// BAE: Windows' budget for the process counts as no more than `bytes` when a resource is
+/// made: to try a small graphics card on a large one.
+pub fn budget_at_most(bytes: u64) {
+    BUDGET_AT_MOST.store(bytes, Ordering::Relaxed);
+}
+
+fn pretends() -> bool {
+    BUDGET_AT_MOST.load(Ordering::Relaxed) != u64::MAX
+}
+
+/// BAE: while there is a [`budget_at_most`], what was made on the card since: software
+/// adapters do not tell.
+static COUNTED: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Clone)]
 pub(crate) struct Allocator {
@@ -252,15 +348,19 @@ impl<'a> DeviceAllocationContext<'a> {
         };
 
         let raw_desc = conv::map_buffer_descriptor(desc);
-        let allocation_info =
-            self.error_if_would_oom_on_resource_allocation(&raw_desc, location)?;
+        let (allocation_info, place) = self.place(&raw_desc, location)?;
 
-        let (resource, allocation) = if self.shared.private_caps.suballocation_supported {
-            self.create_placed_buffer(desc, raw_desc, allocation_info, location)?
-        } else {
-            self.create_committed_buffer(raw_desc, location)?
+        let (resource, allocation) =
+            if self.shared.private_caps.suballocation_supported && place == Place::Card {
+                self.create_placed_buffer(desc, raw_desc, allocation_info, location)?
+            } else {
+                self.create_committed_buffer(raw_desc, location, place)?
+            };
+
+        let allocation = match location {
+            MemoryLocation::GpuOnly => allocation.count(place),
+            _ => allocation,
         };
-
         if let Some(label) = desc.label {
             resource.set_name(label)?;
         }
@@ -276,15 +376,16 @@ impl<'a> DeviceAllocationContext<'a> {
         raw_desc: Direct3D12::D3D12_RESOURCE_DESC,
     ) -> Result<(Direct3D12::ID3D12Resource, Allocation), crate::DeviceError> {
         let location = MemoryLocation::GpuOnly;
-        let allocation_info =
-            self.error_if_would_oom_on_resource_allocation(&raw_desc, location)?;
+        let (allocation_info, place) = self.place(&raw_desc, location)?;
 
-        let (resource, allocation) = if self.shared.private_caps.suballocation_supported {
-            self.create_placed_texture(desc, raw_desc, allocation_info, location)?
-        } else {
-            self.create_committed_texture(desc, raw_desc)?
-        };
+        let (resource, allocation) =
+            if self.shared.private_caps.suballocation_supported && place == Place::Card {
+                self.create_placed_texture(desc, raw_desc, allocation_info, location)?
+            } else {
+                self.create_committed_texture(desc, raw_desc, place)?
+            };
 
+        let allocation = allocation.count(place);
         if let Some(label) = desc.label {
             resource.set_name(label)?;
         }
@@ -338,13 +439,20 @@ impl<'a> DeviceAllocationContext<'a> {
             AllocationType::AccelerationStructure => &self.counters.acceleration_structure_memory,
         };
         counter.sub(allocation.size() as isize);
+        COUNTED.fetch_sub(allocation.counted, Ordering::Relaxed);
 
-        if let AllocationInner::Placed { inner, small } = allocation.inner {
-            match self.mem_allocator.of(small).lock().free(inner) {
-                Ok(_) => (),
-                // TODO: Don't panic here
-                Err(e) => panic!("Failed to destroy dx12 {:?}, {e}", allocation.ty),
-            };
+        match allocation.inner {
+            AllocationInner::Placed { inner, small } => {
+                match self.mem_allocator.of(small).lock().free(inner) {
+                    Ok(_) => (),
+                    // TODO: Don't panic here
+                    Err(e) => panic!("Failed to destroy dx12 {:?}, {e}", allocation.ty),
+                };
+            }
+            AllocationInner::Committed { size, away: true } => {
+                IN_COMPUTERS_MEMORY.fetch_sub(size, Ordering::Relaxed);
+            }
+            AllocationInner::Committed { .. } => {}
         }
     }
 
@@ -478,6 +586,7 @@ impl<'a> DeviceAllocationContext<'a> {
         &self,
         raw_desc: Direct3D12::D3D12_RESOURCE_DESC,
         location: MemoryLocation,
+        place: Place,
     ) -> Result<(Direct3D12::ID3D12Resource, Allocation), crate::DeviceError> {
         let is_uma = matches!(
             self.shared.private_caps.memory_architecture,
@@ -494,7 +603,9 @@ impl<'a> DeviceAllocationContext<'a> {
             },
             MemoryPoolPreference: match (is_uma, location) {
                 // On dedicated GPUs, we only use L1 for GPU-only allocations.
-                (false, MemoryLocation::GpuOnly) => Direct3D12::D3D12_MEMORY_POOL_L1,
+                (false, MemoryLocation::GpuOnly) if place == Place::Card => {
+                    Direct3D12::D3D12_MEMORY_POOL_L1
+                }
                 (_, _) => Direct3D12::D3D12_MEMORY_POOL_L0,
             },
             CreationNodeMask: 0,
@@ -520,7 +631,10 @@ impl<'a> DeviceAllocationContext<'a> {
         .into_device_result("Committed buffer creation")?;
 
         let resource = resource.ok_or(crate::DeviceError::Unexpected)?;
-        let wrapped_allocation = Allocation::none(AllocationType::Buffer, raw_desc.Width);
+        let wrapped_allocation = match place {
+            Place::Card => Allocation::none(AllocationType::Buffer, raw_desc.Width),
+            Place::Computer => Allocation::away(AllocationType::Buffer, raw_desc.Width),
+        };
 
         Ok((resource, wrapped_allocation))
     }
@@ -529,13 +643,16 @@ impl<'a> DeviceAllocationContext<'a> {
         &self,
         desc: &crate::TextureDescriptor,
         raw_desc: Direct3D12::D3D12_RESOURCE_DESC,
+        place: Place,
     ) -> Result<(Direct3D12::ID3D12Resource, Allocation), crate::DeviceError> {
         let heap_properties = Direct3D12::D3D12_HEAP_PROPERTIES {
             Type: Direct3D12::D3D12_HEAP_TYPE_CUSTOM,
             CPUPageProperty: Direct3D12::D3D12_CPU_PAGE_PROPERTY_NOT_AVAILABLE,
             MemoryPoolPreference: match self.shared.private_caps.memory_architecture {
-                crate::dx12::MemoryArchitecture::NonUnified => Direct3D12::D3D12_MEMORY_POOL_L1,
-                crate::dx12::MemoryArchitecture::Unified { .. } => Direct3D12::D3D12_MEMORY_POOL_L0,
+                crate::dx12::MemoryArchitecture::NonUnified if place == Place::Card => {
+                    Direct3D12::D3D12_MEMORY_POOL_L1
+                }
+                _ => Direct3D12::D3D12_MEMORY_POOL_L0,
             },
             CreationNodeMask: 0,
             VisibleNodeMask: 0,
@@ -560,10 +677,11 @@ impl<'a> DeviceAllocationContext<'a> {
         .into_device_result("Committed texture creation")?;
 
         let resource = resource.ok_or(crate::DeviceError::Unexpected)?;
-        let wrapped_allocation = Allocation::none(
-            AllocationType::Texture,
-            desc.format.theoretical_memory_footprint(desc.size),
-        );
+        let size = desc.format.theoretical_memory_footprint(desc.size);
+        let wrapped_allocation = match place {
+            Place::Card => Allocation::none(AllocationType::Texture, size),
+            Place::Computer => Allocation::away(AllocationType::Texture, size),
+        };
 
         Ok((resource, wrapped_allocation))
     }
@@ -608,6 +726,52 @@ impl<'a> DeviceAllocationContext<'a> {
         Ok((resource, wrapped_allocation))
     }
 
+    /// BAE: [`Self::error_if_would_oom_on_resource_allocation`]; but what the GPU alone uses
+    /// goes to the computer's memory where the card has no room, unless the thread wants none
+    /// there ([`only_on_the_card`]) or Windows does not give the process enough of it.
+    fn place(
+        &self,
+        desc: &Direct3D12::D3D12_RESOURCE_DESC,
+        location: MemoryLocation,
+    ) -> Result<(Direct3D12::D3D12_RESOURCE_ALLOCATION_INFO, Place), crate::DeviceError> {
+        let full = match self.error_if_would_oom_on_resource_allocation(desc, location) {
+            Ok(info) => return Ok((info, Place::Card)),
+            Err(error @ crate::DeviceError::OutOfMemory) => error,
+            Err(error) => return Err(error),
+        };
+        let lent = LENT.load(Ordering::Relaxed);
+        // (A GPU without memory of its own has nothing else to go to, but for tests.)
+        let unified = matches!(
+            self.shared.private_caps.memory_architecture,
+            super::MemoryArchitecture::Unified { .. }
+        ) && !pretends();
+        if lent == 0
+            || unified
+            || !matches!(location, MemoryLocation::GpuOnly)
+            || ONLY_ON_THE_CARD.get()
+        {
+            return Err(full);
+        }
+        let info = unsafe {
+            self.raw
+                .GetResourceAllocationInfo(0, core::slice::from_ref(desc))
+        };
+        let computer = self
+            .shared
+            .adapter
+            .query_video_memory_info(Dxgi::DXGI_MEMORY_SEGMENT_GROUP_NON_LOCAL)?;
+        // (A fifth of what Windows gives stays for what the processor writes there.)
+        let all = |used: u64| used.saturating_add(info.SizeInBytes);
+        if info.SizeInBytes == 0
+            || all(in_computers_memory()) > lent
+            || (computer.Budget > 0 && all(computer.CurrentUsage) > computer.Budget / 5 * 4)
+        {
+            return Err(full);
+        }
+        MADE_AWAY.set(true);
+        Ok((info, Place::Computer))
+    }
+
     fn error_if_would_oom_on_resource_allocation(
         &self,
         desc: &Direct3D12::D3D12_RESOURCE_DESC,
@@ -624,6 +788,18 @@ impl<'a> DeviceAllocationContext<'a> {
         // an out of memory error now.
         if allocation_info.SizeInBytes == 0 {
             return Err(crate::DeviceError::OutOfMemory);
+        }
+
+        // BAE: what the processor reads and writes is not on a card, but in the computer's
+        // memory: a GPU without memory of its own would count it as if it were.
+        if pretends() && !matches!(location, MemoryLocation::GpuOnly) {
+            return Ok(allocation_info);
+        }
+        // BAE: see `SMALL_BUFFER`.
+        if desc.Dimension == Direct3D12::D3D12_RESOURCE_DIMENSION_BUFFER
+            && allocation_info.SizeInBytes <= SMALL_BUFFER
+        {
+            return Ok(allocation_info);
         }
 
         let Some(threshold) = self
@@ -660,11 +836,18 @@ impl<'a> DeviceAllocationContext<'a> {
             return Ok(allocation_info);
         }
 
-        let info = self
+        let mut info = self
             .shared
             .adapter
             .query_video_memory_info(memory_segment_group)?;
         if own {
+            if pretends() {
+                if info.Budget == 0 {
+                    info.Budget = u64::MAX;
+                    info.CurrentUsage = COUNTED.load(Ordering::Relaxed);
+                }
+                info.Budget = info.Budget.min(BUDGET_AT_MOST.load(Ordering::Relaxed));
+            }
             *self.mem_allocator.gate.lock() = Gate {
                 at: Some(std::time::Instant::now()),
                 used: info.CurrentUsage + allocation_info.SizeInBytes,

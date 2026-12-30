@@ -22,12 +22,48 @@ static SCREEN: OnceLock<(bool, f32)> = OnceLock::new();
 static MODE: AtomicU8 = AtomicU8::new(0);
 static KEYBOARD: AtomicI32 = AtomicI32::new(0);
 static NUMERIC: AtomicBool = AtomicBool::new(false);
+/// 0 landscape (the default), 1 portrait, 2 follow the system sensor.
+static ORIENTATION: AtomicU8 = AtomicU8::new(0);
 
 const GESTURE_ID: &str = "touch.gesture";
 const LONG_PRESS_SECONDS: f64 = 0.45;
 
 fn settings_path() -> Option<std::path::PathBuf> {
     std::env::var_os("BAE_HOME").map(|p| std::path::PathBuf::from(p).join("interface-mode"))
+}
+
+fn orientation_path() -> Option<std::path::PathBuf> {
+    std::env::var_os("BAE_HOME").map(|p| std::path::PathBuf::from(p).join("screen-orientation"))
+}
+
+/// The saved screen direction. One APK holds both layouts; landscape is the
+/// default and the user chooses portrait or the system sensor in Settings.
+pub fn orientation() -> u8 {
+    ORIENTATION.load(Ordering::Relaxed)
+}
+
+/// Applies a direction through the activity and remembers it. `0` landscape,
+/// `1` portrait, `2` follow the system. The window resize that follows keeps the
+/// project, the selection and the playhead: only the layout is recomputed.
+pub fn set_orientation(mode: u8) {
+    let mode = mode.min(2);
+    if ORIENTATION.swap(mode, Ordering::Relaxed) == mode {
+        return;
+    }
+    if let Some(path) = orientation_path()
+        && let Err(error) = std::fs::write(path, orientation_name(mode))
+    {
+        tracing::warn!(%error, "cannot save the Android screen direction");
+    }
+    bae_android_host::set_orientation(i32::from(mode));
+}
+
+fn orientation_name(mode: u8) -> &'static str {
+    match mode {
+        1 => "portrait",
+        2 => "auto",
+        _ => "landscape",
+    }
 }
 
 /// Initialize once, before the keyboard or multi-window resizing changes the
@@ -41,6 +77,14 @@ pub fn init(shortest: f32, classic_zoom: f32) -> f32 {
             _ => 0,
         };
         MODE.store(mode, Ordering::Relaxed);
+        let saved = orientation_path().and_then(|path| std::fs::read_to_string(path).ok());
+        let direction = match saved.as_deref().map(str::trim) {
+            Some("portrait") => 1,
+            Some("auto") => 2,
+            _ => 0,
+        };
+        ORIENTATION.store(direction, Ordering::Relaxed);
+        bae_android_host::set_orientation(i32::from(direction));
         (shortest < 600.0, classic_zoom)
     });
     zoom()
@@ -70,6 +114,57 @@ pub fn label(en: &'static str, zh: &'static str) -> &'static str {
     } else {
         zh
     }
+}
+
+/// The device rows at the top of the phone Settings page: which way the screen
+/// faces, and which workspace to draw. Both are remembered across launches.
+pub fn device_options(ui: &mut Ui) {
+    ui.add_space(4.0);
+    ui.strong(label("Screen direction", "屏幕方向"));
+    ui.add_space(4.0);
+    for (id, title) in [
+        (0_u8, label("Landscape (default)", "横屏（默认）")),
+        (1, label("Portrait", "竖屏")),
+        (2, label("Follow system", "跟随系统")),
+    ] {
+        let selected = orientation() == id;
+        if ui
+            .add_sized(
+                [ui.available_width(), HIT],
+                egui::Button::new(title).selected(selected),
+            )
+            .clicked()
+        {
+            set_orientation(id);
+        }
+    }
+    ui.add_space(8.0);
+    ui.strong(label("Interface", "界面"));
+    ui.add_space(4.0);
+    for (id, title) in [
+        (0_u8, label("Automatic", "自动")),
+        (1, label("Touch UI", "触控界面")),
+        (2, label("Classic UI", "经典界面")),
+    ] {
+        let selected = MODE.load(Ordering::Relaxed) == id;
+        if ui
+            .add_sized(
+                [ui.available_width(), HIT],
+                egui::Button::new(title).selected(selected),
+            )
+            .clicked()
+        {
+            MODE.store(id, Ordering::Relaxed);
+            if let Some(path) = settings_path()
+                && let Err(error) = std::fs::write(path, ["auto", "touch", "classic"][id as usize])
+            {
+                tracing::warn!(%error, "cannot save Android interface mode");
+            }
+            ui.ctx().set_zoom_factor(zoom());
+        }
+    }
+    ui.add_space(8.0);
+    ui.separator();
 }
 
 pub fn mode_picker(ui: &mut Ui) {

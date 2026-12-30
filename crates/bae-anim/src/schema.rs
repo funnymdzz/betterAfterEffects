@@ -62,6 +62,7 @@ pub mod layer {
     pub const PRESERVE_TRANSPARENCY: &str = "preserve_transparency";
     pub const TEXT_SOURCE: &str = "text:source";
     pub const TEXT_PATH: &str = "text:path";
+    pub const TEXT_PATH_MASK_MODE: &str = "text:path_mask_mode";
     pub const TEXT_REVERSE_PATH: &str = "text:reverse_path";
     pub const TEXT_PERPENDICULAR_TO_PATH: &str = "text:perpendicular_to_path";
     pub const TEXT_FORCE_ALIGNMENT: &str = "text:force_alignment";
@@ -188,11 +189,11 @@ pub fn curve_kind(attr: &str, spec: &AttrSpec) -> CurveKind {
         attr,
         transform::ANCHOR_POINT | transform::POSITION | transform::POINT_OF_INTEREST
     );
-    let tangents = spec
-        .keyframes
-        .values()
-        .any(|k| k.spatial_in.is_some() || k.spatial_out.is_some());
-    if known || tangents {
+    let tangents = || {
+        let mut keys = spec.keyframes.values();
+        keys.any(|k| k.spatial_in.is_some() || k.spatial_out.is_some())
+    };
+    if known || tangents() {
         CurveKind::Spatial
     } else {
         CurveKind::PerDimension

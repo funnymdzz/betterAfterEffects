@@ -72,7 +72,7 @@ fn bae_goes_on_while_an_idle_hook_takes_long() {
     let mut idle = |stamp: u64| {
         let began = Instant::now();
         bae_aex::effect::idle(None, stamp, &mut |plugin, source| {
-            scripts.push(format!("{plugin}: {source}"));
+            scripts.push(format!("{plugin}: {}", source.source));
             (Ok("126.2".into()), 8)
         });
         assert!(began.elapsed() < TAKES / 3, "{:?}", began.elapsed());

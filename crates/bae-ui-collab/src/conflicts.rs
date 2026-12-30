@@ -6,8 +6,9 @@
 //! were kept or replaced, what became of the layers we created or deleted,
 //! and what the others changed, by layer. Nothing here changes the project.
 
-use bae_model::{AuthorId, PrimPath, Stage};
-use bae_motion::query;
+use bae_model::loro::TreeID;
+use bae_model::{AuthorId, PrimPath, Stage, SublayerId};
+use bae_sync::activity::{NodeInfo, node_info, node_layer};
 use bae_sync::{ConcurrentEdit, ConflictOutcome, MergeSummary, OfflinePrimChange};
 use bae_ui::dialog::{self, Outcome};
 use bae_ui::history::AuthorNames;
@@ -15,16 +16,54 @@ use bae_ui::theme::{self, color};
 use bae_ui::tr;
 use egui::Ui;
 
-use crate::panel::{attr_name, by_layer, change_row, owner};
+use crate::panel::{by_layer, change_row, owner, owner_name};
+
+/// What a prim is called by what it is stored with.
+pub(crate) fn stored_name(i: &NodeInfo) -> String {
+    let effect = i.match_name.as_deref();
+    bae_ui::names::called(i.title.as_deref(), i.kind.as_deref(), effect, &i.name)
+}
+
+/// What a prim is called that may be gone: then by what it was stored with.
+fn called(stage: &Stage, path: &PrimPath, stored: impl FnOnce() -> Option<NodeInfo>) -> String {
+    (bae_ui::names::prim(stage, path))
+        .or_else(|| stored().map(|i| stored_name(&i)))
+        .unwrap_or_else(|| path.name().to_owned())
+}
+
+/// What the layer (or item) of the prim at `path`, stored as `node`, is called.
+pub(crate) fn owner_called(
+    stage: &Stage,
+    sublayer: &SublayerId,
+    node: TreeID,
+    path: &PrimPath,
+) -> String {
+    called(stage, &owner(path), || {
+        node_info(stage, sublayer, node_layer(stage, sublayer, node))
+    })
+}
 
 /// "Title ▸ Opacity": a property by its layer (or item) and name.
-pub(crate) fn property(stage: &Stage, path: &PrimPath, attr: &str) -> String {
-    let layer = owner(path);
-    let mut parts = vec![query::display_name_of(stage, &layer)];
-    if *path != layer {
-        parts.push(query::display_name_of(stage, path));
+pub(crate) fn property(
+    stage: &Stage,
+    sublayer: &SublayerId,
+    node: TreeID,
+    path: &PrimPath,
+    attr: &str,
+) -> String {
+    let info = || node_info(stage, sublayer, node);
+    let mut parts = vec![owner_called(stage, sublayer, node, path)];
+    if *path != owner(path) {
+        parts.push(called(stage, path, info));
     }
-    parts.push(attr_name(attr));
+    parts.push(if stage.has_prim(path) {
+        bae_ui::names::property(stage, path, attr)
+    } else {
+        info().map_or_else(
+            || bae_ui::names::property_of(None, None, attr),
+            |i| bae_ui::names::property_of(i.kind.as_deref(), i.match_name.as_deref(), attr),
+        )
+    });
     parts.join(" ▸ ")
 }
 
@@ -46,7 +85,7 @@ pub fn notice_text(
     names: &AuthorNames,
 ) -> String {
     let winner = who(edit.winner.as_ref(), me, names);
-    let what = property(stage, &edit.path, &edit.attr);
+    let what = property(stage, &edit.sublayer, edit.node, &edit.path, &edit.attr);
     let (template, person, thing) = match edit.outcome {
         ConflictOutcome::Overridden if edit.concurrent => (
             "{who} changed {what} at the same time; their value is used.",
@@ -66,7 +105,7 @@ pub fn notice_text(
         ConflictOutcome::PrimRemoved => (
             "{who} deleted {what}, which you were changing.",
             winner,
-            query::display_name_of(stage, &owner(&edit.path)),
+            owner_called(stage, &edit.sublayer, edit.node, &edit.path),
         ),
     };
     tr(template)
@@ -146,10 +185,12 @@ fn body(ui: &mut Ui, s: &MergeSummary, stage: &Stage, me: &AuthorId, names: &Aut
                 ui,
                 if e.prim_removed {
                     tr("{what}: deleted by {who}")
-                        .replace("{what}", &query::display_name_of(stage, &owner(&e.path)))
+                        .replace("{what}", &owner_called(stage, &e.sublayer, e.node, &e.path))
                 } else {
-                    tr("{what}: {who}'s value is used")
-                        .replace("{what}", &property(stage, &e.path, &e.attr))
+                    tr("{what}: {who}'s value is used").replace(
+                        "{what}",
+                        &property(stage, &e.sublayer, e.node, &e.path, &e.attr),
+                    )
                 }
                 .replace("{who}", &by),
             );
@@ -174,15 +215,18 @@ fn body(ui: &mut Ui, s: &MergeSummary, stage: &Stage, me: &AuthorId, names: &Aut
             };
             line(
                 ui,
-                text.replace("{what}", &query::display_name_of(stage, &p.path))
-                    .replace("{who}", &by.join(", ")),
+                text.replace(
+                    "{what}",
+                    &called(stage, &p.path, || node_info(stage, &p.sublayer, p.node)),
+                )
+                .replace("{who}", &by.join(", ")),
             );
         }
     }
     if !s.kept.is_empty() {
         heading(ui, tr("Your changes kept"));
         for e in &s.kept {
-            let mut text = property(stage, &e.path, &e.attr);
+            let mut text = property(stage, &e.sublayer, e.node, &e.path, &e.attr);
             if !e.others.is_empty() {
                 let others: Vec<String> =
                     e.others.iter().map(|a| who(Some(a), me, names)).collect();
@@ -195,8 +239,7 @@ fn body(ui: &mut Ui, s: &MergeSummary, stage: &Stage, me: &AuthorId, names: &Aut
         heading(ui, tr("Changes by others"));
         for (layer, changes) in by_layer(&s.merged) {
             ui.label(
-                egui::RichText::new(query::display_name_of(stage, &layer))
-                    .color(color::TEXT_STRONG),
+                egui::RichText::new(owner_name(stage, &layer, &changes)).color(color::TEXT_STRONG),
             );
             for d in changes {
                 change_row(ui, stage, &layer, d, me, names);

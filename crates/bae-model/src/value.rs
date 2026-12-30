@@ -1,6 +1,7 @@
 //! Attribute values.
 
-use std::sync::Arc;
+use std::hash::{Hash, Hasher};
+use std::sync::{Arc, OnceLock};
 
 use crate::TextDocument;
 use schemars::JsonSchema;
@@ -34,11 +35,8 @@ pub enum Value {
     /// Reference to any prim (parent layer, track matte, layer parameter …).
     PrimRef(PrimPath),
     /// Opaque binary data (AE "arbitrary data" parameters, plugin state). Base64 in JSON.
-    Bytes(
-        #[serde(with = "base64_bytes")]
-        #[schemars(with = "String")]
-        Vec<u8>,
-    ),
+    /// Whoever has the same one shares it.
+    Bytes(#[schemars(with = "String")] Bytes),
     /// A list of numbers (dash pattern, gradient stops encoded flat, …).
     FloatList(Vec<f64>),
     /// A point in time or a duration (in/out points, start time, marker duration).
@@ -209,6 +207,83 @@ impl From<[f64; 3]> for Value {
     }
 }
 
+/// The data of a [`Value::Bytes`]. A frame hands its parameters on several times and asks
+/// each time whether they are still the same: that copies nothing, and reads all of it only
+/// once.
+#[derive(Clone, Default)]
+pub struct Bytes(Arc<Kept>);
+
+#[derive(Default)]
+struct Kept {
+    data: Vec<u8>,
+    /// [`Bytes::digest`], once it was asked for.
+    digest: OnceLock<u64>,
+}
+
+impl Bytes {
+    /// A number that is another one for other data. (Not to be stored: another version of
+    /// BAE may have another one.)
+    pub fn digest(&self) -> u64 {
+        *self.0.digest.get_or_init(|| {
+            let mut h = std::hash::DefaultHasher::new();
+            self.0.data.hash(&mut h);
+            h.finish()
+        })
+    }
+
+    /// The data itself, copied only if somebody else has it too.
+    pub fn into_vec(self) -> Vec<u8> {
+        Arc::try_unwrap(self.0).map_or_else(|shared| shared.data.clone(), |own| own.data)
+    }
+}
+
+impl std::ops::Deref for Bytes {
+    type Target = [u8];
+
+    fn deref(&self) -> &[u8] {
+        &self.0.data
+    }
+}
+
+impl From<Vec<u8>> for Bytes {
+    fn from(data: Vec<u8>) -> Self {
+        Bytes(Arc::new(Kept {
+            data,
+            digest: OnceLock::new(),
+        }))
+    }
+}
+
+impl PartialEq for Bytes {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0) || self.0.data == other.0.data
+    }
+}
+
+impl Hash for Bytes {
+    fn hash<H: Hasher>(&self, h: &mut H) {
+        self.digest().hash(h);
+    }
+}
+
+impl std::fmt::Debug for Bytes {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.0.data.fmt(f)
+    }
+}
+
+impl Serialize for Bytes {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        base64_bytes::serialize(self, s)
+    }
+}
+
+impl<'de> Deserialize<'de> for Bytes {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        base64_bytes::deserialize(d).map(Bytes::from)
+    }
+}
+
 /// `v` as a coordinate that can be drawn. In a damaged project, or out of an
 /// expression, one can be infinite or 1e200, and cutting a curve of that
 /// length into lines takes more memory than there is.
@@ -262,6 +337,102 @@ impl BezierPath {
     pub fn is_consistent(&self) -> bool {
         self.vertices.len() == self.in_tangents.len()
             && self.vertices.len() == self.out_tangents.len()
+    }
+
+    /// Whether `segment` goes from one vertex to the next without handles.
+    pub fn is_straight(&self, segment: usize) -> bool {
+        let next = (segment + 1) % self.vertices.len().max(1);
+        self.out_tangents.get(segment) == Some(&[0.0; 2])
+            && self.in_tangents.get(next) == Some(&[0.0; 2])
+    }
+
+    /// Which part of the way along its segment a feather point at `t` is: what After Effects
+    /// keeps of it. (Measured on straight and on curved segments, AE 26.2.1.)
+    pub fn part_of_segment(&self, segment: u32, t: f64) -> f64 {
+        let part = match self.is_straight(segment as usize) {
+            true => t * t * (3.0 - 2.0 * t),
+            false => (SegmentLength::new(self, segment as usize))
+                .map_or(t, |length| length.part(t.clamp(0.0, 1.0))),
+        };
+        // (Rounded: there and back it is what it was.)
+        (part * 1e12).round() / 1e12
+    }
+
+    /// The `t` of a feather point that is `part` of the way along its segment.
+    pub fn t_at_part(&self, segment: u32, part: f64) -> f64 {
+        match self.is_straight(segment as usize) {
+            true => 0.5 - ((1.0 - 2.0 * part.clamp(0.0, 1.0)).asin() / 3.0).sin(),
+            false if part <= 0.0 || part >= 1.0 => part.clamp(0.0, 1.0),
+            false => SegmentLength::new(self, segment as usize).map_or(part, |l| l.t(part)),
+        }
+    }
+}
+
+/// How long a segment of a path is up to a point of it.
+struct SegmentLength {
+    /// From each of its control points to the next, across and down.
+    sides: [[f64; 3]; 2],
+    /// Up to the end of each of its [`Self::PIECES`] pieces, all of the same share of `t`.
+    ends: [f64; Self::PIECES + 1],
+}
+
+impl SegmentLength {
+    const PIECES: usize = 32;
+
+    /// None for a segment that is not there, or has no length.
+    fn new(path: &BezierPath, segment: usize) -> Option<Self> {
+        let next = (segment + 1) % path.vertices.len().max(1);
+        let (from, to) = (path.vertices.get(segment)?, path.vertices.get(next)?);
+        let (out, into) = (path.out_tangents.get(segment)?, path.in_tangents.get(next)?);
+        let sides = [0, 1].map(|d| [out[d], to[d] + into[d] - from[d] - out[d], -into[d]]);
+        let mut length = Self {
+            sides,
+            ends: [0.0; Self::PIECES + 1],
+        };
+        for k in 0..Self::PIECES {
+            length.ends[k + 1] =
+                length.ends[k] + length.between(Self::start(k), Self::start(k + 1));
+        }
+        (length.ends[Self::PIECES] > 1e-9).then_some(length)
+    }
+
+    fn start(piece: usize) -> f64 {
+        piece as f64 / Self::PIECES as f64
+    }
+
+    /// Its length from `a` to `b`, not far from each other (Gauss, three points).
+    fn between(&self, a: f64, b: f64) -> f64 {
+        let speed = |t: f64| {
+            let c = 1.0 - t;
+            let along = self
+                .sides
+                .map(|[p, q, r]| c * c * p + 2.0 * c * t * q + t * t * r);
+            3.0 * along[0].hypot(along[1])
+        };
+        let (middle, half) = (0.5 * (a + b), 0.5 * (b - a));
+        let beside = half * 0.6_f64.sqrt();
+        half * (5.0 * (speed(middle - beside) + speed(middle + beside)) + 8.0 * speed(middle)) / 9.0
+    }
+
+    fn part(&self, t: f64) -> f64 {
+        let piece = ((t * Self::PIECES as f64) as usize).min(Self::PIECES - 1);
+        (self.ends[piece] + self.between(Self::start(piece), t)) / self.ends[Self::PIECES]
+    }
+
+    fn t(&self, part: f64) -> f64 {
+        let way = part * self.ends[Self::PIECES];
+        let piece = self.ends[1..Self::PIECES].partition_point(|end| *end <= way);
+        let from = Self::start(piece);
+        let (mut low, mut high) = (from, Self::start(piece + 1));
+        for _ in 0..48 {
+            let t = 0.5 * (low + high);
+            if self.ends[piece] + self.between(from, t) < way {
+                low = t;
+            } else {
+                high = t;
+            }
+        }
+        0.5 * (low + high)
     }
 }
 
@@ -356,6 +527,44 @@ pub mod base64_bytes {
 mod tests {
     use super::*;
 
+    /// AE 26.2.1 drew this side with a point of 100 at 0.3, 0.5 and 0.7 of it: the feather was
+    /// widest at `t` 0.40, 0.63 and 0.80.
+    #[test]
+    fn a_feather_point_is_so_far_along_its_side() {
+        let side = |out, into| BezierPath {
+            vertices: vec![[200.0, 700.0], [1800.0, 700.0]],
+            out_tangents: vec![out, [0.0; 2]],
+            in_tangents: vec![[0.0; 2], into],
+            closed: true,
+            ..Default::default()
+        };
+        let curved = side([40.0, -650.0], [-900.0, -500.0]);
+        for (part, t) in [
+            (0.0, 0.0),
+            (0.3, 0.402),
+            (0.5, 0.625),
+            (0.7, 0.794),
+            (1.0, 1.0),
+        ] {
+            assert!((curved.t_at_part(0, part) - t).abs() < 1e-3, "{part}");
+        }
+        // There and back it is what it was: also from an end without a handle, on a straight
+        // side, and where there is nothing to go along.
+        let paths = [
+            curved,
+            side([0.0; 2], [-900.0, -500.0]),
+            side([0.0; 2], [0.0; 2]),
+        ];
+        for path in &paths {
+            for k in 0..=20 {
+                let part = f64::from(k) / 20.0;
+                assert_eq!(path.part_of_segment(0, path.t_at_part(0, part)), part);
+            }
+        }
+        assert_eq!(BezierPath::default().t_at_part(3, 0.25), 0.25);
+        assert_eq!(BezierPath::default().part_of_segment(3, 0.25), 0.25);
+    }
+
     #[test]
     fn tagged_json() {
         let v = Value::Vec2([1.0, 2.5]);
@@ -378,9 +587,30 @@ mod tests {
         let doc = Value::TextDocument(Box::new(TextDocument::new("Hi", "ArialMT", 72.0)));
         let json = serde_json::to_string(&doc).unwrap();
         assert_eq!(serde_json::from_str::<Value>(&json).unwrap(), doc);
-        let b = Value::Bytes(vec![1, 2, 3]);
+        let b = Value::Bytes(vec![1, 2, 3].into());
         let json = serde_json::to_string(&b).unwrap();
         assert_eq!(json, r#"{"type":"bytes","value":"AQID"}"#);
         assert_eq!(serde_json::from_str::<Value>(&json).unwrap(), b);
+    }
+
+    /// Handing bytes on copies nothing; the same ones made apart are still the same.
+    #[test]
+    fn bytes_are_shared() {
+        let hash = |b: &Bytes| {
+            let mut h = std::hash::DefaultHasher::new();
+            b.hash(&mut h);
+            h.finish()
+        };
+        let one = Bytes::from(vec![1, 2, 3]);
+        let copy = one.clone();
+        assert_eq!(copy.as_ptr(), one.as_ptr());
+        let apart = Bytes::from(vec![1, 2, 3]);
+        assert_eq!((&one, hash(&one)), (&apart, hash(&apart)));
+        let other = Bytes::from(vec![1, 2, 4]);
+        assert!(one != other && hash(&one) != hash(&other));
+        let at = one.as_ptr();
+        drop(copy);
+        let alone = one.into_vec();
+        assert_eq!(alone.as_ptr(), at);
     }
 }

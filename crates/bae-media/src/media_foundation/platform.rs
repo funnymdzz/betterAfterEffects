@@ -433,6 +433,10 @@ fn rendering_adapter() -> Option<IDXGIAdapter> {
 /// wherever it is; the counters count what is where.) `None`: a GPU without memory of its
 /// own. Takes some milliseconds.
 pub(crate) fn on_the_card() -> Option<crate::memory::OnTheCard> {
+    let machine = bae_gpu::level::machine();
+    if machine.is_some_and(|machine| machine.kind == bae_gpu::level::Kind::Integrated) {
+        return None;
+    }
     let adapter = rendering_adapter()?;
     // SAFETY: plain DXGI queries on live, reference-counted objects.
     let (total, asked_for_there) = unsafe {

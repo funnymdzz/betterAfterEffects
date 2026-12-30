@@ -21,8 +21,8 @@ use bae_aex_host::ipc::{
 use bae_aex_host::params::ParamValue;
 use bae_aex_host::pipl::PluginKind;
 use bae_aex_runner::host::{
-    Asks, Editors, Instance, Module, Pick, When, World, corner_to_world, layer_corner, moved_point,
-    read_plugin,
+    Around, Asks, Editors, Instance, Module, Pick, When, World, corner_to_world, layer_corner,
+    moved_point, read_plugin,
 };
 use bae_aex_runner::{eprintln, general};
 use bae_ipc::shm::Mapping;
@@ -39,6 +39,23 @@ fn failure(e: bae_aex_runner::host::Error) -> Reply {
         e if e.cancelled() => Reply::Cancelled,
         e => Reply::Failed(e.to_string()),
     }
+}
+
+/// A computer with two graphics cards gives a program's OpenGL the slow one, unless its driver
+/// knows the program (it knows After Effects) or finds these in the program's file. Plug-ins
+/// that draw with OpenGL are made for the fast one, and not all of them draw on the other
+/// (Optical Flares, #2532: it named the slow one itself). With one card nobody reads these.
+/// (<https://docs.nvidia.com/gameworks/content/technologies/desktop/optimus.htm>,
+/// <https://gpuopen.com/learn/amdpowerxpressrequesthighperformance/>)
+#[cfg(windows)]
+#[allow(non_upper_case_globals)]
+mod fast_card {
+    #[used]
+    #[unsafe(no_mangle)]
+    pub static NvOptimusEnablement: u32 = 1;
+    #[used]
+    #[unsafe(no_mangle)]
+    pub static AmdPowerXpressRequestHighPerformance: u32 = 1;
 }
 
 fn main() {
@@ -644,7 +661,6 @@ fn one_layer(
         keys: None,
     };
     let comp = CompInfo {
-        project: None,
         id: 3,
         name: "comp".into(),
         width,
@@ -667,6 +683,7 @@ fn one_layer(
         downsample: 1,
         label: 15,
         comment: String::new(),
+        ..CompInfo::default()
     };
     let context = FrameContext {
         comp: Some(comp),
@@ -703,6 +720,7 @@ fn scan_cli() -> u8 {
     let folders = bae_aex_host::scan::ae_folders();
     let bae_aex_host::scan::Found {
         effects: found,
+        others,
         skipped,
         unread,
         general,
@@ -731,6 +749,10 @@ fn scan_cli() -> u8 {
             e.effect
         );
     }
+    for e in &others {
+        let name = e.descriptor.match_name.as_str();
+        println!("another {name} {}", e.path.display());
+    }
     for (f, _) in &unread {
         println!("says itself {}", f.display());
     }
@@ -750,6 +772,8 @@ struct State {
     instances: HashMap<u64, Instance>,
     kept: AllKept,
     shm: Option<Mapping>,
+    /// Those of the comp the request is about.
+    layers: Option<std::sync::Arc<[CompLayer]>>,
 }
 
 /// What the plug-in keeps of each instance, which BAE sends once.
@@ -777,18 +801,18 @@ impl State {
         when: &When,
         input: [i32; 2],
         kept: Kept,
-    ) -> Result<(&Module, &mut Instance), String> {
+        around: Around<'_>,
+    ) -> Result<(&Module, &mut Instance), bae_aex_runner::host::Error> {
         let kept = self.kept.of(id, kept);
-        let module = self.module.as_ref().ok_or("no effect loaded")?;
+        let none = || bae_aex_runner::host::Error::Load("no effect loaded".into());
+        let module = self.module.as_ref().ok_or_else(none)?;
         if let Some(old) = self.instances.remove(&id) {
             if old.kept == kept.id {
                 return Ok((module, self.instances.entry(id).or_insert(old)));
             }
             module.forget(old);
         }
-        let instance = module
-            .render_instance(id, when, input, kept)
-            .map_err(|e| e.to_string())?;
+        let instance = module.render_instance_in(id, when, input, kept, Some(around))?;
         let instance = self.instances.entry(id).or_insert(instance);
         Ok((module, instance))
     }
@@ -818,7 +842,7 @@ impl State {
                 mut frame,
                 others,
                 shm,
-                comp,
+                comp: _,
                 mut context,
             } => {
                 // AE's layer pixels: from the layer's corner.
@@ -831,6 +855,9 @@ impl State {
                         Err(e) => return Reply::Failed(format!("cannot map frame memory: {e}")),
                     }
                 }
+                let Some(comp) = self.layers.take() else {
+                    return Reply::NeedsList;
+                };
                 let mut shm = match self.shm.take() {
                     Some(m) => m,
                     None => return Reply::Failed("no frame memory".into()),
@@ -885,9 +912,14 @@ impl State {
                     let began = bae_aex_runner::timing_on().then(std::time::Instant::now);
                     let size = [frame.width as i32, frame.height as i32];
                     let kept = std::mem::take(&mut context.kept);
+                    let around = Around {
+                        values: &values,
+                        comp: &comp,
+                        context: &context,
+                        depth: frame.depth,
+                    };
                     let rendered = match self
-                        .instance(instance, &when, size, kept)
-                        .map_err(bae_aex_runner::host::Error::Load)
+                        .instance(instance, &when, size, kept, around)
                         .and_then(|(module, instance)| {
                             module.render(
                                 instance,
@@ -900,12 +932,20 @@ impl State {
                                 &context,
                                 &mut output,
                             )?;
-                            Ok((instance.take_asked_values(), instance.take_unheard()))
+                            Ok((
+                                instance.take_asked_values(),
+                                instance.take_unheard(),
+                                instance.take_moments(),
+                            ))
                         }) {
-                        Ok((asked, unheard)) if asked.is_empty() && unheard.is_empty() => {
+                        Ok((asked, unheard, moments))
+                            if asked.is_empty() && unheard.is_empty() && moments.is_empty() =>
+                        {
                             Reply::Rendered
                         }
-                        Ok((asked, unheard)) => Reply::RenderedAsking(asked, unheard),
+                        Ok((asked, unheard, moments)) => {
+                            Reply::RenderedAsking(asked, unheard, moments)
+                        }
                         Err(e) => failure(e),
                     };
                     if let Some(began) = began {
@@ -924,9 +964,12 @@ impl State {
                 at,
                 mut values,
                 mut frame,
-                comp,
+                comp: _,
                 mut context,
             } => {
+                let Some(comp) = self.layers.take() else {
+                    return Reply::NeedsList;
+                };
                 // AE's layer pixels: from the layer's corner, and back.
                 let c = layer_corner(&frame.layer, frame.scale);
                 to_layer_corner(&mut frame, &mut values, &mut context, c);
@@ -948,10 +991,14 @@ impl State {
                 };
                 let size = [frame.width as i32, frame.height as i32];
                 let kept = std::mem::take(&mut context.kept);
-                match self
-                    .instance(instance, &when, size, kept)
-                    .map_err(bae_aex_runner::host::Error::Load)
-                    .and_then(|(module, instance)| {
+                let around = Around {
+                    values: &values,
+                    comp: &comp,
+                    context: &context,
+                    depth: frame.depth,
+                };
+                match self.instance(instance, &when, size, kept, around).and_then(
+                    |(module, instance)| {
                         module.bounds(
                             instance,
                             &when,
@@ -964,7 +1011,8 @@ impl State {
                             &comp,
                             &context,
                         )
-                    }) {
+                    },
+                ) {
                     Ok(mut r) => {
                         r.bounds = moved(r.bounds, c);
                         r.input = r.input.map(|i| moved(i, c));
@@ -973,7 +1021,10 @@ impl State {
                     Err(e) => failure(e),
                 }
             }
-            Request::Idle { .. } | Request::ScriptDone { .. } => {
+            Request::Idle { .. }
+            | Request::Stay { .. }
+            | Request::Now(_)
+            | Request::ScriptDone { .. } => {
                 Reply::Failed("idle time is served by the runner's loop".into())
             }
             Request::Forget { instance } => {
@@ -1062,8 +1113,10 @@ fn serve() -> u8 {
     let mut kept = AllKept::default();
     let _last = SetDown;
     let mut turn = general::turn();
-    if let (Ok(output), Ok(input)) = (output.try_clone(), input.try_clone()) {
-        turn.through(output, input);
+    if let (Ok(output), Ok(mut input)) = (output.try_clone(), input.try_clone()) {
+        turn.through(output, move || {
+            serde_json::from_slice(&read_message(&mut input).ok()?).ok()
+        });
     }
     drop(turn);
     loop {
@@ -1080,8 +1133,7 @@ fn serve() -> u8 {
         };
         match &mut request {
             Request::Render { comp, .. } | Request::Bounds { comp, .. } => {
-                bae_aex_runner::host::receive_keys(comp);
-                bae_aex_runner::host::receive_effects(comp);
+                state.layers = bae_aex_runner::host::receive_list(comp);
             }
             Request::Dialog { dialog, .. } => {
                 bae_aex_runner::host::receive_keys(&mut dialog.comp);
@@ -1134,7 +1186,8 @@ fn serve() -> u8 {
                     _ => module.answer(*dialog, Asks::none()),
                 });
                 match answer {
-                    Ok(r) => {
+                    Ok(mut r) => {
+                        r.again = bae_aex_runner::host::wants_frames_again();
                         if let Some(KeptData(data)) = r.kept.clone() {
                             kept.0.insert(instance, Kept::new(data));
                         }
@@ -1188,7 +1241,10 @@ fn serve() -> u8 {
                 let answer =
                     bae_aex_runner::with_scripts(&mut script, || module.answer(*dialog, asks));
                 let reply = match answer {
-                    Ok(r) => Reply::Dialog(r),
+                    Ok(mut r) => {
+                        r.again = bae_aex_runner::host::wants_frames_again();
+                        Reply::Dialog(r)
+                    }
                     Err(e) => failure(e),
                 };
                 // Before the plug-in is set down: when it crashes in that, what the user
@@ -1197,11 +1253,17 @@ fn serve() -> u8 {
                 bae_aex_runner::ending();
                 return u8::from(written.is_err());
             }
+            Request::Stay { plugin, owner } => {
+                bae_aex_runner::stay::stay(&plugin, owner, input, end);
+            }
             // Scripts the idle hooks run go to BAE and back meanwhile.
             Request::Idle { active_comp, stamp } => {
                 let mut script = |source: &str| run_in_bae(&mut output, &mut input, source);
                 bae_aex_runner::idle(active_comp, stamp, &mut script);
-                Reply::Done
+                match bae_aex_runner::wants_idle_time() {
+                    true => Reply::IdleAgain,
+                    false => Reply::Done,
+                }
             }
             request => state.handle(request),
         };
@@ -1225,9 +1287,7 @@ fn run_in_bae(
     input: &mut impl io::Read,
     source: &str,
 ) -> Result<String, String> {
-    let ask = Reply::Script {
-        source: source.to_owned(),
-    };
+    let ask = bae_aex_runner::script(source);
     let _turn = general::turn();
     write_message(output, &ask).map_err(|e| e.to_string())?;
     let bytes = read_message(input).map_err(|e| e.to_string())?;

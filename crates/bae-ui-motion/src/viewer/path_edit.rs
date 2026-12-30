@@ -284,12 +284,12 @@ impl PathDrag {
             set_vertices(cx, session, info, &self.path.prim, &self.now);
             return;
         }
-        let group = bae_model::UndoGroup::new();
-        for (prim, path) in self.previews() {
-            let mut params = vertices_params(cx, session, info, &prim, &path);
-            params[bae_model::UNDO_GROUP] = json!(group);
-            cx.invoke_with("path.set_vertices", params);
-        }
+        cx.one_step(|cx| {
+            for (prim, path) in self.previews() {
+                let params = vertices_params(cx, session, info, &prim, &path);
+                cx.invoke_with("path.set_vertices", params);
+            }
+        });
     }
 
     /// Every path being moved and its value now.

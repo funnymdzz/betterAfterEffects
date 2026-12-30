@@ -65,6 +65,8 @@ pub struct SceneLayer {
     pub three_d: bool,
     /// What it holds.
     pub kind: LayerKind,
+    /// It is only heard.
+    pub sound: bool,
     /// Layer pixels to comp pixels at the frame's time.
     pub world: glam::DMat4,
     /// Its effects in stack order: the prim and the effect ID.
@@ -220,6 +222,8 @@ pub struct LayerFacts {
     pub quality: String,
     pub bicubic: bool,
     pub source: Option<SourceFacts>,
+    /// Of a light its kind (`point`, `spot` …), and the layer an environment light shows.
+    pub light: Option<(String, Option<PrimPath>)>,
 }
 
 impl LayerFacts {
@@ -253,6 +257,7 @@ impl LayerFacts {
             &self.auto_orient,
             &self.quality,
             self.bicubic,
+            &self.light,
         )
             .hash(h);
         if let Some(s) = &self.source {
@@ -296,11 +301,31 @@ pub struct SourceFacts {
 
 pub use crate::source_sound::{CompSound, SourceSound};
 
+/// A marker of a comp or of a layer.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct MarkerFacts {
+    /// In the comp's time or the layer's.
+    pub time: Time,
+    pub duration: Time,
+    pub comment: String,
+    pub chapter: String,
+    pub url: String,
+    pub frame_target: String,
+    pub cue_point_name: String,
+    /// The cue point's parameters: name (as its attribute has it) and value.
+    pub parameters: Vec<(String, String)>,
+    /// Label colour, 0 none.
+    pub label: i64,
+    /// The cue point is an event, not a place to go to.
+    pub event: bool,
+    pub protected: bool,
+}
+
 /// The keyframes of a layer's own properties, and its markers, by layer time.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct LayerCurves {
     pub curves: Vec<LayerCurve>,
-    pub markers: Vec<Time>,
+    pub markers: Vec<MarkerFacts>,
     /// Of all of it: effect caches key on it.
     pub(crate) hash: u64,
     /// What effects make of it ([`Self::made`]).
@@ -387,6 +412,8 @@ pub struct EffectScene {
     pub light: Option<([f64; 3], [f32; 3])>,
     /// Active composition camera for volumetric effects.
     pub camera: Option<crate::camera::Camera>,
+    /// The default camera the composition keeps ([`crate::RenderComp::default_camera`]).
+    pub default_camera: Option<crate::camera::Camera>,
     /// Composition size in pixels.
     pub size: [u32; 2],
     /// Layer placement used to map projected particles back to effect pixels.
@@ -620,8 +647,17 @@ pub struct CompFacts {
     /// Label colour, 0 none.
     pub label: i64,
     pub comment: String,
+    /// The default camera it keeps, when it is not AE's own for its size.
+    pub default_camera: Option<bae_anim::CameraState>,
     /// The file the project is in, once it was saved.
     pub project: Option<std::path::PathBuf>,
+    /// Drop-frame timecode.
+    pub drop_frame: bool,
+    /// The project shows time in frames, not in timecode.
+    pub in_frames: bool,
+    pub markers: Vec<MarkerFacts>,
+    /// The project's working space and its name, if it has one of three colours and a curve.
+    pub working_space: Option<(String, bae_color::ColorSpace)>,
 }
 
 impl NestedScene {
@@ -747,11 +783,18 @@ pub struct EffectParams<'a> {
     /// The layers of the comp the effect's layer is in, top first; empty
     /// unless [`Effect::uses_comp_layers`].
     pub comp_layers: &'a [SceneLayer],
+    /// The table [`Self::comp_layers`] are, for who works something out of it for all the
+    /// effects that get the same one. `None`: they are of nobody else's.
+    pub comp_table: Option<&'a Arc<[SceneLayer]>>,
     /// Evaluated parameters requested through [`Effect::parameter_sample_times`].
     pub history: &'a [(Time, RenderEffect)],
     /// What is otherwise than now at each [`Self::history`] time, for an effect with a scene
     /// ([`Effect::uses_scene`]); empty otherwise.
     pub history_at: &'a [AtTime],
+    /// The comp at the times asked for ([`Effect::scene_times`]).
+    pub moments: &'a [Moment],
+    /// Some of [`Self::mask_paths`] may be otherwise at other times.
+    pub masks_move: bool,
     /// The frame is not the rendered comp's own at its time: another one reads it, as an
     /// Echo after the effect does at earlier times.
     pub aside: bool,
@@ -838,6 +881,18 @@ pub struct AtTime {
     pub masks: Vec<RenderMask>,
 }
 
+/// The comp at another time, for an effect that asks what is in it then
+/// ([`Effect::scene_times`]).
+#[derive(Clone, Debug)]
+pub struct Moment {
+    /// Comp time.
+    pub time: Time,
+    /// [`EffectParams::comp_layers`] then.
+    pub layers: Arc<[SceneLayer]>,
+    /// [`EffectParams::mask_paths`] then.
+    pub masks: Vec<RenderMask>,
+}
+
 /// One of the parts an effect draws in ([`Effect::layers_at_once`]).
 #[derive(Clone, Copy, Debug)]
 pub struct EffectPart<'a> {
@@ -884,8 +939,11 @@ impl<'a> EffectParams<'a> {
             comp_background: [0.0, 0.0, 0.0, 1.0],
             mask_paths: &[],
             comp_layers: &[],
+            comp_table: None,
             history: &[],
             history_at: &[],
+            moments: &[],
+            masks_move: false,
             aside: false,
             ahead: &[],
             layer_time_scale: 1.0,
@@ -1060,19 +1118,6 @@ impl LayerDependency {
         }
     }
 
-    /// The comp `path` at the dependency's time, as an effect that reads this layer has
-    /// it: its own layer goes on outside its in and out points.
-    pub(crate) fn comp_from(
-        &self,
-        frames: &mut (dyn crate::graph::CompFrames + '_),
-        path: &PrimPath,
-    ) -> Result<Option<crate::input::RenderComp>, crate::error::RenderError> {
-        match self.stage {
-            LayerStage::BeforeEffect { .. } => frames.comp_beyond(path, self.time, &self.layer),
-            _ => frames.comp_at(path, self.time),
-        }
-    }
-
     /// The layer with masks and the effects that precede `effect` in its stack.
     pub fn before_effect(layer: PrimPath, time: Time, effect: PrimPath) -> Self {
         Self {
@@ -1224,6 +1269,13 @@ pub trait Effect: Send + Sync {
         self.input_roi(params, output).intersect(&available)
     }
 
+    /// What of its input shows in `output`, for an effect that asks for all of it although it
+    /// could tell: how much has to be there of what an effect before it draws beyond the comp.
+    /// Default: not known.
+    fn shown_input(&self, _params: &EffectParams<'_>, _output: IRect) -> Option<IRect> {
+        None
+    }
+
     /// Requests the composition camera and first light for its internal scene.
     fn uses_scene(&self, _params: &EffectParams<'_>) -> bool {
         false
@@ -1239,6 +1291,12 @@ pub trait Effect: Send + Sync {
     /// [`Effect::uses_comp_layers`].
     fn layer_detail(&self) -> LayerDetail {
         LayerDetail::Placement
+    }
+
+    /// Comp times to say what the comp's layers and the masks are at, besides the frame's
+    /// ([`EffectParams::moments`]). Only with [`Effect::uses_comp_layers`].
+    fn scene_times(&self, _params: &EffectParams<'_>) -> Vec<Time> {
+        Vec::new()
     }
 
     /// Reads what layers sound like ([`SceneLayer::comp_sound`]).
@@ -1384,6 +1442,13 @@ pub trait Effect: Send + Sync {
 
     /// Whether drawing this effect needs the whole output surface at once.
     fn full_surface(&self) -> bool {
+        false
+    }
+
+    /// It goes by how large all of its input is, not by the part of that it gets:
+    /// [`EffectParams::input_all`] says so on an adjustment layer too, where the part may be
+    /// another one in each frame.
+    fn goes_by_all(&self) -> bool {
         false
     }
 
@@ -1663,6 +1728,16 @@ pub(crate) fn drew(effect: &PrimPath) {
     }
 }
 
+/// A frame lacked layer styles since the window last asked.
+pub(crate) static STYLES_LACK: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+/// Whether a frame since the last call lacked layer styles, as there is no graphics card
+/// ([`crate::STYLES_NEED_A_CARD`]).
+pub fn styles_lacked() -> bool {
+    STYLES_LACK.swap(false, std::sync::atomic::Ordering::Relaxed)
+}
+
 /// Whether the graphics driver took no shader of `effect` when it last rendered.
 pub fn without_pipeline(effect: &PrimPath) -> bool {
     let without = WITHOUT.lock().unwrap_or_else(|e| e.into_inner());
@@ -1675,7 +1750,8 @@ pub fn take_effect_failures() -> Vec<EffectFailure> {
 }
 
 /// An effect that drew a frame with fewer pictures than its settings ask
-/// for, as GPU memory has no room for more ([`effect_short`]).
+/// for, as GPU memory has no room for more ([`effect_short`]), or without its own motion
+/// blur ([`effect_without_own_blur`]).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct EffectShortage {
     /// The effect.
@@ -1686,6 +1762,8 @@ pub struct EffectShortage {
     pub used: usize,
     /// Pictures its settings ask for.
     pub asked: usize,
+    /// It is the motion blur the effect makes itself that is missing, and no pictures.
+    pub own_blur: bool,
 }
 
 thread_local! {
@@ -1713,11 +1791,26 @@ pub fn effect_short(p: &EffectParams<'_>, name: &str, used: usize, asked: usize)
             name: name.to_owned(),
             used,
             asked,
+            own_blur: false,
         });
     });
 }
 
-/// The shortages [`effect_short`] noted on this thread since the last call.
+/// The effect of `p`, `name`, draws the frame this thread renders without the motion blur
+/// it makes itself: it stops when it does.
+pub fn effect_without_own_blur(p: &EffectParams<'_>, name: &str) {
+    SHORTAGES.with(|s| {
+        s.borrow_mut().push(EffectShortage {
+            path: p.effect.path.clone(),
+            name: name.to_owned(),
+            used: 0,
+            asked: 0,
+            own_blur: true,
+        });
+    });
+}
+
+/// The shortages [`effect_short`] and [`effect_without_own_blur`] noted on this thread since the last call.
 pub fn take_effect_shortages() -> Vec<EffectShortage> {
     SHORTAGES.with(|s| std::mem::take(&mut *s.borrow_mut()))
 }
@@ -1757,8 +1850,9 @@ pub(crate) fn pictures_that_fit(bytes: u64) -> usize {
     usize::try_from(pictures_room() / bytes.max(1)).map_or(usize::MAX, |n| n.max(1))
 }
 
-/// The GPU's own memory, not what the system would give now: that changes
-/// with what else runs, and every frame of a render has to look the same.
+/// By the GPU's own memory, not by what the system would give now: that changes
+/// with what else runs, and every frame of a render has to look the same. For the same
+/// reason the performance level does not matter.
 fn pictures_room() -> u64 {
     const UNKNOWN: u64 = 1 << 30;
     #[cfg(feature = "media")]
@@ -1768,9 +1862,7 @@ fn pictures_room() -> u64 {
             let memory = bae_media::memory::gpu_memory()?;
             Some(*TOTAL.get_or_init(|| memory.total))
         });
-        total.map_or(UNKNOWN, |total| {
-            total / 400 * u64::from(bae_media::memory::max_percent())
-        })
+        total.map_or(UNKNOWN, |total| total / 400 * 80)
     }
     #[cfg(not(feature = "media"))]
     UNKNOWN
@@ -1785,6 +1877,23 @@ pub fn graphics_card_total() -> Option<u64> {
     }
     #[cfg(not(feature = "media"))]
     None
+}
+
+/// A plug-in wants `bytes` of the graphics card free for one more process of its: BAE keeps
+/// fewer pictures for later.
+pub fn leave_on_card(bytes: u64) {
+    #[cfg(feature = "media")]
+    bae_media::memory::leave_on_card(bytes);
+    #[cfg(not(feature = "media"))]
+    let _ = bytes;
+}
+
+/// Whether BAE has more of the graphics card than it may have there now, and gives it back.
+pub fn card_is_tight() -> bool {
+    #[cfg(feature = "media")]
+    return bae_media::memory::tight();
+    #[cfg(not(feature = "media"))]
+    false
 }
 
 /// The id of effect `match_name` in the app registries

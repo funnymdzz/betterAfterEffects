@@ -57,6 +57,10 @@ pub struct CompFromItemsParams {
     /// Label of the new comps (the UI passes the Preferences > Labels default).
     #[serde(default)]
     pub label: Option<i64>,
+    /// A comp of sounds alone is as large as this one, with its frame rate (the UI passes the
+    /// open comp; default 1920 x 1080, 30).
+    #[serde(default)]
+    pub like: Option<PrimPath>,
 }
 
 #[derive(Serialize, JsonSchema)]
@@ -120,6 +124,29 @@ pub(crate) fn item(stage: &Stage, path: &PrimPath) -> Result<Item, CommandError>
     })
 }
 
+/// What a comp made of `item` is called (AE 26.2.1): as that, a footage item without the ending
+/// of its file and a sequence without its frames; with a number where there is an item of that
+/// name.
+fn comp_name(stage: &Stage, item: &Item) -> String {
+    let mut name = item.name.as_str();
+    if matches!(item.kind, LayerKind::Footage | LayerKind::Audio) {
+        let ending = |e: &str| !e.is_empty() && e.chars().all(char::is_alphanumeric);
+        let stem = name.rsplit_once('.').filter(|(_, e)| ending(e));
+        name = stem.map_or(name, |(stem, _)| stem);
+        let frames = name.strip_suffix(']').and_then(|n| n.rsplit_once('['));
+        name = frames.map_or(name, |(n, _)| n.trim_end_matches(['_', '.', '-', ' ']));
+    }
+    let name = if name.is_empty() { &item.name } else { name };
+    let items = crate::items::items(stage);
+    let taken: Vec<String> = (items.iter())
+        .map(|i| query::display_name_of(stage, i))
+        .collect();
+    let free = |name: &String| !taken.contains(name);
+    let numbered = (2..).map(|n| format!("{} {n}", crate::content::base_name(name)));
+    let mut names = std::iter::once(name.to_owned()).chain(numbered);
+    names.find(free).expect("numbers go on")
+}
+
 impl Command for CompFromItems {
     type Params = CompFromItemsParams;
     type Output = CompFromItemsOutput;
@@ -140,6 +167,8 @@ impl Command for CompFromItems {
             .iter()
             .map(|i| item(tx.stage(), i))
             .collect::<Result<Vec<_>, _>>()?;
+        let like = p.like.as_ref();
+        let like = like.and_then(|comp| query::comp_info(tx.stage(), comp));
         let still = p.still_duration.unwrap_or(Time::from_seconds(5.0));
         let fps = |i: &Item| i.fps.or(p.fps).unwrap_or(30.0);
         let length = |i: &Item| i.duration.unwrap_or(still);
@@ -155,7 +184,17 @@ impl Command for CompFromItems {
                 _ => None,
             }
             .unwrap_or(group[0]);
-            let rate = bae_model::FrameRate::from_fps(fps(dims));
+            // (A sound has no size.)
+            let seen = |i: &&&Item| i.kind != LayerKind::Audio;
+            let picture = Some(&dims).filter(seen).or_else(|| group.iter().find(seen));
+            let (size, pixel_aspect, rate) = match picture.copied() {
+                Some(i) => (i.size, i.pixel_aspect, fps(i)),
+                None => match &like {
+                    Some(c) => ([c.width, c.height], c.pixel_aspect, c.frame_rate.as_f64()),
+                    None => ([1920, 1080], 1.0, p.fps.unwrap_or(30.0)),
+                },
+            };
+            let rate = bae_model::FrameRate::from_fps(rate);
             let overlap = if p.sequence && !p.multiple {
                 p.overlap.unwrap_or(Time::ZERO).max(Time::ZERO)
             } else {
@@ -172,10 +211,10 @@ impl Command for CompFromItems {
                 t = (start + length(i) - overlap).max(start + rate.frame_to_time(1));
             }
             let params = serde_json::from_value(json!({
-                "name": dims.name,
-                "width": dims.size[0],
-                "height": dims.size[1],
-                "pixel_aspect": dims.pixel_aspect,
+                "name": comp_name(tx.stage(), dims),
+                "width": size[0],
+                "height": size[1],
+                "pixel_aspect": pixel_aspect,
                 "fps": rate.as_f64(),
                 "duration": end.max(rate.frame_to_time(1)),
                 "label": p.label,
@@ -248,6 +287,7 @@ fn fade(
                 time,
                 value: Value::Float(value),
                 auto_key: false,
+                exact: true,
             },
         )?;
     }

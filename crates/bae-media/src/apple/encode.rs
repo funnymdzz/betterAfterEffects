@@ -19,12 +19,13 @@ use objc2_av_foundation::{
     AVFileTypeMPEG4, AVFileTypeQuickTimeMovie, AVMediaTypeVideo, AVVideoAverageBitRateKey,
     AVVideoCodecKey, AVVideoCodecTypeAppleProRes422, AVVideoCodecTypeAppleProRes422HQ,
     AVVideoCodecTypeAppleProRes422LT, AVVideoCodecTypeAppleProRes422Proxy,
-    AVVideoCodecTypeAppleProRes4444, AVVideoCodecTypeAppleProRes4444XQ, AVVideoCodecTypeH264,
-    AVVideoCodecTypeHEVC, AVVideoCodecTypeHEVCWithAlpha, AVVideoColorPrimariesKey,
-    AVVideoColorPropertiesKey, AVVideoCompressionPropertiesKey, AVVideoEncoderSpecificationKey,
-    AVVideoHeightKey, AVVideoMaxKeyFrameIntervalKey, AVVideoPixelAspectRatioHorizontalSpacingKey,
-    AVVideoPixelAspectRatioKey, AVVideoPixelAspectRatioVerticalSpacingKey, AVVideoProfileLevelKey,
-    AVVideoQualityKey, AVVideoTransferFunctionKey, AVVideoWidthKey, AVVideoYCbCrMatrixKey,
+    AVVideoCodecTypeAppleProRes4444, AVVideoCodecTypeH264, AVVideoCodecTypeHEVC,
+    AVVideoCodecTypeHEVCWithAlpha, AVVideoColorPrimariesKey, AVVideoColorPropertiesKey,
+    AVVideoCompressionPropertiesKey, AVVideoEncoderSpecificationKey,
+    AVVideoExpectedSourceFrameRateKey, AVVideoHeightKey, AVVideoMaxKeyFrameIntervalKey,
+    AVVideoPixelAspectRatioHorizontalSpacingKey, AVVideoPixelAspectRatioKey,
+    AVVideoPixelAspectRatioVerticalSpacingKey, AVVideoProfileLevelKey, AVVideoQualityKey,
+    AVVideoTransferFunctionKey, AVVideoWidthKey, AVVideoYCbCrMatrixKey,
 };
 use objc2_core_foundation::{CFRetained, CFString};
 use objc2_core_media::CMTime;
@@ -40,10 +41,13 @@ use objc2_core_video::{
     kCVPixelFormatType_32BGRA, kCVPixelFormatType_64RGBAHalf,
     kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange, kCVReturnSuccess,
 };
-use objc2_foundation::{NSDictionary, NSError, NSNumber, NSString, NSURL, NSUnderlyingErrorKey};
+use objc2_foundation::{
+    NSArray, NSDictionary, NSError, NSNumber, NSString, NSURL, NSUnderlyingErrorKey, ns_string,
+};
 use objc2_video_toolbox::{
-    kVTAlphaChannelMode_PremultipliedAlpha, kVTAlphaChannelMode_StraightAlpha,
-    kVTCompressionPropertyKey_AlphaChannelMode, kVTProfileLevel_HEVC_Main10_AutoLevel,
+    VTCopySupportedPropertyDictionaryForEncoder, kVTAlphaChannelMode_PremultipliedAlpha,
+    kVTAlphaChannelMode_StraightAlpha, kVTCompressionPropertyKey_AlphaChannelMode,
+    kVTCompressionPropertyKey_DataRateLimits, kVTProfileLevel_HEVC_Main10_AutoLevel,
     kVTVideoEncoderSpecification_EnableHardwareAcceleratedVideoEncoder,
 };
 
@@ -52,7 +56,7 @@ use crate::export::{
     convert_frame_cow,
 };
 use crate::frame::{CpuFrame, PixelFormat};
-use crate::meta::{AlphaMode, ColorInfo, ColorPrimaries, MatrixCoefficients};
+use crate::meta::{AlphaMode, ColorInfo};
 use crate::source::MediaError;
 use crate::watched::{self, Progress, UNANSWERED};
 
@@ -155,7 +159,8 @@ fn movie_codec(settings: &EncodeSettings) -> bool {
         | VideoCodec::Animation
         | VideoCodec::Exr(_)
         | VideoCodec::Tiff(_)
-        | VideoCodec::Jpeg(_) => false,
+        | VideoCodec::Jpeg(_)
+        | VideoCodec::Targa { .. } => false,
     }
 }
 
@@ -353,9 +358,33 @@ impl AvWriterEncoder {
                 })?;
             writer.setMovieTimeScale(settings.frame_rate.num as i32);
 
-            let output_settings = video_settings(settings);
+            let media_type = AVMediaTypeVideo.expect("AVMediaTypeVideo");
+            let mut rate = RateControl::of(settings);
+            let mut output_settings = video_settings(settings, rate);
+            // An input made with settings the writer cannot apply raises an
+            // exception.
+            if rate != RateControl::Average
+                && !writer.canApplyOutputSettings_forMediaType(Some(&output_settings), media_type)
+            {
+                tracing::warn!(
+                    "{:?}: the writer takes no {rate:?} bit rate",
+                    settings.codec
+                );
+                rate = RateControl::Average;
+                output_settings = video_settings(settings, rate);
+            }
+            // (An earlier macOS may not write it.)
+            if settings.codec == VideoCodec::ProRes(ProResProfile::P4444Xq)
+                && !writer.canApplyOutputSettings_forMediaType(Some(&output_settings), media_type)
+            {
+                return Err(platform_error(
+                    None,
+                    None,
+                    "this macOS does not write ProRes 4444 XQ".into(),
+                ));
+            }
             let input = AVAssetWriterInput::assetWriterInputWithMediaType_outputSettings(
-                AVMediaTypeVideo.expect("AVMediaTypeVideo"),
+                media_type,
                 Some(&output_settings),
             );
             input.setExpectsMediaDataInRealTime(false);
@@ -398,7 +427,11 @@ impl AvWriterEncoder {
                 timecode.write(&writer)?;
             }
             Ok(AvWriterEncoder {
-                settings: settings.clone(),
+                settings: EncodeSettings {
+                    // What the encoder took.
+                    constant_bit_rate: rate == RateControl::Constant,
+                    ..settings.clone()
+                },
                 writer,
                 input,
                 adaptor,
@@ -509,7 +542,7 @@ impl AvWriterEncoder {
             bytes,
             source_stride,
             [width, height],
-            matrix_of(&self.settings.color),
+            self.settings.color.movie_matrix(),
             crate::yuv::Nv12 {
                 luma,
                 luma_stride,
@@ -689,7 +722,9 @@ fn prores_codec(profile: ProResProfile) -> Option<&'static NSString> {
             ProResProfile::Standard => AVVideoCodecTypeAppleProRes422,
             ProResProfile::Hq => AVVideoCodecTypeAppleProRes422HQ,
             ProResProfile::P4444 => AVVideoCodecTypeAppleProRes4444,
-            ProResProfile::P4444Xq => AVVideoCodecTypeAppleProRes4444XQ,
+            // `AVVideoCodecTypeAppleProRes4444XQ` came with macOS 15: a program that names it
+            // does not even start on an earlier one (#2849).
+            ProResProfile::P4444Xq => Some(ns_string!("ap4x")),
         }
     }
 }
@@ -705,19 +740,6 @@ fn color_string(
         .expect("CoreVideo knows BT.709")
 }
 
-/// The movie's matrix: it follows the primaries when `color` leaves it open
-/// (frames are RGB).
-fn matrix_of(color: &ColorInfo) -> MatrixCoefficients {
-    match color.matrix {
-        MatrixCoefficients::Identity | MatrixCoefficients::Unspecified => match color.primaries {
-            ColorPrimaries::Bt2020 => MatrixCoefficients::Bt2020Ncl,
-            ColorPrimaries::Bt601Pal | ColorPrimaries::Bt601Ntsc => MatrixCoefficients::Bt601,
-            _ => MatrixCoefficients::Bt709,
-        },
-        other => other,
-    }
-}
-
 /// The code points of a movie's colours as CoreVideo and AVFoundation name
 /// them.
 struct ColorTags {
@@ -728,7 +750,7 @@ struct ColorTags {
 
 impl ColorTags {
     fn of(color: &ColorInfo) -> Self {
-        let matrix = matrix_of(color);
+        let matrix = color.movie_matrix();
         ColorTags {
             primaries: color_string(
                 color.primaries.to_cicp(),
@@ -758,8 +780,103 @@ impl ColorTags {
     }
 }
 
+/// How the long-GOP encoders are given [`EncodeSettings::bit_rate`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RateControl {
+    /// As the average of the movie (AE's VBR, 1 pass).
+    Average,
+    /// As VideoToolbox's constant bit rate: quiet pictures are padded up to
+    /// it (AE's CBR). macOS 13 and the hardware encoders of Apple silicon.
+    Constant,
+    /// As the average that no second may exceed: the nearest an encoder
+    /// without a constant bit rate comes to it.
+    Capped,
+}
+
+impl RateControl {
+    /// What `settings` ask for, as far as their encoder has it. Not every
+    /// encoder has a constant bit rate (Intel Macs, the software ones,
+    /// macOS 12), and the writer leaves out what its encoder does not know
+    /// without a word: the movie would have no bit rate at all.
+    fn of(settings: &EncodeSettings) -> Self {
+        if !settings.constant_bit_rate || settings.bit_rate.is_none() {
+            return RateControl::Average;
+        }
+        let properties = encoder_properties(settings);
+        let has = |key| {
+            properties
+                .as_ref()
+                .is_some_and(|properties| has_property(properties, key))
+        };
+        let rate = if has(CONSTANT_BIT_RATE_KEY) {
+            RateControl::Constant
+        } else if has("DataRateLimits") {
+            RateControl::Capped
+        } else {
+            RateControl::Average
+        };
+        if rate != RateControl::Constant {
+            tracing::warn!(
+                "{:?}: no constant bit rate in this encoder, {rate:?} instead",
+                settings.codec
+            );
+        }
+        rate
+    }
+}
+
+/// `kVTCompressionPropertyKey_ConstantBitRate`. By its value: the symbol is
+/// new in macOS 13, and a program that names it does not start on macOS 12.
+const CONSTANT_BIT_RATE_KEY: &str = "ConstantBitRate";
+
+/// Whether an encoder has the compression property `key`.
+fn has_property(properties: &objc2_core_foundation::CFDictionary, key: &'static str) -> bool {
+    let key = CFString::from_static_str(key);
+    // SAFETY: the keys of an encoder's properties are strings.
+    unsafe { properties.contains_ptr_key(std::ptr::from_ref(&*key).cast()) }
+}
+
+/// The compression properties of the encoder the writer uses for
+/// `settings` (the hardware one where there is one).
+fn encoder_properties(
+    settings: &EncodeSettings,
+) -> Option<CFRetained<objc2_core_foundation::CFDictionary>> {
+    use objc2_core_foundation::{CFBoolean, CFDictionary};
+    use objc2_core_media::{
+        kCMVideoCodecType_H264, kCMVideoCodecType_HEVC, kCMVideoCodecType_HEVCWithAlpha,
+    };
+
+    let codec = match settings.codec {
+        VideoCodec::H264 => kCMVideoCodecType_H264,
+        VideoCodec::Hevc if settings.has_alpha() => kCMVideoCodecType_HEVCWithAlpha,
+        VideoCodec::Hevc => kCMVideoCodecType_HEVC,
+        _ => return None,
+    };
+    // SAFETY: the key is a process-lifetime VideoToolbox constant.
+    let hardware = CFDictionary::from_slices(
+        &[unsafe { kVTVideoEncoderSpecification_EnableHardwareAcceleratedVideoEncoder }],
+        &[CFBoolean::new(true)],
+    );
+    let mut properties = std::ptr::null();
+    // SAFETY: a valid out pointer; the dictionary it gets is ours to release.
+    unsafe {
+        VTCopySupportedPropertyDictionaryForEncoder(
+            settings.width as i32,
+            settings.height as i32,
+            codec,
+            Some(hardware.as_opaque()),
+            std::ptr::null_mut(),
+            &mut properties,
+        );
+        NonNull::new(properties.cast_mut()).map(|properties| CFRetained::from_raw(properties))
+    }
+}
+
 /// The `outputSettings` dictionary of the video input.
-fn video_settings(settings: &EncodeSettings) -> Retained<NSDictionary<NSString, AnyObject>> {
+fn video_settings(
+    settings: &EncodeSettings,
+    rate: RateControl,
+) -> Retained<NSDictionary<NSString, AnyObject>> {
     // SAFETY: extern statics provided by AVFoundation / VideoToolbox.
     unsafe {
         let codec = match settings.codec {
@@ -771,7 +888,8 @@ fn video_settings(settings: &EncodeSettings) -> Retained<NSDictionary<NSString, 
             | VideoCodec::Animation
             | VideoCodec::Exr(_)
             | VideoCodec::Tiff(_)
-            | VideoCodec::Jpeg(_) => None,
+            | VideoCodec::Jpeg(_)
+            | VideoCodec::Targa { .. } => None,
         }
         .expect("AVFoundation codec type");
         let width = NSNumber::new_u32(settings.width);
@@ -828,10 +946,31 @@ fn video_settings(settings: &EncodeSettings) -> Retained<NSDictionary<NSString, 
         let compression;
         let hardware_on = NSNumber::new_bool(true);
         let encoder_spec;
+        let constant_key = NSString::from_str(CONSTANT_BIT_RATE_KEY);
+        let frame_rate = NSNumber::new_f64(settings.frame_rate.as_f64());
+        // No second with more bytes than the bit rate gives it.
+        let limits = settings.bit_rate.map(|rate| {
+            NSArray::from_retained_slice(&[NSNumber::new_u64(rate / 8), NSNumber::new_f64(1.0)])
+        });
         if matches!(settings.codec, VideoCodec::H264 | VideoCodec::Hevc) {
             let mut props: Vec<(&NSString, &AnyObject)> = Vec::new();
-            if let Some(bit_rate) = &bit_rate {
-                props.push((AVVideoAverageBitRateKey.unwrap(), any(&**bit_rate)));
+            match (&bit_rate, rate) {
+                (Some(bit_rate), RateControl::Constant) => {
+                    // The constant rate goes without the average, and with
+                    // the frame rate it is counted in.
+                    props.push((&*constant_key, any(&**bit_rate)));
+                    props.push((
+                        AVVideoExpectedSourceFrameRateKey.unwrap(),
+                        any(&*frame_rate),
+                    ));
+                }
+                (Some(bit_rate), _) => {
+                    props.push((AVVideoAverageBitRateKey.unwrap(), any(&**bit_rate)));
+                    if let (RateControl::Capped, Some(limits)) = (rate, &limits) {
+                        props.push((ns(kVTCompressionPropertyKey_DataRateLimits), any(&**limits)));
+                    }
+                }
+                (None, _) => {}
             }
             if let Some(quality) = &quality {
                 props.push((AVVideoQualityKey.unwrap(), any(&**quality)));
@@ -974,4 +1113,30 @@ pub fn default_movie_path(dir: &Path, name: &str, codec: VideoCodec) -> PathBuf 
         _ => "mov",
     };
     dir.join(format!("{name}.{ext}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::FrameRate;
+
+    /// The one codec that is written out here is what AVFoundation calls it. (Only the test
+    /// names Apple's own, which macOS has from 15 on.)
+    #[test]
+    fn prores_4444_xq_is_apples_name_for_it() {
+        // SAFETY: an extern static provided by AVFoundation.
+        let apples = unsafe { objc2_av_foundation::AVVideoCodecTypeAppleProRes4444XQ };
+        assert_eq!(prores_codec(ProResProfile::P4444Xq), apples);
+    }
+
+    /// What decides between CBR and its stand-ins is looked up by name: the
+    /// encoder has an average bit rate, and nothing of another name.
+    #[test]
+    fn encoder_properties_are_looked_up_by_name() {
+        let settings = EncodeSettings::new("a.mp4", VideoCodec::H264, 640, 360, FrameRate::FPS_30);
+        let properties = encoder_properties(&settings).expect("an H.264 encoder");
+        assert!(has_property(&properties, "AverageBitRate"));
+        assert!(has_property(&properties, "DataRateLimits"));
+        assert!(!has_property(&properties, "NoSuchProperty"));
+    }
 }

@@ -3,6 +3,7 @@
 pub use bae_catalog::*;
 
 pub mod mnemonics;
+pub mod shortcuts;
 
 /// Menu titles that read the same in Chinese (AE keeps them in English).
 pub const SAME_IN_CHINESE: &[&str] = &[

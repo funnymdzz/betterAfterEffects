@@ -18,6 +18,8 @@ failed=0
 ae=123 stack="" screen=""
 ae_pid() { echo "$ae"; }
 main_thread() { echo "$stack"; }
+quiet=0
+answers() { return "$quiet"; }
 ae_windows() { [[ -n "$screen" ]] && echo "$screen"; }
 nap() { :; }
 # expect NAME CODE TEXT: what `free` returns and has in its message.
@@ -39,6 +41,9 @@ expect "aectl's, with a saved project" 0 ""
 screen="open: Adobe After Effects 2026 - /work/film.aep *"
 expect "changes not saved" 6 "changes that are not saved"
 expect "changes not saved: the project" 6 "/work/film.aep *"
+screen="open: Adobe After Effects 2026 - /work/film.aep"
+quiet=1; expect "no stack, and no answer" 6 "does not answer"
+quiet=0; expect "no stack, but it answers" 0 ""
 screen="open: Adobe After Effects 2026 - film.aep
 dialog: After Effects | This file is damaged | OK"
 stack="+ 739 dvaui::ui::OS_Dialog::ModalLoop()  (in dvaui) + 148"

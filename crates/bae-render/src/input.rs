@@ -51,8 +51,11 @@ pub struct RenderComp {
     /// that are not drawn themselves but are referenced as track mattes.
     pub layers: Vec<RenderLayer>,
     /// The active camera (AE-CMP-423): 3D layers are seen through it. `None` =
-    /// AE's default comp camera ([`Camera::default_for`], AE-CMP-403).
+    /// the comp's default camera (AE-CMP-403).
     pub camera: Option<Camera>,
+    /// The default camera the comp keeps; `None` = AE's own for its size
+    /// ([`Camera::default_for`]).
+    pub default_camera: Option<Camera>,
     /// Enabled lights (data only for now: 3D layers render unlit, see
     /// [`crate::light`]).
     pub lights: Vec<Light>,
@@ -130,6 +133,7 @@ impl RenderComp {
             shutter: [180.0, -90.0],
             layers: Vec::new(),
             camera: None,
+            default_camera: None,
             lights: Vec::new(),
             motion_blur: None,
             working_space: bae_color::WorkingSpace::unmanaged(),
@@ -156,10 +160,16 @@ impl RenderComp {
         }
     }
 
-    /// The camera 3D layers are seen through: the active camera or AE's default
-    /// camera for this comp size.
+    /// The camera 3D layers are seen through: the active camera or the comp's
+    /// default camera.
     pub fn view_camera(&self) -> Camera {
-        self.camera
+        self.or_default(self.camera)
+    }
+
+    /// `camera`, or without one the comp's default camera.
+    fn or_default(&self, camera: Option<Camera>) -> Camera {
+        camera
+            .or(self.default_camera)
             .unwrap_or_else(|| Camera::default_for(self.width, self.height, self.pixel_aspect))
     }
 
@@ -167,11 +177,7 @@ impl RenderComp {
     /// has no samples).
     pub fn sample_camera(&self, k: usize) -> Camera {
         match &self.motion_blur {
-            Some(mb) => {
-                mb.cameras.get(k).copied().flatten().unwrap_or_else(|| {
-                    Camera::default_for(self.width, self.height, self.pixel_aspect)
-                })
-            }
+            Some(mb) => self.or_default(mb.cameras.get(k).copied().flatten()),
             None => self.view_camera(),
         }
     }
@@ -226,6 +232,7 @@ impl RenderComp {
             .any(|l| l.environment.is_some_and(|e| e.background.is_some()));
         if scene_used {
             hash_camera(&self.camera, h);
+            hash_camera(&self.default_camera, h);
             self.lights.len().hash(h);
             for l in &self.lights {
                 hash_light(l, h);
@@ -276,6 +283,7 @@ impl RenderComp {
                 path: layer.path.clone(),
                 time: layer.time,
             });
+            let from = out.len();
             match &layer.content {
                 LayerContent::Comp(nested) => nested.collect_dependencies(out),
                 // A proxy depends on the item it stands in for (its Use Proxy
@@ -292,12 +300,47 @@ impl RenderComp {
                     path: c.prim.clone(),
                     time: layer.time,
                 }),
-                _ => {}
+                LayerContent::None
+                | LayerContent::Solid { .. }
+                | LayerContent::Custom(_)
+                | LayerContent::Mesh(_) => {}
+            }
+            // (Footage and models say better themselves which time of the item it is.)
+            if let Some(source) = &layer.source
+                && !out[from..].iter().any(|d| d.path == source.path)
+            {
+                out.push(source.clone());
             }
             for (_, nested) in &layer.read_precomps {
                 nested.collect_dependencies(out);
             }
         }
+    }
+
+    /// The layers in the picture that lack styles ([`RenderLayer::styles_lack`]), as a frame says
+    /// it; the window is told as well ([`crate::effect::styles_lacked`]).
+    pub(crate) fn lacking_styles(&self) -> Vec<crate::effect::EffectFailure> {
+        fn look(comp: &RenderComp, out: &mut Vec<crate::effect::EffectFailure>) {
+            for layer in comp.layers.iter().filter(|l| l.active && l.visible) {
+                if layer.styles_lack {
+                    out.push(crate::effect::EffectFailure {
+                        effect: layer.path.as_str().to_owned(),
+                        message: crate::error::STYLES_NEED_A_CARD.to_owned(),
+                    });
+                }
+                if let LayerContent::Comp(nested) = &layer.content {
+                    look(nested, out);
+                }
+            }
+        }
+        let mut out = Vec::new();
+        if bae_gpu::software_card::is_old() {
+            look(self, &mut out);
+            if !out.is_empty() {
+                crate::effect::STYLES_LACK.store(true, std::sync::atomic::Ordering::Relaxed);
+            }
+        }
+        out
     }
 }
 
@@ -353,6 +396,13 @@ pub struct RenderLayer {
     pub time_scale: f64,
     /// What the layer draws.
     pub content: LayerContent,
+    /// What an effect that is set to the layer gets of one that draws nothing: a null's
+    /// solid (AE 26.2.1).
+    pub read_as: Option<Box<LayerContent>>,
+    /// The item of the project it shows, and at which of its times: a solid, footage of
+    /// any kind. Whatever the content makes of it, a change of the item changes the layer
+    /// ([`RenderComp::dependencies`]). `None` for a pre-comp and what has no source.
+    pub source: Option<Dependency>,
     /// Layer space → comp space (pixels). Combines anchor point, position, scale,
     /// rotation and the parent chain: `T(position) · R · S · T(-anchor)`.
     pub transform: DAffine2,
@@ -390,6 +440,9 @@ pub struct RenderLayer {
     /// depends only on the switches that could make it show
     /// ([`Dependency::INACTIVE`]), not on its content.
     pub inert: bool,
+    /// A layer that is only heard: whatever it says, no picture changes but that of an effect
+    /// that listens or asks about it.
+    pub sound: bool,
     /// A pre-comp that was left out, as nobody sees it: its comp is there without its layers
     /// ([`bae_anim::EvaluatedComp::unseen`]). Who needs its picture after all asks for the comp
     /// again ([`crate::graph::CompFrames::comp_beyond`]).
@@ -407,13 +460,14 @@ pub struct RenderLayer {
     /// It has effects, all switched off by its Effects switch: [`Self::effects`] is empty.
     /// (A collapsed pre-comp with an effect is drawn on its own whether that is on or not.)
     pub effects_off: bool,
-    /// The masks effects are limited to (Compositing Options > Masks), by
-    /// effect prim: an effect's result shows inside its mask, the layer as it
-    /// was before the effect outside. In [`Self::masks`] these masks have
-    /// mode None (AE does not mask the layer with them).
-    pub effect_masks: Vec<(PrimPath, RenderMask)>,
+    /// The effects that do not show in full (Compositing Options). In [`Self::masks`] the masks
+    /// they are limited to have mode None (AE does not mask the layer with them).
+    pub effect_limits: Vec<EffectLimit>,
     /// Photoshop styles applied in composition space before the matte and blend.
     pub layer_styles: Option<RenderEffect>,
+    /// Some of them are not in it, as this computer has no graphics card
+    /// ([`bae_gpu::software_card`]).
+    pub styles_lack: bool,
     /// 3D layer (AE-CMP-400): layer space → comp space as a 4×4 matrix (anchor,
     /// scale, X/Y/Z rotation, orientation, position, parents). The layer is a
     /// plane seen through [`RenderComp::camera`] and depth sorted with the
@@ -586,6 +640,8 @@ impl RenderLayer {
             in_point: Time::ZERO,
             out_point: Time::MAX,
             content,
+            read_as: None,
+            source: None,
             transform: DAffine2::IDENTITY,
             opacity: 1.0,
             blend_mode: BlendMode::Normal,
@@ -600,13 +656,15 @@ impl RenderLayer {
             visible: true,
             active: true,
             inert: false,
+            sound: false,
             unseen: false,
             adjustment: false,
             masks: Vec::new(),
             effects: Vec::new(),
             effects_off: false,
-            effect_masks: Vec::new(),
+            effect_limits: Vec::new(),
             layer_styles: None,
+            styles_lack: false,
             matrix_3d: None,
             world_3d: None,
             motion_samples: Arc::new([]),
@@ -615,6 +673,23 @@ impl RenderLayer {
             material: Material::default(),
             continuous: false,
             read_precomps: Vec::new(),
+        }
+    }
+
+    /// Leaves out the styles that are not drawn where there is no graphics card
+    /// ([`bae_model::layer_styles::without_a_card`]).
+    pub(crate) fn leave_styles_out(&mut self) {
+        let Some(styles) = &mut self.layer_styles else {
+            return;
+        };
+        let among = self.track_matte.is_some() || self.preserve_transparency;
+        let left = bae_model::layer_styles::without_a_card(|id| styles.param(id), among);
+        self.styles_lack = left.lacks;
+        match left.off {
+            Some(off) => (styles.params.iter_mut())
+                .filter(|(id, _)| off.contains(id))
+                .for_each(|(_, value)| *value = Value::Bool(false)),
+            None => self.layer_styles = None,
         }
     }
 
@@ -649,9 +724,12 @@ impl RenderLayer {
                 variant.hash(h);
             }
         }
-        for (effect, mask) in &self.effect_masks {
-            effect.hash(h);
-            mask.hash_into(h);
+        for limit in &self.effect_limits {
+            limit.effect.hash(h);
+            limit.opacity.to_bits().hash(h);
+            if let Some(mask) = &limit.mask {
+                mask.hash_into(h);
+            }
         }
         for (layer, nested) in &self.read_precomps {
             layer.hash(h);
@@ -872,6 +950,8 @@ pub struct VectorFootageRef {
     pub asset: PrimPath,
     /// The resolved file (`None` when missing; draws nothing).
     pub file: Option<PathBuf>,
+    /// The one of its layers that it is.
+    pub layer: Option<bae_model::art_layer::ArtLayer>,
     /// How its colors enter the buffers.
     pub color: Arc<FootageColor>,
 }
@@ -1193,10 +1273,15 @@ pub struct RenderMask {
 impl RenderMask {
     pub(crate) fn hash_into(&self, h: &mut impl Hasher) {
         self.path.hash(h);
-        hash_bezier(&self.shape, h);
         self.mode.hash(h);
         self.inverted.hash(h);
         self.opacity.to_bits().hash(h);
+        self.hash_shape_into(h);
+    }
+
+    /// Of what its coverage is made of.
+    pub(crate) fn hash_shape_into(&self, h: &mut impl Hasher) {
+        hash_bezier(&self.shape, h);
         self.feather.map(f32::to_bits).hash(h);
         self.expansion.to_bits().hash(h);
         self.linear_falloff.hash(h);
@@ -1205,6 +1290,17 @@ impl RenderMask {
             hash_bezier(p, h);
         }
     }
+}
+
+/// How much of an effect's result shows over what it got (Compositing Options).
+#[derive(Clone, Debug)]
+pub struct EffectLimit {
+    /// The `Effect` prim.
+    pub effect: PrimPath,
+    /// Masks: its result shows inside this one, the layer as it was before the effect outside.
+    pub mask: Option<RenderMask>,
+    /// Effect Opacity, 0 to 1.
+    pub opacity: f32,
 }
 
 /// An evaluated effect instance.

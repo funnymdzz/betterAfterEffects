@@ -70,6 +70,30 @@ fn text_in(
     Some(String::from_utf16_lossy(text))
 }
 
+/// What Adobe's programs share, for the user: `value` in `table` of `of` ("Common 26.0").
+/// (On macOS it is in the preferences `com.Adobe.Common 26.0`.)
+#[cfg(windows)]
+pub fn adobe_setting(of: &str, table: &str, value: &str) -> Option<String> {
+    user_text(&format!(r"Software\Adobe\{of}\{table}"), value)
+}
+
+#[cfg(target_os = "macos")]
+pub fn adobe_setting(of: &str, table: &str, value: &str) -> Option<String> {
+    use objc2::AnyThread as _;
+    use objc2_foundation::{NSString, NSUserDefaults};
+    let text = NSString::from_str;
+    let of = text(&format!("com.Adobe.{of}"));
+    let settings = NSUserDefaults::initWithSuiteName(NSUserDefaults::alloc(), Some(&of))?;
+    let table = settings.dictionaryForKey(&text(table))?;
+    let value = table.objectForKey(&text(value))?;
+    Some(value.downcast::<NSString>().ok()?.to_string())
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
+pub fn adobe_setting(_: &str, _: &str, _: &str) -> Option<String> {
+    None
+}
+
 /// The number `value` in the user's `key`.
 #[cfg(windows)]
 pub fn user_number(key: &str, value: &str) -> Option<u32> {

@@ -9,6 +9,8 @@ use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
+mod moments;
+pub(crate) mod moves;
 mod sound;
 use sound::Sound;
 
@@ -19,14 +21,28 @@ use bae_motion::query::{self, CompInfo};
 /// What the timeline reveals under a layer (AE U / UU / P S R T A).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Reveal {
-    /// U: properties with keyframes or expressions.
+    /// U: properties with keyframes.
+    Keyframed,
+    /// Animation ▸ Reveal Properties with Animation: keyframes or expressions.
     Animated,
-    /// UU: properties whose value differs from the default.
+    /// UU: properties with keyframes, an expression or another value than a
+    /// new layer, mask or effect has.
     Modified,
-    /// P, S, R, T, A (Shift adds): exactly these layer attributes.
+    /// P, S, R, T, A, E, M, L … (Shift adds): what these keys ask for.
     Attrs(Vec<String>),
-    /// Exactly these properties (Reveal Expression Errors).
+    /// Exactly these properties; without an attribute, an effect as a whole.
     Props(Vec<(PrimPath, String)>),
+    /// The same, below every group they are in (SS).
+    Grouped(Vec<(PrimPath, String)>),
+}
+
+/// The last reveal key: pressed again at once it asks for something else (UU).
+#[derive(Clone, Debug)]
+pub(crate) struct Pressed {
+    pub at: Instant,
+    pub what: String,
+    /// With Shift.
+    pub add: bool,
 }
 
 /// Digits typed on the numeric keypad in quick succession pick layer 1–999
@@ -148,6 +164,13 @@ pub struct Playback {
     options: Option<Box<PreviewOptions>>,
 }
 
+/// How a preview plays ([`Session::run`]).
+#[derive(Clone, Debug)]
+pub(crate) struct Run {
+    shortcut: PreviewShortcut,
+    options: PreviewOptions,
+}
+
 /// Longest the clock waits for playback's first frame (a cold start).
 const PREROLL_MAX: Duration = Duration::from_millis(250);
 
@@ -237,25 +260,37 @@ pub enum PreviewRange {
 }
 
 impl PreviewRange {
-    pub(crate) fn bounds(self, info: &CompInfo, now: Time) -> TimeRange {
-        let wa = info.work_area;
+    /// What is played of something `duration` long, in frames of `frame`, at the current time
+    /// `now`. `wa`: a comp's work area, or what is between the in and out point of footage;
+    /// `from_current`: it plays from `now` on.
+    pub(crate) fn within(
+        self,
+        wa: TimeRange,
+        (duration, frame): (Time, Time),
+        now: Time,
+        from_current: bool,
+    ) -> TimeRange {
         match self {
             PreviewRange::WorkArea => wa,
-            // The work area, grown to take in the current time (AE).
+            // The work area, grown to take in the current time; from a time after it on, all
+            // that is left is played (AE 26.2.1).
             PreviewRange::WorkAreaExtended => {
-                let end = (info.duration).max(info.frame_duration());
+                let end = duration.max(frame);
                 let start = wa.start.min(now);
                 let stop = if now >= wa.end {
-                    (now + info.frame_duration()).min(end)
+                    if from_current {
+                        end
+                    } else {
+                        (now + frame).min(end)
+                    }
                 } else {
                     wa.end
                 };
                 TimeRange::new(start, stop)
             }
-            PreviewRange::EntireDuration => TimeRange::new(Time::ZERO, info.duration),
+            PreviewRange::EntireDuration => TimeRange::new(Time::ZERO, duration),
             PreviewRange::Before(n) => {
-                let frame = info.frame_duration();
-                let end = (now + frame).min(info.duration.max(frame));
+                let end = (now + frame).min(duration.max(frame));
                 let start = Time((end.0 - frame.0 * i64::from(n.max(1))).max(0));
                 TimeRange::new(start, end)
             }
@@ -322,13 +357,14 @@ pub(crate) struct CachePass {
 }
 
 impl CachePass {
+    /// From the frame it plays from (Play From) to the end of the range, then what is before
+    /// that frame (AE 26.2.1).
     fn new(pb: &Playback, options: &PreviewOptions) -> Self {
-        let first = if options.cache_from_current && pb.range.contains(pb.before) {
-            pb.rate.time_to_frame(pb.before)
-        } else {
-            pb.rate.time_to_frame(pb.range.start)
-        };
         let base = pb.rate.time_to_frame(pb.range.start);
+        let first = match pb.range.contains(pb.rate.frame_to_time(pb.start)) {
+            true => pb.start,
+            false => base,
+        };
         let step = i64::from(options.skip) + 1;
         let first = first - (first - base).rem_euclid(step);
         let count = pb.rate.time_to_frame(Time(pb.range.end.0 - 1)) - base + 1;
@@ -365,13 +401,14 @@ impl Default for PreviewProfiles {
     }
 }
 
-/// Settings applied when this shortcut starts a preview.
+/// Settings applied when this shortcut starts a preview. (A layout saved by another version
+/// may have more of them, or fewer.)
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct PreviewOptions {
     pub video: bool,
     pub audio: bool,
     pub cache_before: bool,
-    pub cache_from_current: bool,
     pub play_cached: bool,
     pub fullscreen: bool,
     pub repeat: bool,
@@ -387,6 +424,25 @@ pub struct PreviewOptions {
     pub resolution: Option<u32>,
     /// On stop, the current time moves to the last frame played.
     pub move_time: bool,
+    /// Always false, and only written: without it BAE 0.2.8 and older lose all of the preview
+    /// settings. (They could cache from the current time and play from the start.)
+    #[serde(skip_deserializing)]
+    pub(crate) cache_from_current: bool,
+}
+
+impl PreviewOptions {
+    /// What of `info` they play at the current time `now`.
+    pub(crate) fn range_of(&self, info: &CompInfo, now: Time) -> TimeRange {
+        let lengths = (info.duration, info.frame_duration());
+        (self.range).within(info.work_area, lengths, now, self.from_current)
+    }
+
+    /// Where playing `range` begins: at the current time `now`, if it is in there and not in the
+    /// last frame, else at the start.
+    pub(crate) fn start(&self, range: TimeRange, frame: Time, now: Time) -> Time {
+        let there = self.from_current && range.contains(now) && now + frame < range.end;
+        if there { now } else { range.start }
+    }
 }
 
 impl Default for PreviewOptions {
@@ -395,7 +451,6 @@ impl Default for PreviewOptions {
             video: true,
             audio: true,
             cache_before: false,
-            cache_from_current: false,
             play_cached: true,
             fullscreen: false,
             repeat: true,
@@ -405,6 +460,7 @@ impl Default for PreviewOptions {
             skip: 0,
             resolution: None,
             move_time: true,
+            cache_from_current: false,
         }
     }
 }
@@ -547,8 +603,9 @@ pub enum Pending {
         parents: Vec<PrimPath>,
         before: Vec<PrimPath>,
     },
-    /// Select the project items a command adds: those not in `before`.
-    NewItems { before: Vec<PrimPath> },
+    /// Select the project items a command adds: those not in `before`. `rename`: the one that
+    /// comes is shown with its name ready to be typed over.
+    NewItems { before: Vec<PrimPath>, rename: bool },
     /// Keep these keys selected although they do not exist yet: the selection
     /// already names where a queued command (a keyframe drag) puts them, and
     /// panels drawn before it runs must not drop them (#551).
@@ -590,7 +647,7 @@ pub struct Session {
     /// The comp active before it (AE's Switch Between Current and Last
     /// Accessed Composition, Shift+Esc).
     pub(crate) last_comp: Option<PrimPath>,
-    /// Comps opened in the timeline (tabs), in opening order.
+    /// Comps opened in the timeline (tabs), in opening order or as they were dragged.
     pub open_comps: Vec<PrimPath>,
     /// The Composition Navigator's path: the active comp and the comps it was
     /// opened through (double-clicking pre-comp layers), the containing comp
@@ -599,14 +656,19 @@ pub struct Session {
     pub(crate) mini_flow_options: crate::timeline::navigation::FlowOptions,
     pub(crate) mini_flow: Option<crate::timeline::navigation::MiniFlow>,
     times: HashMap<PrimPath, Time>,
+    moments: moments::Moments,
+    moves: moves::Moves,
     pub selected_layers: Vec<PrimPath>,
     pub selected_keys: Vec<KeyRef>,
     /// Properties selected in the timeline outline (`path`, `attr`).
     pub selected_props: Vec<(PrimPath, String)>,
     /// Per layer: outline rows hidden with Alt/Opt+Shift-click (group ids,
-    /// [`hidden_prop_key`] for properties) until the layer is twirled or a
-    /// reveal key is pressed.
+    /// [`hidden_prop_key`] for properties) or, in a layer twirled open, with
+    /// Shift+P …, until the layer is twirled or a reveal key is pressed.
     pub(crate) hidden_rows: HashMap<PrimPath, HashSet<String>>,
+    /// What a layer's list has besides what the keys asked for, and the list it is with: the
+    /// rest of the groups in it that were closed and opened with their arrow (AE).
+    pub(crate) besides: HashMap<PrimPath, (Reveal, Vec<(PrimPath, String)>)>,
     /// The Essential Graphics panel's primary comp (none chosen: the active
     /// comp).
     pub essential_comp: Option<PrimPath>,
@@ -678,6 +740,8 @@ pub struct Session {
     opening_audio: bool,
     audio_clock: bool,
     mute_slow_preview: bool,
+    /// Nobody sees BAE's windows ([`Session::set_window_seen`]).
+    unwatched: bool,
     last_scrub: Option<Time>,
     /// The composition, the edit and the scan of the footage it was made of.
     mix_revision: Option<(PrimPath, u64, u64)>,
@@ -729,6 +793,9 @@ pub struct Session {
     /// Animation ▸ Browse Presets…: the Effects & Presets panel shows
     /// * Animation Presets next frame (AE opens them in Bridge).
     pub(crate) browse_presets: bool,
+    /// What was dropped on Effects & Presets, for Save Animation Preset (the
+    /// selection otherwise).
+    pub(crate) preset_to_save: Option<crate::presets::save::ToSave>,
     /// Text the Project panel's search takes next frame (Find Missing Footage).
     pub(crate) project_search: Option<String>,
     /// File ▸ Interpret Footage ▸ Remember Interpretation: `footage.interpret`
@@ -738,10 +805,21 @@ pub struct Session {
     /// stage revision, cached spans.
     pub(crate) cached_preview: Option<(PrimPath, u64, Vec<TimeRange>)>,
     pub reveal: HashMap<PrimPath, Reveal>,
+    /// The properties whose expression text the Timeline shows (AE keeps it
+    /// under an arrow of the property, closed until asked for).
+    pub(crate) open_expressions: HashSet<(PrimPath, String)>,
     /// The project revision and selection sizes [`Session::sync`] last
     /// checked the selections against (each panel syncs every frame).
     validated: Option<(u64, [usize; 7])>,
-    pub(crate) reveal_style_groups: Vec<String>,
+    /// Layers and groups in them the Timeline twirls open next frame.
+    pub(crate) open_groups: Vec<String>,
+    /// Layers a key has closed (U, P … a second time), and groups it lists closed
+    /// (E's effects): the Timeline twirls them closed next frame, also those that
+    /// were open before it (AE).
+    pub(crate) close_groups: Vec<String>,
+    /// The layers twirled open in the Timeline that show all they have, not what
+    /// a key asked for (told by the panel).
+    pub(crate) twirled: Arc<HashSet<PrimPath>>,
     pub scrub: Option<Scrub>,
     /// The layers being dragged in a viewer, by the viewers drawn in this UI
     /// pass ([`Session::animate_peers`] empties it before).
@@ -782,17 +860,7 @@ pub struct Session {
     /// Names of items commands are about to create (path, name), so default
     /// names given in the same frame stay unique.
     reserved: Vec<(PrimPath, String)>,
-    /// When U was last pressed (UU detection).
-    pub(crate) last_u: Option<Instant>,
-    /// When L was last pressed to reveal the audio waveform on a second press.
-    pub(crate) last_l: Option<Instant>,
-    /// When M was last pressed (MM: every mask property).
-    pub(crate) last_m: Option<Instant>,
-    /// When E was last pressed (EE: the expressions).
-    pub(crate) last_e: Option<Instant>,
-    pub(crate) last_f: Option<Instant>,
-    /// When S was last pressed (SS: only the selected properties).
-    pub(crate) last_s: Option<Instant>,
+    pub(crate) last_reveal: Option<Pressed>,
     /// A layer number being typed on the numeric keypad.
     pub(crate) layer_number: Option<LayerNumber>,
     /// Motion Sketch armed (Start Capture): the next drag in the Composition
@@ -874,6 +942,7 @@ impl Session {
             opening_audio,
             no_sound_said,
             mute_slow_preview,
+            unwatched,
             // How the user works, whichever project is open.
             preview,
             mini_flow_options,
@@ -892,6 +961,7 @@ impl Session {
             text_format_clipboard,
             artwork,
             // Counted on: a viewer compares them with those it saw last.
+            moves,
             project,
             purge,
             snapshot_purge,
@@ -917,10 +987,12 @@ impl Session {
             comp_flow: _,
             mini_flow: _,
             times: _,
+            moments: _,
             selected_layers: _,
             selected_keys: _,
             selected_props: _,
             hidden_rows: _,
+            besides: _,
             essential_comp: _,
             vertex_path: _,
             viewer_pins: _,
@@ -959,11 +1031,15 @@ impl Session {
             rename_item: _,
             reveal_in_project: _,
             browse_presets: _,
+            preset_to_save: _,
             project_search: _,
             cached_preview: _,
             reveal: _,
+            open_expressions: _,
             validated: _,
-            reveal_style_groups: _,
+            open_groups: _,
+            close_groups: _,
+            twirled: _,
             scrub: _,
             moving_layers: _,
             remote_drags: _,
@@ -976,12 +1052,7 @@ impl Session {
             pending: _,
             queue_comps: _,
             reserved: _,
-            last_u: _,
-            last_l: _,
-            last_m: _,
-            last_e: _,
-            last_f: _,
-            last_s: _,
+            last_reveal: _,
             layer_number: _,
             motion_sketch: _,
             info: _,
@@ -1010,6 +1081,7 @@ impl Session {
             opening_audio,
             no_sound_said,
             mute_slow_preview,
+            unwatched,
             preview,
             mini_flow_options,
             last_effect,
@@ -1029,6 +1101,7 @@ impl Session {
             view_options: view_options.for_another_project(),
             artwork: artwork.for_another_project(copied_here),
             project: project + 1,
+            moves: moves.for_another_project(),
             ..Session::default()
         }
     }
@@ -1065,6 +1138,18 @@ impl SharedSession {
         };
         shared.lock().output_devices = Arc::new(devices);
         let mut config = shared.lock().output_config.clone();
+        // One that does not follow the default device by itself, and is that still.
+        let named = {
+            let s = shared.lock();
+            let output = s.output.as_ref().filter(|output| !output.device_lost());
+            output.and_then(|output| output.by_name().cloned())
+        };
+        if config.device_id == "system_default"
+            && named.is_some_and(|device| bae_media::playback::is_default(&device))
+        {
+            shared.lock().opening_audio = false;
+            return Ok(());
+        }
         drop(shared);
         loop {
             let device = bae_media::playback::AudioOutput::open_with(&config);
@@ -1083,7 +1168,12 @@ impl SharedSession {
                     output.set_gain(10.0_f32.powf(s.master_db / 20.0));
                     let previous = s.output.replace(output);
                     s.mix_revision = None;
+                    if let Some(pb) = &mut s.playback {
+                        // (What it says of the sound is of the other device.)
+                        pb.sound = None;
+                    }
                     s.retry_audio_after = None;
+                    s.no_sound_said = false;
                     drop(s);
                     drop(previous);
                     Ok(())
@@ -1147,7 +1237,8 @@ impl SharedSession {
     }
 
     /// Opens the output device on its own thread (OS negotiation may block). It
-    /// needs no GPU. Does nothing while a device is open or opening.
+    /// needs no GPU. Does nothing while a device is open or opening, unless the sound may
+    /// have to go to another one ([`plays_on`]).
     pub(crate) fn start_audio(&self) {
         self.start_audio_for(None);
     }
@@ -1157,11 +1248,7 @@ impl SharedSession {
     fn start_audio_for(&self, heard: Option<bae_ui::Actions>) {
         {
             let mut s = self.lock();
-            if s.opening_audio
-                || s.output
-                    .as_ref()
-                    .is_some_and(|output| !output.device_lost())
-            {
+            if s.opening_audio || s.output.as_ref().is_some_and(plays_on) {
                 return;
             }
             s.opening_audio = true;
@@ -1198,7 +1285,10 @@ impl SharedSession {
     pub(crate) fn retry_audio_for(&self, cx: &bae_ui::PanelContext<'_>, info: &CompInfo) {
         let silent = {
             let s = self.lock();
-            s.is_playing() || s.no_sound_said || s.output.is_some() || !s.preview_options().audio
+            s.is_playing()
+                || s.no_sound_said
+                || s.output.as_ref().is_some_and(plays_on)
+                || !s.preview_options().audio
         };
         let heard = cx.resources.get::<bae_ui::Actions>().filter(|_| !silent);
         let files = crate::footage_status::found(cx.resources);
@@ -1222,16 +1312,39 @@ impl SharedSession {
             match s.retry_audio_after {
                 Some(at) => Instant::now() >= at,
                 // Never opened or lost: open it now rather than wait for a failure.
-                None => s
-                    .output
-                    .as_ref()
-                    .is_none_or(bae_media::playback::AudioOutput::device_lost),
+                None => !s.output.as_ref().is_some_and(plays_on),
             }
         };
         if needed {
             self.start_audio_for(heard);
         }
     }
+
+    /// Every frame: the device of a preview that plays went away (a headset switched off or
+    /// taken by a phone, another one plugged in). It is opened again, and the sound comes back by itself.
+    pub fn keep_sound(&self) {
+        let gone = {
+            let s = self.lock();
+            let lost = |output: &bae_media::playback::AudioOutput| {
+                output.watch();
+                output.device_lost()
+            };
+            // (Without any device there is nothing to try every two seconds.)
+            s.is_playing()
+                && s.output
+                    .as_ref()
+                    .map_or(!s.output_devices.outputs.is_empty(), lost)
+        };
+        if gone {
+            self.retry_audio();
+        }
+    }
+}
+
+/// Whether the sound goes where it should: the device is there, and is the default one if that
+/// was asked for (one opened by its name does not follow it: looked at each time).
+fn plays_on(output: &bae_media::playback::AudioOutput) -> bool {
+    !output.device_lost() && output.by_name().is_none()
 }
 
 /// Module setup already started the device. As the first warm-up task this
@@ -1267,6 +1380,14 @@ impl Session {
             || !self.expression_clipboard.is_empty()
     }
 
+    /// Its text is shown and focused; [`crate::reveal::edit_expression`] opens
+    /// the Timeline down to it as well.
+    pub(crate) fn edit_expression(&mut self, path: &PrimPath, attr: &str) {
+        let property = (path.clone(), attr.to_owned());
+        self.open_expressions.insert(property.clone());
+        self.focus_expression = Some((property.0, property.1, Instant::now()));
+    }
+
     /// Puts expressions on the clipboard; the other clipboards empty, so Paste
     /// pastes them (the last copy wins).
     pub(crate) fn set_expression_clipboard(&mut self, clip: Vec<crate::expr::CopiedExpression>) {
@@ -1282,6 +1403,16 @@ impl Session {
     pub(crate) fn copied_items(&mut self, items: Vec<bae_motion::items::CopiedItem>) {
         self.set_expression_clipboard(Vec::new());
         self.item_clipboard = items;
+    }
+
+    /// Edit ▸ Deselect All, and a click on an empty place: the layers and all
+    /// that is selected in them. Selected Project items stay.
+    pub(crate) fn deselect_all(&mut self) {
+        self.selected_layers.clear();
+        self.selected_keys.clear();
+        self.selected_props.clear();
+        self.selected_groups.clear();
+        self.selected_effects.clear();
     }
 
     /// Select effects the way AE does from Effect Controls, the Flowchart or
@@ -1305,6 +1436,16 @@ impl Session {
         self.selected_keys.clear();
         self.selected_props.clear();
         self.selected_effects = effects;
+    }
+
+    /// What a control in the header of `effect` acts on: every selected effect when it is
+    /// one of them (AE), else it alone.
+    pub(crate) fn with_selected(&self, effect: &PrimPath) -> Vec<PrimPath> {
+        if self.selected_effects.contains(effect) {
+            self.selected_effects.clone()
+        } else {
+            vec![effect.clone()]
+        }
     }
 
     /// A click on an effect in Effect Controls or the Timeline, as AE 26.2
@@ -1556,7 +1697,7 @@ impl Session {
 
     fn update_time(&mut self, info: &CompInfo, t: Time) -> Time {
         let at = info.playhead_time(t);
-        self.times.insert(info.path.clone(), at);
+        self.put_time(&info.path, at);
         at
     }
 
@@ -1597,17 +1738,47 @@ impl Session {
         self.open_comp(comp);
     }
 
-    /// Close a timeline tab.
+    /// The timeline tab of `comp` goes before the one that is at `to` now (behind the last
+    /// one: their number). It is in front, as after a click on it (AE).
+    pub fn move_comp_tab(&mut self, comp: &PrimPath, to: usize) {
+        let Some(from) = self.open_comps.iter().position(|c| c == comp) else {
+            return;
+        };
+        let to = if to > from { to - 1 } else { to };
+        let comp = self.open_comps.remove(from);
+        self.open_comps
+            .insert(to.min(self.open_comps.len()), comp.clone());
+        self.open_comp(&comp);
+    }
+
+    /// Close a timeline tab. The one that takes its place comes to the front, else the one
+    /// before it (AE).
     pub fn close_comp(&mut self, comp: &PrimPath) {
+        let at = self.open_comps.iter().position(|c| c == comp);
         self.open_comps.retain(|c| c != comp);
         if self.active_comp.as_ref() == Some(comp) {
             self.mini_flow = None;
-            self.active_comp = self.open_comps.last().cloned();
+            let next = at.and_then(|at| self.open_comps.get(at));
+            self.active_comp = next.or(self.open_comps.last()).cloned();
             self.selected_layers.clear();
             self.selected_keys.clear();
             self.selected_props.clear();
             self.stop();
         }
+    }
+
+    /// File ▸ Close with the Timeline or the Composition panel in front (AE): the comp shown
+    /// there closes, with `every` all of them. `false` when none is open: then it is the
+    /// panel itself that closes.
+    pub fn close_shown_comp(&mut self, every: bool) -> bool {
+        let Some(shown) = self.active_comp.clone() else {
+            return false;
+        };
+        if every {
+            self.open_comps.clear();
+        }
+        self.close_comp(&shown);
+        true
     }
 
     /// Select something once a command has created it.
@@ -1631,6 +1802,8 @@ impl Session {
     /// Drop references to prims that no longer exist and resolve pending items.
     /// Called once per frame by the panels (cheap).
     pub fn sync(&mut self, stage: &Stage) {
+        self.follow_items(stage);
+        self.follow_moved(stage);
         if let Some((revision, at)) = self.key_preview.as_ref().and_then(|k| k.committed)
             && (stage.revision() != revision || at.elapsed() > Duration::from_millis(500))
         {
@@ -1651,6 +1824,10 @@ impl Session {
                     .collect();
                 if let Some(first) = added.first() {
                     self.open_comp(first);
+                    // (AE 26.2.1: the comp in the Project panel, all that is in it here.)
+                    self.selected_items.clone_from(&added);
+                    self.selected_layers = query::comp_layers(stage, first);
+                    self.selected_keys.clear();
                     self.timeline_front = !*queue;
                     if *queue {
                         self.queue_comps.extend(added);
@@ -1660,13 +1837,17 @@ impl Session {
                 }
                 continue;
             }
-            if let Pending::NewItems { before } = &what {
+            if let Pending::NewItems { before, rename } = &what {
                 let mut added = bae_motion::items::items(stage);
                 added.retain(|i| !before.contains(i));
                 // (Not what is in an added folder.)
                 let all = added.clone();
                 added.retain(|i| !i.ancestors().any(|a| a != *i && all.contains(&a)));
                 if !added.is_empty() {
+                    if *rename {
+                        self.rename_item = added.first().cloned();
+                        self.reveal_in_project.clone_from(&self.rename_item);
+                    }
                     self.selected_items = added;
                 } else if age < PENDING_FRAMES {
                     self.pending.push((what, age + 1));
@@ -1846,6 +2027,15 @@ impl Session {
         {
             return;
         }
+        // A comp that got shorter is at its last frame, not after it (AE 26.2.1).
+        for comp in &self.open_comps {
+            if let Some(at) = self.times.get_mut(comp)
+                && let Some(info) = query::comp_info(stage, comp)
+                && *at >= info.duration
+            {
+                *at = info.playhead_time(info.duration);
+            }
+        }
         self.selected_layers
             .retain(|l| stage.has_prim(l) && !query::is_locked(stage, l));
         self.selected_items.retain(|l| stage.has_prim(l));
@@ -1868,6 +2058,7 @@ impl Session {
             })
             .collect();
         self.reveal.retain(|l, _| stage.has_prim(l));
+        self.open_expressions.retain(|(p, _)| stage.has_prim(p));
         self.selected_props
             .retain(|(p, _)| stage.has_prim(p) && query::locked_layer_of(stage, p).is_none());
         self.graph_set.retain(|(p, _)| stage.has_prim(p));
@@ -1924,7 +2115,6 @@ impl Session {
             } else if range_changed
                 || old.skip != options.skip
                 || old.resolution != options.resolution
-                || old.cache_from_current != options.cache_from_current
             {
                 pb.caching = Some(CachePass::new(pb, &options));
             }
@@ -1974,6 +2164,29 @@ impl Session {
         self.playback.is_some()
     }
 
+    /// How the preview that plays does it, to go on with it later ([`Self::play_on`]).
+    pub(crate) fn run(&self) -> Option<Run> {
+        let shortcut = self.playback.as_ref()?.shortcut;
+        let options = self.preview_options().clone();
+        Some(Run { shortcut, options })
+    }
+
+    /// Plays from the current time as `run` did, unless something plays.
+    pub(crate) fn play_on(&mut self, cx: &bae_ui::PanelContext<'_>, info: &CompInfo, run: Run) {
+        if self.is_playing() {
+            return;
+        }
+        let selected = std::mem::replace(&mut self.preview.selected, run.shortcut);
+        self.next_options = Some(PreviewOptions {
+            from_current: true,
+            cache_before: false,
+            ..run.options
+        });
+        self.preview(cx, info);
+        self.next_options = None;
+        self.preview.selected = selected;
+    }
+
     /// While playing: up to which frame, counted from the first and across
     /// loops, the pictures have reached the window.
     pub fn preview_pictures(&self) -> Option<u64> {
@@ -1994,7 +2207,7 @@ impl Session {
 
     /// The range Preview ▸ Range plays for the current time `now`.
     pub fn preview_range(&self, info: &CompInfo, now: Time) -> TimeRange {
-        self.preview_options().range.bounds(info, now)
+        self.preview_options().range_of(info, now)
     }
 
     /// Where playback of `info` would start and the range it plays (Preview
@@ -2003,14 +2216,7 @@ impl Session {
     pub fn play_start(&self, info: &CompInfo) -> (Time, TimeRange) {
         let now = self.time(&info.path);
         let range = self.preview_range(info, now);
-        let from = if self.preview_options().from_current
-            && range.contains(now)
-            && now + info.frame_duration() < range.end
-        {
-            now
-        } else {
-            range.start
-        };
+        let from = (self.preview_options()).start(range, info.frame_duration(), now);
         (from, range)
     }
 
@@ -2026,7 +2232,7 @@ impl Session {
             .max(1e-3);
         let options = self.next_options.take().map(Box::new);
         let started = Instant::now();
-        self.times.insert(info.path.clone(), from);
+        self.put_time(&info.path, from);
         let frame = info.frame_rate.time_to_frame(from);
         self.playback = Some(Playback {
             shortcut: self.preview.selected,
@@ -2237,14 +2443,14 @@ impl Session {
         self.audio_clock = false;
     }
 
-    /// Play `asset`'s own sound from `from` over `0..duration` (the Footage
+    /// Play `asset`'s own sound from `from` over `range` (the Footage
     /// panel's preview). The composition's mix is prepared again when it plays.
     pub(crate) fn sound_footage(
         &mut self,
         cx: &bae_ui::PanelContext<'_>,
         asset: &PrimPath,
         from: Time,
-        duration: Time,
+        range: TimeRange,
         repeat: bool,
     ) {
         let Some(output) = &self.output else {
@@ -2265,7 +2471,7 @@ impl Session {
         }
         output.set_muted(false);
         output.prepare(mix);
-        output.seek(from, TimeRange::new(Time::ZERO, duration), repeat);
+        output.seek(from, range, repeat);
         self.footage_sound = true;
     }
 
@@ -2360,7 +2566,7 @@ impl Session {
         let range = pb.range;
         let at = pb.rate.frame_to_time(pb.start);
         let at = if range.contains(at) { at } else { range.start };
-        self.times.insert(info.path.clone(), at);
+        self.put_time(&info.path, at);
         self.restart_clock(at);
         self.audio_clock = self.sound_clocks(info) && self.cue_sound(Duration::ZERO);
     }
@@ -2368,6 +2574,7 @@ impl Session {
     /// Edits to the work area or frame rate take effect without restarting the
     /// UI clock on unrelated project changes.
     pub fn sync_playback(&mut self, stage: &Stage) {
+        self.follow_items(stage);
         let Some(pb) = self.playback.as_mut() else {
             return;
         };
@@ -2427,6 +2634,22 @@ impl Session {
         }
     }
 
+    /// Whether anybody sees BAE's windows: minimized, or behind those of another program,
+    /// they are not drawn. Playback goes on all the same, as in AE, by the clock alone: no
+    /// picture comes to the screen it could wait for.
+    pub fn set_window_seen(&mut self, seen: bool) {
+        if std::mem::replace(&mut self.unwatched, !seen) != seen {
+            return;
+        }
+        let Some(pb) = self.playback.as_mut().filter(|_| seen) else {
+            return;
+        };
+        // From here on every picture is shown again. Those nobody saw are no drops.
+        let stats = &mut self.playback_stats;
+        stats.next_source = stats.next_source.max(pb.ordinal);
+        (stats.sample, stats.frames) = (Some(Instant::now()), 0);
+    }
+
     pub fn playback_deadline(&self) -> Option<Instant> {
         self.playback
             .as_ref()
@@ -2445,7 +2668,10 @@ impl Session {
     /// the device played the range to its end.
     fn follow_sound(&mut self, now: Instant) -> bool {
         let repeat = self.preview_options().repeat;
-        let (Some(output), Some(pb)) = (&self.output, self.playback.as_mut()) else {
+        // One that went away says it is at the end: the clock goes on without it, until
+        // [`SharedSession::keep_sound`] has another one.
+        let output = self.output.as_ref().filter(|o| !o.device_lost());
+        let (Some(output), Some(pb)) = (output, self.playback.as_mut()) else {
             return false;
         };
         let clock = pb.clock(now);
@@ -2499,7 +2725,7 @@ impl Session {
         }
         pb.unseen += 1;
         // A viewer draws the comp after each tick, if one shows it.
-        let each_picture = video && skip == 0 && pb.unseen <= UNSEEN_MAX;
+        let each_picture = video && skip == 0 && pb.unseen <= UNSEEN_MAX && !self.unwatched;
         let frozen = pb.frozen.is_some();
         let finished = self.audio_clock && !frozen && self.follow_sound(now);
         let Some(pb) = self.playback.as_mut() else {
@@ -2574,8 +2800,9 @@ impl Session {
         // Skip: only every (skip + 1)th frame is shown.
         let step = i64::from(skip) + 1;
         let shown = pb.frame - (pb.frame - pb.start).rem_euclid(step);
-        self.times
-            .insert(pb.comp.clone(), pb.rate.frame_to_time(shown.max(first)));
+        let at = pb.rate.frame_to_time(shown.max(first));
+        self.times.insert(pb.comp.clone(), at);
+        self.moments.moved(&pb.comp, at);
         if ended {
             stats.dropped += (previous_ordinal + until_end).saturating_sub(stats.next_source);
             self.stop();
@@ -2683,6 +2910,71 @@ mod tests {
         }
     }
 
+    /// Numpad 0 with Play From: Current Time draws from there to the end of the range, then
+    /// what is before (AE 26.2.1, with Cache Before Playback or without).
+    #[test]
+    fn a_preview_is_cached_from_where_it_plays_from() {
+        let mut info = info();
+        let mut s = Session::default();
+        s.preview.selected = PreviewShortcut::Numpad;
+        let pass = |s: &mut Session, info: &CompInfo| {
+            s.stop();
+            s.set_time(info, info.frame_rate.frame_to_time(45));
+            s.play(info);
+            let pass = CachePass::new(s.playback.as_ref().unwrap(), s.preview_options());
+            assert_eq!(pass.next, pass.first);
+            pass
+        };
+        // By default it plays from the start of the range.
+        assert_eq!(pass(&mut s, &info).first, 0);
+        let numpad = PreviewShortcut::Numpad as usize;
+        s.preview.profiles[numpad].from_current = true;
+        let all = pass(&mut s, &info);
+        assert_eq!((all.first, all.base, all.frames), (45, 0, 60));
+        let order = [45, 59, 60, 104].map(|cursor| all.frame(cursor));
+        assert_eq!(order, [45, 59, 0, 44]);
+        // Of every second frame the one before it.
+        s.preview.profiles[numpad].skip = 1;
+        assert_eq!(pass(&mut s, &info).first, 44);
+        s.preview.profiles[numpad].skip = 0;
+        // Beside the range it plays, and draws, from the start.
+        info.work_area = TimeRange::new(Time::from_seconds(0.5), Time::from_seconds(1.0));
+        assert_eq!(pass(&mut s, &info).first, 15);
+    }
+
+    /// A layout of 0.2.8 may have "Cache From Current Time" on, which AE does not have; one of
+    /// another version may lack something. 0.2.8 itself has to find all it knows.
+    #[test]
+    fn preview_options_go_between_versions() {
+        let mut saved = PreviewProfiles::default();
+        saved.profiles[1].from_current = true;
+        saved.profiles[1].skip = 2;
+        let mut state = serde_json::to_value(&saved).unwrap();
+        let numpad = state["profiles"][1].as_object_mut().unwrap();
+        for needed in [
+            "video",
+            "audio",
+            "cache_before",
+            "cache_from_current",
+            "play_cached",
+            "fullscreen",
+            "repeat",
+            "range",
+            "from_current",
+            "fps",
+            "skip",
+            "resolution",
+            "move_time",
+        ] {
+            assert!(numpad.contains_key(needed), "{needed}");
+        }
+        let was = numpad.insert("cache_from_current".into(), true.into());
+        assert_eq!(was, Some(false.into()));
+        numpad.remove("fullscreen").unwrap();
+        let read: PreviewProfiles = serde_json::from_value(state).unwrap();
+        assert_eq!(read.profiles, saved.profiles);
+    }
+
     #[test]
     fn preview_range_play_from_and_stop_follow_the_preview_panel() {
         let mut info = info();
@@ -2691,8 +2983,11 @@ mod tests {
         let now = Time::from_seconds(1.5);
         // AE's default: the work area grown to the current time.
         let r = s.preview_range(&info, now);
-        assert_eq!(r.start, Time::from_seconds(0.5));
-        assert!(r.end > now);
+        assert_eq!(r, TimeRange::new(Time::from_seconds(0.5), info.duration));
+        // Not from there on: up to it.
+        s.preview.profiles[0].from_current = false;
+        assert_eq!(s.preview_range(&info, now).end, now + info.frame_duration());
+        s.preview.profiles[0].from_current = true;
         s.preview.profiles[0].range = PreviewRange::WorkArea;
         assert_eq!(s.preview_range(&info, now), info.work_area);
         s.preview.profiles[0].range = PreviewRange::EntireDuration;
@@ -2822,6 +3117,40 @@ mod tests {
         }
         assert_eq!(s.playback_stats.next_source, 120);
         assert_eq!(s.playback_stats.dropped, 0);
+    }
+
+    /// Minimized, or behind another program's window: nothing comes to the screen, and
+    /// playback goes on. Seen again it waits for each picture as before.
+    #[test]
+    fn playback_goes_on_where_nobody_sees_it() {
+        let i = info();
+        let mut s = Session::default();
+        s.play(&i);
+        let start = s.playback.as_ref().unwrap().started;
+        let at = |frame: u32| start + Duration::from_secs_f64((f64::from(frame) + 0.5) / 30.0);
+        let time = |frame: i64| i.frame_rate.frame_to_time(frame);
+        s.drew_preview(time(0));
+        s.frame_presented(at(0));
+        s.tick(at(1));
+        // A viewer draws it, the window does not show it: it waits.
+        s.drew_preview(time(1));
+        s.tick(at(10));
+        assert_eq!(s.time(&i.path), time(1));
+        s.set_window_seen(false);
+        for frame in [12, 15, 30] {
+            s.tick(at(frame));
+            assert_eq!(s.time(&i.path), time(i64::from(frame)));
+            s.drew_preview(time(i64::from(frame)));
+            assert!(s.playback_deadline().is_some());
+        }
+        s.set_window_seen(true);
+        s.tick(at(40));
+        assert_eq!(s.time(&i.path), time(30), "this one was not shown yet");
+        s.drew_preview(time(30));
+        s.frame_presented(at(40));
+        assert_eq!(s.playback_stats.dropped, 0);
+        s.tick(at(41));
+        assert_eq!(s.time(&i.path), time(31));
     }
 
     #[test]
@@ -3125,6 +3454,7 @@ mod tests {
             s.master_db = -12.0;
             s.retry_audio_after = Some(Instant::now());
             (s.mute_slow_preview, s.no_sound_said) = (true, true);
+            s.unwatched = true;
             // The user's.
             s.preview.favor_active_camera = false;
             s.mini_flow_options.left_to_right ^= true;
@@ -3188,6 +3518,7 @@ mod tests {
             "retry_audio_after",
             "no_sound_said",
             "mute_slow_preview",
+            "unwatched",
             "preview",
             "mini_flow_options",
             "last_effect",

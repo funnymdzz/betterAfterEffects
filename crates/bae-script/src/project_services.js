@@ -312,6 +312,9 @@
     });
   });
   g.File = File; g.Folder = Folder; g.ImportOptions = ImportOptions;
+  __lib.named(File.prototype, "File");
+  __lib.named(Folder.prototype, "Folder");
+  __lib.named(ImportOptions.prototype, "ImportOptions");
   // The native engine reads OS paths. A File stringifies as an escaped
   // URI, while relative strings use the engine's script search path.
   if (typeof __hostValue === "function") {
@@ -433,7 +436,8 @@
   // Names in expressions that give an error (as when a layer is renamed).
   project.autoFixExpressions = function (old, now) {__lib.host("fixExpressions", {old:String(old), "new":String(now)});};
   // Once the script is done, in the app's Layer and Footage panels.
-  g.AVLayer.prototype.openInViewer = function () {
+  var media = Object.getPrototypeOf(g.AVLayer.prototype);
+  media.openInViewer = function () {
     if (this instanceof g.TextLayer || this instanceof g.ShapeLayer) return null;
     this.containingComp.openInViewer();
     host("post", {op:"openLayer", args:{layer:this._p}});
@@ -501,11 +505,21 @@
     var lacks = desktop("save", args);
     if (lacks) $.writeln(lacks);
   };
+  function Settings() {}
+  function Preferences() {}
+  function System() {}
+  [Settings, Preferences, System].forEach(function (Class, i) {
+    var name = ["Settings", "Preferences", "System"][i];
+    g[name] = Class;
+    __lib.named(Class.prototype, name);
+  });
+  Object.setPrototypeOf(g.system, System.prototype);
   g.app.settings = {
     haveSetting:function(s,k) {return host("setting",{section:String(s),key:String(k)}) !== null;},
     getSetting:function(s,k) {var v=host("setting",{section:String(s),key:String(k)});if(v === null) throw Error("unknown setting");return v;},
     saveSetting:function(s,k,v) {host("saveSetting",{section:String(s),key:String(k),value:String(v)});}
   };
+  Object.setPrototypeOf(g.app.settings, Settings.prototype);
   // app.preferences: what scripts check in After Effects' preferences. "Allow
   // Scripts to Write Files and Access Network" reads BAE's own preference, and
   // a script cannot change it. Other preferences a script saves are kept with
@@ -538,6 +552,7 @@
     reload:function() {},
     saveToDisk:function() {}
   };
+  Object.setPrototypeOf(g.app.preferences, Preferences.prototype);
   // What After Effects says of itself, and what BAE looks after by itself.
   var facts = {
     appName:"After Effects", areToolTipsEnabled:true, buildNumber:2, isAnalyticsEnabled:false, isBeta:false,
@@ -564,7 +579,9 @@
     var args = {id:Number(id)};
     var done = typeof __hostValue === "function" ? __hostValue("scriptCommand", args)
       : JSON.parse(__host("scriptCommand", JSON.stringify(args)));
-    if (!done) desktop("menu", args);
+    // (AE does nothing for a number it does not know.)
+    if (done === null) g.$.writeln("app.executeCommand(" + id + "): BAE has no such command, nothing was done");
+    else if (!done) desktop("menu", args);
   };
   g.CompItem.prototype.saveFrameToPng = function (time, file) {
     host("saveFrameToPng", {comp:this._p, time:Number(time), path:file.fsName || String(file)});
@@ -572,7 +589,7 @@
   g.CompItem.prototype.saveDraftFrameToPng = g.CompItem.prototype.saveFrameToPng;
   // The transform that puts a layer's upper left, upper right and lower left
   // corners at three points (AE 26.2.1).
-  g.AVLayer.prototype.calculateTransformFromPoints = function () {
+  media.calculateTransformFromPoints = function () {
     var refused = "After Effects error: Unable to call \u201ccalculateTransformFromPoints\u201d because ", points = arguments, i;
     if (points.length !== 3) throw new Error(refused + "the call requires 3 parameters.");
     for (i = 0; i < 3; i++) {
@@ -633,6 +650,9 @@
     if (!data) throw Error("render queue item was removed");return data;
   }
   function RenderQueue() {}
+  function RQItemCollection() {}
+  function OMCollection() {}
+  function of(Class, object) { return Object.setPrototypeOf(object, Class.prototype); }
 
   // Render Settings and Output Module Settings by AE's names: an
   // enumeration's words and numbers, or what else a value is (AE 26.2.1's
@@ -833,8 +853,8 @@
     },
     get outputModules() {
       var item = this;
-      return __lib.indexed({add:function () {return item.outputModule(host("queueAddOutput",{id:item._id}));},
-        get length() {return item.numOutputModules;}}, function (i) {return item.outputModule(i);});
+      return __lib.indexed(of(OMCollection, {add:function () {return item.outputModule(host("queueAddOutput",{id:item._id}));},
+        get length() {return item.numOutputModules;}}), function (i) {return item.outputModule(i);});
     },
     duplicate:function () {return queueItem(host("queueDuplicate",{id:this._id}));},
     saveAsTemplate:function (name) {host("queueSaveTemplate",{id:this._id,name:String(name)});},
@@ -868,6 +888,13 @@
   g.RenderQueue = RenderQueue;
   g.RenderQueueItem = RenderQueueItem;
   g.OutputModule = OutputModule;
+  g.RQItemCollection = RQItemCollection;
+  g.OMCollection = OMCollection;
+  __lib.named(RenderQueue.prototype, "RenderQueue");
+  __lib.named(RenderQueueItem.prototype, "RenderQueueItem");
+  __lib.named(OutputModule.prototype, "OutputModule");
+  __lib.named(RQItemCollection.prototype, "RQItemCollection");
+  __lib.named(OMCollection.prototype, "OMCollection");
   // By item: what a script has called when its status changes.
   var watchers = {};
   function queueItem(id) { return new RenderQueueItem(id); }
@@ -892,8 +919,8 @@
     get numItems() {return host("queueItems").length;},
     item:function (i) {var r=host("queueItems")[i-1];return r ? queueItem(r.id) : null;},
     get items() {
-      return __lib.indexed({add:function (comp) {return queueItem(host("queueAdd",{comp:comp._p}));},
-        get length() {return queue.numItems;}},function (i) {return queue.item(i);});
+      return __lib.indexed(of(RQItemCollection, {add:function (comp) {return queueItem(host("queueAdd",{comp:comp._p}));},
+        get length() {return queue.numItems;}}),function (i) {return queue.item(i);});
     }
   };
   Object.setPrototypeOf(queue, RenderQueue.prototype);

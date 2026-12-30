@@ -309,20 +309,20 @@ class OrcaTest(Base):
                 "isArchived": archived, "agents": [{"orcaSessionId": "s-" + branch, "updatedAt": 1}]}
 
     def test_worktrees_match_every_repo_name_on_every_host(self):
-        # This Mac calls the repo betterAfterEffects; the paired servers betterAfterEffect.
+        # Copies are called after what the project was called when they were cloned.
         out = {
-            (): self.ps(self.wt("betterAfterEffects", "core/a"), self.wt("M6日常维护", "x")),
-            ("--environment", "5090D2"): self.ps(self.wt("betterAfterEffect", "win/b"),
+            (): self.ps(self.wt("betterOldEffects", "core/a"), self.wt("M6日常维护", "x")),
+            ("--environment", "5090D2"): self.ps(self.wt("betterOldEffect", "win/b"),
                                                  self.wt("分光镜制作系统", "y"),
-                                                 self.wt("betterAfterEffect", "old", archived=True)),
-            ("--environment", "MacMiniM4"): self.ps(self.wt("betterAfterEffect", "fx/c")),
+                                                 self.wt("betterOldEffect", "old", archived=True)),
+            ("--environment", "MacMiniM4"): self.ps(self.wt("betterOldEffect", "fx/c")),
         }
         timeouts = []
 
         def fake_sh(cmd, **kw):
             timeouts.append(kw.get("timeout"))
             return out[tuple(cmd[4:])]
-        with mock.patch.dict(mt.CFG, {"orca_repo": ["betterAfterEffects", "betterAfterEffect"],
+        with mock.patch.dict(mt.CFG, {"orca_repo": ["better*effects", "BetterOldEffect"],
                                       "orca_environments": ["5090D2", "MacMiniM4"]}), \
                 mock.patch.object(mt, "sh", side_effect=fake_sh):
             got = mt.orca_worktrees()
@@ -333,16 +333,22 @@ class OrcaTest(Base):
         self.assertEqual(mt.owner_address(agent, wt), ("orca_session_id:s-fx/c", "MacMiniM4"))
 
     def test_single_repo_name_still_works(self):
-        with mock.patch.dict(mt.CFG, {"orca_repo": "betterAfterEffect", "orca_environments": []}), \
+        with mock.patch.dict(mt.CFG, {"orca_repo": "betterOldEffect", "orca_environments": []}), \
                 mock.patch.object(mt, "sh", return_value=self.ps(
-                    self.wt("betterAfterEffect", "a"), self.wt("betterAfterEffects", "b"))):
+                    self.wt("betterOldEffect", "a"), self.wt("betterOldEffects", "b"))):
             self.assertEqual([w["branch"] for w in mt.orca_worktrees()], ["a"])
+
+    def test_the_names_in_the_configuration(self):
+        for name in ("BetterEffects", "betterOldEffects", "betterOldEffect"):
+            self.assertTrue(mt.is_orca_repo(name), name)
+        for name in ("M6日常维护", "bae-promo-film", "", None):
+            self.assertFalse(mt.is_orca_repo(name), name)
 
     def test_unreachable_host_is_skipped(self):
         def fake_sh(cmd, **kw):
             if "MacMiniM4" in cmd:
                 raise RuntimeError("orca worktree ps timed out after 60s")
-            return self.ps(self.wt("betterAfterEffects", "core/a"))
+            return self.ps(self.wt("betterOldEffects", "core/a"))
         with mock.patch.dict(mt.CFG, {"orca_environments": ["MacMiniM4"]}), \
                 mock.patch.object(mt, "sh", side_effect=fake_sh):
             self.assertEqual([w["branch"] for w in mt.orca_worktrees()], ["core/a"])

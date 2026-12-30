@@ -213,6 +213,15 @@ pub(crate) const ZH: &[(&str, &str)] = &[
         "已保存，但 AE 文件里少了关键帧（{what}）。请再存一份 .bae 项目保留它们。",
     ),
     (
+        "Saved. What was changed in the settings of these effects is not in the AE file; they are in it as they were: {effects}",
+        "已保存。这几个效果改过的参数没有存进 AE 文件，在文件里还是原来的样子：{effects}",
+    ),
+    ("the strokes drawn in After Effects", "在 AE 里画的笔触"),
+    (
+        "Saved. The folders of these image sequences could not be read, so the AE file has only their first frame. Save once more when they can: {files}",
+        "已保存。这几个图片序列的文件夹现在读不到，AE 文件里只写进了第一帧，能读到以后再存一次就补全：{files}",
+    ),
+    (
         "Saved. These fonts are not on this computer; their names are in the AE file as they were: {fonts}. After Effects may show others.",
         "已保存。这台电脑上没有这些字体，字体名照原样写进了 AE 文件：{fonts}。AE 里可能显示成别的字体。",
     ),

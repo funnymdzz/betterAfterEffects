@@ -167,6 +167,89 @@ fn the_command_is_for_the_selected_row() {
     );
 }
 
+/// Reset Mask takes back everything but the mode, in one step (AE 26.2.1).
+#[test]
+fn reset_leaves_only_the_mode() {
+    let mut m = Masks::new();
+    let mask = m.masks[1].clone();
+    let values = |m: &Masks| {
+        let view = m.h.stage.prim(&mask).unwrap();
+        ["feather", "opacity", "expansion", "inverted", "mode"]
+            .map(|attr| bae_motion::query::static_value(&view, attr))
+    };
+    for (attr, value) in [
+        ("feather", Value::Vec2([10.0, 4.0])),
+        ("opacity", Value::Float(50.0)),
+        ("expansion", Value::Float(5.0)),
+        ("inverted", Value::Bool(true)),
+        ("mode", Value::Enum("subtract".into())),
+    ] {
+        let set = json!({"path": mask, "attr": attr, "value": value});
+        m.h.run("attr.set", set);
+    }
+    let before = values(&m);
+    m.select(&[1]);
+    m.command(ids::RESET_MASK);
+    let expected = [
+        Value::Vec2([0.0; 2]),
+        Value::Float(100.0),
+        Value::Float(0.0),
+        Value::Bool(false),
+        Value::Enum("subtract".into()),
+    ];
+    assert_eq!(values(&m), expected.map(Some));
+    m.undo();
+    assert_eq!(values(&m), before);
+}
+
+/// So are the ones that come by Duplicate and Paste, for the next command to be theirs.
+#[test]
+fn a_copied_mask_is_selected() {
+    use crate::actions::ids as edit;
+    let mut m = Masks::new();
+    let selected = |m: &Masks| m.h.session().lock().selected_groups.clone();
+    let row = |m: &Masks, i: usize| {
+        let all = masks::masks_of(&m.h.stage, &m.h.layer);
+        format!("{}#{}", m.h.layer, all[i])
+    };
+    m.select(&[0]);
+    m.command(edit::DUPLICATE);
+    m.h.frame(&mut m.tl, Vec::new(), Modifiers::NONE);
+    assert_eq!(selected(&m), [row(&m, 1)], "the second of four");
+    m.select(&[2]);
+    m.command(edit::COPY);
+    m.select(&[]);
+    m.command(edit::PASTE);
+    m.h.frame(&mut m.tl, Vec::new(), Modifiers::NONE);
+    assert_eq!(masks::masks_of(&m.h.stage, &m.h.layer).len(), 5);
+    assert_eq!(selected(&m), [row(&m, 4)], "the last of five");
+}
+
+/// New Mask on a paragraph goes around its letters, not around its box (AE 26.2.1).
+#[test]
+fn a_new_mask_fits_the_letters_of_a_paragraph() {
+    bae_anim::set_source_bounds(bae_text::render::TextProvider::shared());
+    let mut m = Masks::new();
+    let text = m.h.run(
+        "text.create",
+        json!({"comp": m.h.comp, "text": "Hi", "position": [100.0, 100.0], "box_size": [400.0, 300.0]}),
+    );
+    let text = PrimPath::new(text["path"].as_str().unwrap()).unwrap();
+    m.h.session().lock().selected_layers = vec![text.clone()];
+    m.command(ids::NEW_MASK);
+    let made = masks::masks_of(&m.h.stage, &text);
+    let view = m.h.stage.prim(&made[0]).unwrap();
+    let Some(Value::Bezier(path)) = bae_motion::query::static_value(&view, "path") else {
+        panic!("no path");
+    };
+    let wide = |i: usize| {
+        let at = path.vertices.iter().map(|v| v[i]);
+        at.clone().fold(f64::MIN, f64::max) - at.fold(f64::MAX, f64::min)
+    };
+    let (w, h) = (wide(0), wide(1));
+    assert!(w > 5.0 && w < 200.0 && h > 5.0 && h < 150.0, "{w} by {h}");
+}
+
 /// A mask that was just made is the selected one.
 #[test]
 fn a_new_mask_is_selected() {
@@ -178,4 +261,85 @@ fn a_new_mask_is_selected() {
     assert_eq!(all.len(), 4);
     let row = format!("{}#{}", m.h.layer, all[3]);
     assert_eq!(m.h.session().lock().selected_groups, [row]);
+}
+
+impl Masks {
+    /// The rows of the first mask's properties are shown, and what is written in them known.
+    fn open_first(&mut self) {
+        let row = crate::session::group_id(&self.masks[0]).unwrap();
+        self.tl.expanded.insert(row);
+        self.h.painted_text = Some(Vec::new());
+        self.redraw();
+        self.redraw();
+    }
+
+    fn redraw(&mut self) {
+        self.h.frame(&mut self.tl, Vec::new(), Modifiers::NONE);
+    }
+
+    /// What is written in the row of `name`, right of it. (The name may be cut short.)
+    fn beside(&self, name: &str) -> Vec<(String, egui::Rect)> {
+        let all = self.h.painted_text.as_ref().unwrap();
+        let is = |s: &str| s.len() > 5 && name.starts_with(s.trim_end_matches('…'));
+        let (_, row) = all.iter().find(|(s, _)| is(s)).unwrap();
+        let on = |r: &egui::Rect| (r.center().y - row.center().y).abs() < 4.0;
+        let beside = all.iter().filter(|(_, r)| on(r) && r.left() > row.right());
+        let mut beside: Vec<_> = beside.cloned().collect();
+        beside.sort_by(|a, b| a.1.left().total_cmp(&b.1.left()));
+        beside
+    }
+}
+
+/// Mask Feather has AE's chain, on from the start: one side dragged, the other goes with it,
+/// also from 0. Off, each side is for itself (AE 26.2.1).
+#[test]
+fn the_feathers_sides_go_together_until_the_chain_is_off() {
+    let mut m = Masks::new();
+    m.open_first();
+    let mask = m.masks[0].clone();
+    let feather = |m: &Masks| {
+        let view = m.h.stage.prim(&mask).unwrap();
+        match bae_motion::query::static_value(&view, "feather") {
+            Some(Value::Vec2(v)) => v,
+            v => panic!("{v:?}"),
+        }
+    };
+    let drag = |m: &mut Masks| {
+        let at = m.beside("Mask Feather")[0].1.center();
+        let r =
+            m.h.drag(&mut m.tl, at, at + vec2(30.0, 0.0), Modifiers::NONE);
+        m.h.apply(&r);
+        m.redraw();
+    };
+    drag(&mut m);
+    let [x, y] = feather(&m);
+    assert!(x > 1.0 && x == y, "{x}, {y}");
+    let chain = m.tl.last_chains.iter();
+    let (.., chain) = chain
+        .clone()
+        .find(|(p, a, _)| *p == mask && a == "feather")
+        .unwrap();
+    m.click(chain.center());
+    assert!(!bae_motion::query::constrained(
+        &m.h.stage, &mask, "feather"
+    ));
+    drag(&mut m);
+    let now = feather(&m);
+    assert!(now[0] > x && now[1] == y, "{now:?}");
+}
+
+/// "Shape..." in the row of Mask Path opens the Mask Shape dialog for that mask.
+#[test]
+fn the_path_row_opens_the_mask_shape_dialog() {
+    let mut m = Masks::new();
+    m.open_first();
+    let beside = m.beside("Mask Path");
+    let (_, link) = beside.iter().find(|(s, _)| s == "Shape...").unwrap();
+    m.click(link.center());
+    let dialogs = crate::dialogs::shared(&m.h.resources);
+    let open = matches!(
+        dialogs.lock().open,
+        Some(crate::dialogs::Dialog::MaskValue(_))
+    );
+    assert!(open);
 }

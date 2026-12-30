@@ -284,6 +284,17 @@ impl AppDirs {
         }
     }
 
+    /// What came with BAE under `name`: in `Contents/Resources` of a Mac application, else beside
+    /// the program. It need not be there.
+    pub fn shipped(&self, name: &str) -> Option<PathBuf> {
+        let plug_ins = self.bundled_plugins.as_ref()?;
+        let folder = plug_ins.parent()?;
+        Some(match plug_ins.ends_with("Contents/PlugIns") {
+            true => folder.join("Resources").join(name),
+            false => folder.join(name),
+        })
+    }
+
     /// Path of a settings file in [`Self::config`].
     pub fn config_file(&self, name: &str) -> PathBuf {
         self.config.join(name)
@@ -491,6 +502,17 @@ mod tests {
         if cfg!(target_os = "macos") {
             assert_eq!(dir, Path::new("/Applications/BAE.app/Contents/PlugIns"));
         }
+        let app = AppDirs {
+            bundled_plugins: Some("/Applications/BAE.app/Contents/PlugIns".into()),
+            ..AppDirs::under_root("/tmp/x")
+        };
+        let resources = "/Applications/BAE.app/Contents/Resources/market";
+        assert_eq!(app.shipped("market"), Some(PathBuf::from(resources)));
+        let folder = AppDirs {
+            bundled_plugins: Some("/apps/BAE/Plug-ins".into()),
+            ..app
+        };
+        assert_eq!(folder.shipped("market"), Some("/apps/BAE/market".into()));
         let plain = bundled_plugins_for(Path::new("/opt/bae/bin"));
         assert!(plain.starts_with("/opt/bae/bin"));
     }

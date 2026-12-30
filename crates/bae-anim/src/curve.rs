@@ -7,6 +7,7 @@
 //! Times passed to [`Curve::sample`] are in the keyframes' own time base (for layer
 //! attributes: layer time, see [`crate::time`]).
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 
 use bae_model::{BezierPath, Ease, FeatherPoint, Interpolation, Keyframe, Time, Value};
@@ -82,7 +83,13 @@ pub struct Curve {
     spans: Vec<Span>,
     /// Clamp the result to this range (Opacity, …), applied after interpolation.
     clamp: Option<(f64, f64)>,
+    /// Goes from one keyframe to the next, where that is not number by number.
+    between: Option<Between>,
 }
+
+/// The value so far (0 to 1) on the way from one keyframe's to the next one's; `None` where
+/// there is no way between the two.
+pub(crate) type Between = fn(&Value, &Value, f64) -> Option<Value>;
 
 /// One side of a segment's temporal ease, after AE's Linear and clamping rules.
 #[derive(Clone, Copy, Debug)]
@@ -152,6 +159,7 @@ impl Curve {
             span_of: Vec::new(),
             spans: Vec::new(),
             clamp: None,
+            between: None,
         };
         if spatial {
             curve.build_spatial();
@@ -163,6 +171,12 @@ impl Curve {
     /// clamps Opacity to 0–100 even when a Bezier ease overshoots).
     pub fn with_clamp(mut self, min: f64, max: f64) -> Self {
         self.clamp = Some((min, max));
+        self
+    }
+
+    /// Goes from one keyframe to the next by `between`.
+    pub(crate) fn going(mut self, between: Between) -> Self {
+        self.between = Some(between);
         self
     }
 
@@ -308,6 +322,13 @@ impl Curve {
         }
         let x = (t - a.time).as_seconds();
         let dt = (b.time - a.time).as_seconds();
+        if let Some(between) = self.between {
+            let ho = path_handle(&a.ease_out, a.interp_out, dt);
+            let hi = path_handle(&b.ease_in, b.interp_in, dt);
+            let way = ease_1d(dt, x, 0.0, 1.0, ho, hi);
+            let v = between(&a.value, &b.value, way);
+            return self.finish(v.unwrap_or_else(|| a.value.clone()));
+        }
         let v = match (&a.comps, &b.comps) {
             _ if self.kind == CurveKind::Turn
                 && let (Value::Vec3(va), Value::Vec3(vb)) = (&a.value, &b.value) =>
@@ -330,11 +351,11 @@ impl Curve {
                     recompose(&a.value, &out)
                 }
             }
-            (Comps::Path(pa), Comps::Path(pb)) if same_topology(pa, pb) => {
+            (Comps::Path(pa), Comps::Path(pb)) if let Some((pa, pb)) = matched(pa, pb) => {
                 let ho = path_handle(&a.ease_out, a.interp_out, dt);
                 let hi = path_handle(&b.ease_in, b.interp_in, dt);
                 let p = ease_1d(dt, x, 0.0, 1.0, ho, hi);
-                Value::Bezier(lerp_path(pa, pb, p).into())
+                Value::Bezier(lerp_path(&pa, &pb, p).into())
             }
             // Mismatched dimensions or discrete values hold.
             _ => a.value.clone(),
@@ -512,6 +533,14 @@ fn turn_handle(
             true => change(d),
             false => dt,
         };
+        // It neither turns back nor past where it goes: AE 26.2.1 leaves the direction and
+        // makes the handle as long as it may be.
+        let whole = h.speed * dt;
+        if !per_angle && whole < 0.0 {
+            h.speed = 0.0;
+        } else if !per_angle && whole * h.influence > 1.0 {
+            h.influence = 1.0 / whole;
+        }
     }
     h
 }
@@ -606,6 +635,67 @@ fn same_topology(a: &BezierPath, b: &BezierPath) -> bool {
         && a.out_tangents.len() == b.out_tangents.len()
 }
 
+/// `a` and `b` with as many points as the one that has more: what one path becomes on its
+/// way to the other. `None` where there is no way.
+fn matched<'a>(
+    a: &'a BezierPath,
+    b: &'a BezierPath,
+) -> Option<(Cow<'a, BezierPath>, Cow<'a, BezierPath>)> {
+    if same_topology(a, b) {
+        return Some((Cow::Borrowed(a), Cow::Borrowed(b)));
+    }
+    let good = |p: &BezierPath| p.is_consistent() && !p.vertices.is_empty();
+    let most = a.vertices.len().max(b.vertices.len());
+    (good(a) && good(b)).then(|| (with_points(a, most), with_points(b, most)))
+}
+
+/// `path`, the same line with `count` points: new ones in the middle of one segment after
+/// the other, from the first on, and round again until there are enough (AE 26.2.1).
+fn with_points(path: &BezierPath, count: usize) -> Cow<'_, BezierPath> {
+    let mut path = Cow::Borrowed(path);
+    let mut i = 0;
+    while path.vertices.len() < count {
+        let p = path.to_mut();
+        let n = p.vertices.len();
+        let segments = if p.closed { n } else { n - 1 };
+        if i >= segments {
+            i = 0;
+        }
+        let next = (i + 1) % n;
+        let mid = |a: [f64; 2], b: [f64; 2]| [(a[0] + b[0]) / 2.0, (a[1] + b[1]) / 2.0];
+        let add = |a: [f64; 2], b: [f64; 2]| [a[0] + b[0], a[1] + b[1]];
+        let from = |a: [f64; 2], b: [f64; 2]| [a[0] - b[0], a[1] - b[1]];
+        let (start, end) = (p.vertices[i], p.vertices[next]);
+        // (A straight one stays without handles.)
+        let straight = p.out_tangents[i] == [0.0; 2] && p.in_tangents[next] == [0.0; 2];
+        let (p1, p2) = (add(start, p.out_tangents[i]), add(end, p.in_tangents[next]));
+        let (a, b, c) = (mid(start, p1), mid(p1, p2), mid(p2, end));
+        let (before, after) = (mid(a, b), mid(b, c));
+        let new = mid(before, after);
+        p.vertices.insert(i + 1, new);
+        if straight {
+            p.in_tangents.insert(i + 1, [0.0; 2]);
+            p.out_tangents.insert(i + 1, [0.0; 2]);
+        } else {
+            p.out_tangents[i] = from(a, start);
+            p.in_tangents[next] = from(c, end);
+            p.in_tangents.insert(i + 1, from(before, new));
+            p.out_tangents.insert(i + 1, from(after, new));
+        }
+        for f in &mut p.feather {
+            let segment = f.segment as usize;
+            if segment > i || segment == i && f.t >= 0.5 {
+                f.segment += 1;
+            }
+            if segment == i {
+                f.t = (f.t * 2.0) % 1.0;
+            }
+        }
+        i += 2;
+    }
+    path
+}
+
 fn lerp_path(a: &BezierPath, b: &BezierPath, p: f64) -> BezierPath {
     let lerp = |x: &[[f64; 2]], y: &[[f64; 2]]| -> Vec<[f64; 2]> {
         x.iter()
@@ -617,7 +707,7 @@ fn lerp_path(a: &BezierPath, b: &BezierPath, p: f64) -> BezierPath {
         vertices: lerp(&a.vertices, &b.vertices),
         in_tangents: lerp(&a.in_tangents, &b.in_tangents),
         out_tangents: lerp(&a.out_tangents, &b.out_tangents),
-        closed: a.closed,
+        closed: a.closed || b.closed,
         feather: if a.feather.len() == b.feather.len() {
             a.feather
                 .iter()
@@ -682,6 +772,121 @@ mod tests {
         assert_eq!(f(c.sample(secs(9.0))), 20.0);
     }
 
+    /// Between paths with different numbers of points the shorter one gets more, and the
+    /// path goes on (AE 26.2.1, `valueAtTime`); it is closed where one of them is.
+    #[test]
+    fn paths_with_different_numbers_of_points_blend() {
+        let path = |v: &[[f64; 2]], closed: bool| BezierPath {
+            vertices: v.to_vec(),
+            in_tangents: vec![[0.0; 2]; v.len()],
+            out_tangents: vec![[0.0; 2]; v.len()],
+            closed,
+            feather: Vec::new(),
+        };
+        let half = |a: &BezierPath, b: &BezierPath| {
+            let key = |p: &BezierPath| Keyframe::linear(Value::Bezier(p.clone().into()));
+            let keys = keys(vec![(0.0, key(a)), (1.0, key(b))]);
+            let curve = Curve::new(&keys, CurveKind::PerDimension).unwrap();
+            // (On a keyframe it is what the keyframe has.)
+            assert_eq!(curve.sample(secs(0.0)), Value::Bezier(a.clone().into()));
+            assert_eq!(curve.sample(secs(1.0)), Value::Bezier(b.clone().into()));
+            let Value::Bezier(p) = curve.sample(secs(0.5)) else {
+                panic!("a path");
+            };
+            BezierPath::clone(&p)
+        };
+        let same = |got: &[[f64; 2]], ae: &[[f64; 2]]| {
+            let near = |(a, b): (&[f64; 2], &[f64; 2])| {
+                (a[0] - b[0]).abs() < 1e-3 && (a[1] - b[1]).abs() < 1e-3
+            };
+            assert!(
+                got.len() == ae.len() && got.iter().zip(ae).all(near),
+                "{got:?}"
+            );
+        };
+        let square = path(&[[0., 0.], [100., 0.], [100., 100.], [0., 100.]], true);
+        let five = [
+            [200., 0.],
+            [300., 0.],
+            [350., 50.],
+            [300., 100.],
+            [200., 100.],
+        ];
+        let five = path(&five, true);
+        let ae = [
+            [100., 0.],
+            [175., 0.],
+            [225., 25.],
+            [200., 100.],
+            [100., 100.],
+        ];
+        same(&half(&square, &five).vertices, &ae);
+        same(&half(&five, &square).vertices, &ae);
+        let mut open = five.clone();
+        open.closed = false;
+        assert!(half(&square, &open).closed && half(&open, &square).closed);
+        // A second time round.
+        let two = path(&[[0., 0.], [100., 0.]], true);
+        let six = [
+            [0., 50.],
+            [30., 50.],
+            [60., 50.],
+            [90., 90.],
+            [70., 120.],
+            [10., 130.],
+        ];
+        let ae = [
+            [0., 25.],
+            [27.5, 25.],
+            [55., 25.],
+            [82.5, 45.],
+            [85., 60.],
+            [30., 65.],
+        ];
+        same(&half(&two, &path(&six, true)).vertices, &ae);
+        let line = path(&[[0., 0.], [100., 0.]], false);
+        let four = path(&[[0., 50.], [30., 50.], [60., 50.], [90., 90.]], false);
+        let got = half(&line, &four);
+        same(
+            &got.vertices,
+            &[[0., 25.], [27.5, 25.], [55., 25.], [95., 45.]],
+        );
+        assert!(!got.closed);
+        // A curve is cut, not bent: the handles are halved with it.
+        let oval = BezierPath {
+            vertices: vec![[100., 50.], [200., 100.], [100., 150.], [0., 100.]],
+            in_tangents: vec![[-55.23, 0.], [0., -27.615], [55.23, 0.], [0., 27.615]],
+            out_tangents: vec![[55.23, 0.], [0., 27.615], [-55.23, 0.], [0., -27.615]],
+            closed: true,
+            feather: Vec::new(),
+        };
+        let got = half(&oval, &five);
+        let ae = [
+            [150., 25.],
+            [235.356, 32.322],
+            [275., 75.],
+            [200., 125.],
+            [100., 100.],
+        ];
+        same(&got.vertices, &ae);
+        let ae = [
+            [13.807, 0.],
+            [9.048, 4.524],
+            [0., 13.808],
+            [-27.615, 0.],
+            [0., -13.807],
+        ];
+        same(&got.out_tangents, &ae);
+        let ae = [
+            [-27.615, 0.],
+            [-9.048, -4.524],
+            [0., -6.904],
+            [27.615, 0.],
+            [0., 13.808],
+        ];
+        same(&got.in_tangents, &ae);
+    }
+
     #[test]
     fn easy_ease_matches_ae() {
         // AE 26: rotation 0 → 360 over 2 s with Easy Ease, sampled at 1/60 s.
@@ -724,13 +929,13 @@ mod tests {
     #[test]
     fn a_plugins_data_goes_as_ae_says() {
         let key = |(speed_in, influence_in): (f64, f64), (speed, influence): (f64, f64)| {
-            let mut k = Keyframe::linear(Value::Bytes(Vec::new()));
+            let mut k = Keyframe::linear(Value::Bytes(Vec::new().into()));
             let ease = |speed, influence| vec![Ease { speed, influence }];
             (k.interp_in, k.ease_in) = (Interpolation::Bezier, ease(speed_in, influence_in));
             (k.interp_out, k.ease_out) = (Interpolation::Bezier, ease(speed, influence));
             k
         };
-        let linear = Keyframe::linear(Value::Bytes(Vec::new()));
+        let linear = Keyframe::linear(Value::Bytes(Vec::new().into()));
         let easy = key((0.0, 33.3333), (0.0, 33.3333));
         let fast = key((1.0, 50.0), (2.0, 25.0));
         for (k, long, at, want) in [
@@ -912,6 +1117,19 @@ mod tests {
             bezier(0.25, third),
             &[(1.0, [0.0, 16.1719, 0.0])],
         );
+        // A fast one gets there and no further.
+        for (speed, influence, at, want) in [
+            (3.0, 50.0, 0.25, 43.75),
+            (3.0, 50.0, 0.45, 49.95),
+            (1.3, 90.0, 0.4, 46.057),
+            (-1.0, 50.0, 0.5, 50.0),
+        ] {
+            check(
+                &[(0.0, zero), (1.0, [0.0, 100.0, 0.0])],
+                bezier(speed, influence),
+                &[(at, [0.0, want, 0.0])],
+            );
+        }
         // Projects from before: an ease per angle, in degrees per second.
         let old = (
             Interpolation::Bezier,

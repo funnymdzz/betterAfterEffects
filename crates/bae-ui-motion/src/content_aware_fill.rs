@@ -270,6 +270,7 @@ impl FillPanel {
                 enabled: true,
                 children: Vec::new(),
                 mask: None,
+                opacity: 1.0,
                 params: [
                     ("0001", Value::Int(1)),
                     ("0002", Value::Float(f64::from(expansion))),

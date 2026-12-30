@@ -330,6 +330,46 @@ impl Effect for Distortion {
             _ => input,
         }
     }
+    fn shown_input(&self, params: &EffectParams<'_>, output: IRect) -> Option<IRect> {
+        if self.kind != Kind::Transform || output.is_empty() {
+            return None;
+        }
+        let p = Params::new(&self.def, params);
+        let (origin, size) = layer(p, output);
+        let blur = self.blur(p, origin, size);
+        let matrices = match blur.is_empty() {
+            true => vec![self.matrix(p, origin, size)],
+            false => blur.into_iter().map(|(_, m)| m).collect(),
+        };
+        let mut shown = IRect::EMPTY;
+        // (A picture without a width shows nothing.)
+        for m in matrices.iter().filter(|m| m.determinant() != 0.) {
+            let back = m.inverse();
+            let corners = [output.x0, output.x1].map(|x| {
+                [output.y0, output.y1]
+                    .map(|y| (back * DVec3::new(x as f64, y as f64, 1.)).truncate())
+            });
+            let corners = corners.as_flattened();
+            let lo = corners.iter().fold(DVec2::INFINITY, |a, b| a.min(*b));
+            let hi = corners.iter().fold(DVec2::NEG_INFINITY, |a, b| a.max(*b));
+            if !(lo.is_finite() && hi.is_finite()) {
+                return None;
+            }
+            // What is made smaller reads as many more pixels around each.
+            let more = 4.
+                * back
+                    .x_axis
+                    .truncate()
+                    .length()
+                    .max(back.y_axis.truncate().length())
+                    .max(1.);
+            let far = DVec2::splat((1 << 26) as f64);
+            let [lo, hi] = [(lo - more).max(-far), (hi + more).min(far)];
+            let part = [lo.floor().as_ivec2(), hi.ceil().as_ivec2()];
+            shown = shown.union(&IRect::new(part[0].x, part[0].y, part[1].x, part[1].y));
+        }
+        Some(shown)
+    }
     fn input_roi(&self, params: &EffectParams<'_>, roi: IRect) -> IRect {
         // Wrapping and projective maps can reach the opposite side of the
         // previous effect. The render graph intersects this with its extent.

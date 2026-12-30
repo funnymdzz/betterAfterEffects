@@ -104,7 +104,7 @@ fn backup_is_exact_and_stale_or_failed_writes_do_not_replace_the_target() {
     assert!(save_aep(&path, &b, Some(&b)).is_err());
     assert!(save_aep(&path, b"bad", Some(&a)).is_err());
     assert_eq!(fs::read(&path).unwrap(), a);
-    assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
+    assert_eq!(files(&dir), 1);
     let backup = save_aep(&path, &b, Some(&a)).unwrap().unwrap();
     assert!(
         backup
@@ -115,10 +115,31 @@ fn backup_is_exact_and_stale_or_failed_writes_do_not_replace_the_target() {
     );
     assert_eq!(fs::read(&backup).unwrap(), a);
     assert_eq!(fs::read(&path).unwrap(), b);
-    fs::remove_file(&path).unwrap();
-    assert!(save_aep(&path, &b, Some(&a)).is_err());
     fs::remove_file(backup).unwrap();
+    fs::remove_file(&path).unwrap();
     fs::remove_dir(dir).unwrap();
+}
+
+/// The file was deleted, moved or renamed after it was opened: After Effects 26.2.1 writes it
+/// again where it was. What it was is kept beside it, as at every save. Without its folder
+/// there is nowhere to write to.
+#[test]
+fn a_project_whose_file_is_gone_is_written_there_again() {
+    let dir = tempfile_dir("bae-save-aep-gone");
+    let path = dir.join("Example.aep");
+    let a = file(&layer(1, 0, "A", &[]));
+    let b = file(&layer(1, 1, "B", &[]));
+    save_aep(&path, &a, None).unwrap();
+    fs::rename(&path, dir.join("Moved.aep")).unwrap();
+    let backup = save_aep(&path, &b, Some(&a)).unwrap().unwrap();
+    assert_eq!(fs::read(&path).unwrap(), b);
+    assert_eq!(fs::read(&backup).unwrap(), a);
+    assert_eq!(fs::read(dir.join("Moved.aep")).unwrap(), a);
+    assert_eq!(files(&dir), 3);
+    fs::remove_dir_all(&dir).unwrap();
+    let error = save_aep(&path, &a, Some(&b)).unwrap_err();
+    assert_eq!(error.kind(), std::io::ErrorKind::NotFound);
+    assert!(!dir.exists());
 }
 
 /// An AE project on a share without `F_FULLFSYNC` (macOS's SMB client,
@@ -149,8 +170,40 @@ fn an_aep_saves_on_a_share_without_a_full_sync() {
     set_full_sync(None);
     assert!(failed.is_err(), "a disk error did not fail the save");
     assert_eq!(fs::read(&path).unwrap(), b);
-    assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
+    assert_eq!(files(&dir), 1);
     fs::remove_dir_all(dir).unwrap();
+}
+
+/// A file another program has open, shared with nobody, for reading, or for writing as well:
+/// that is what the save says, and the folder is as it was.
+#[cfg(windows)]
+#[test]
+fn a_file_in_use_is_said_to_be_and_nothing_is_left() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let dir = tempfile_dir("bae-save-aep-in-use");
+    let path = dir.join("Film.aep");
+    let [a, b] = ["A", "B"].map(|name| file(&layer(1, 0, name, b"private")));
+    save_aep(&path, &a, None).unwrap();
+    for share in [0, 1, 3] {
+        let mut open = fs::OpenOptions::new();
+        let held = open.read(true).share_mode(share).open(&path).unwrap();
+        let error = save_aep(&path, &b, Some(&a)).unwrap_err();
+        assert_eq!(error.raw_os_error(), Some(32), "shared {share}: {error}");
+        drop(held);
+        assert_eq!(files(&dir), 1, "shared {share}");
+        assert_eq!(fs::read(&path).unwrap(), a);
+    }
+    save_aep(&path, &b, Some(&a)).unwrap();
+    assert_eq!(files(&dir), 2);
+    fs::remove_dir_all(dir).unwrap();
+}
+
+/// How many files there are, without those macOS puts beside each on a disk that cannot keep
+/// what it notes of a file (exFAT).
+fn files(dir: &std::path::Path) -> usize {
+    let own = |e: &fs::DirEntry| !e.file_name().to_string_lossy().starts_with("._");
+    let all = fs::read_dir(dir).unwrap().map(Result::unwrap);
+    all.filter(own).count()
 }
 
 fn tempfile_dir(name: &str) -> std::path::PathBuf {

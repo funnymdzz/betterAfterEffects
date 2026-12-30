@@ -110,6 +110,20 @@ pub fn set_numeric_keyboard(numeric: bool) {
     });
 }
 
+/// Fixes the screen direction: 0 landscape, 1 portrait, 2 follow the sensor.
+/// One APK carries both layouts, so this only turns the activity.
+pub fn set_orientation(mode: i32) {
+    with(|env, class| {
+        env.call_static_method(
+            class,
+            "setOrientation",
+            "(I)V",
+            &[JValue::Int(mode)],
+        )?;
+        Ok(())
+    });
+}
+
 /// Where Android unpacked the APK's `lib*.so`.
 pub fn library_dir() -> Option<String> {
     string("libraryDir")

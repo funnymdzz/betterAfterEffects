@@ -12,6 +12,8 @@
 @property(strong) NSButton *order;
 @property(strong) NSButton *create;
 @property(strong) NSPopUpButton *kind;
+/// Whether the one picture selected is one of a series (`import_options::in_series`).
+@property(assign) bool (*inSeries)(const char *path);
 @end
 
 @implementation BAEImportOptions
@@ -39,24 +41,29 @@
     self.sequence.enabled = format != nil;
     self.sequence.title = format ? [self.sequenceTemplate stringByReplacingOccurrencesOfString:@"{}" withString:format]
                                  : self.unavailable;
-    NSString *stem = panel.URL.lastPathComponent.stringByDeletingPathExtension;
-    BOOL numbered = stem && [stem rangeOfCharacterFromSet:NSCharacterSet.decimalDigitCharacterSet].location != NSNotFound;
-    self.sequence.state = numbered && self.sequence.enabled ? NSControlStateValueOn : NSControlStateValueOff;
+    BOOL series = self.sequence.enabled && panel.URLs.count == 1 && self.inSeries(panel.URL.fileSystemRepresentation);
+    self.sequence.state = series ? NSControlStateValueOn : NSControlStateValueOff;
     [self updateOrder];
 }
 @end
 
-NSArray<NSURL *> *bae_import_panel(NSView *owner, NSArray<NSString *> *labels, NSArray<NSString *> *sequenceExtensions,
-                                   NSArray<NSString *> *sequenceFormats, bool *sequences, bool *alphabetical,
+NSArray<NSURL *> *bae_import_panel(NSView *owner, bool multiple, NSArray<NSString *> *labels,
+                                   NSArray<NSString *> *sequenceExtensions,
+                                   NSArray<NSString *> *sequenceFormats, bool (*inSeries)(const char *path),
+                                   bool *sequences, bool *alphabetical,
                                    bool *createComp, NSInteger *importKind) NS_RETURNS_RETAINED;
-NSArray<NSURL *> *bae_import_panel(NSView *owner, NSArray<NSString *> *labels, NSArray<NSString *> *sequenceExtensions,
-                                   NSArray<NSString *> *sequenceFormats, bool *sequences, bool *alphabetical,
+NSArray<NSURL *> *bae_import_panel(NSView *owner, bool multiple, NSArray<NSString *> *labels,
+                                   NSArray<NSString *> *sequenceExtensions,
+                                   NSArray<NSString *> *sequenceFormats, bool (*inSeries)(const char *path),
+                                   bool *sequences, bool *alphabetical,
                                    bool *createComp, NSInteger *importKind) {
     NSOpenPanel *panel = NSOpenPanel.openPanel;
     panel.title = labels[0];
-    panel.canChooseDirectories = YES;
+    // Not multiple: one file for an item that is there already, and only how
+    // its sequence is read.
+    panel.canChooseDirectories = multiple;
     panel.canChooseFiles = YES;
-    panel.allowsMultipleSelection = YES;
+    panel.allowsMultipleSelection = multiple;
     NSButton *sequence = [NSButton checkboxWithTitle:labels[1] target:nil action:nil];
     sequence.state = NSControlStateValueOn;
     NSButton *create = [NSButton checkboxWithTitle:labels[2] target:nil action:nil];
@@ -66,6 +73,7 @@ NSArray<NSURL *> *bae_import_panel(NSView *owner, NSArray<NSString *> *labels, N
     delegate.formats = [NSDictionary dictionaryWithObjects:sequenceFormats forKeys:sequenceExtensions];
     delegate.sequenceTemplate = labels[8];
     delegate.unavailable = labels[1];
+    delegate.inSeries = inSeries;
     delegate.order = order;
     delegate.create = create;
     sequence.target = delegate;
@@ -76,7 +84,8 @@ NSArray<NSURL *> *bae_import_panel(NSView *owner, NSArray<NSString *> *labels, N
     delegate.kind = kind;
     [delegate panelSelectionDidChange:panel];
     NSStackView *kindRow = [NSStackView stackViewWithViews:@[[NSTextField labelWithString:labels[4]], kind]];
-    NSStackView *options = [NSStackView stackViewWithViews:@[kindRow, sequence, order, create]];
+    NSStackView *options = [NSStackView stackViewWithViews:multiple ? @[kindRow, sequence, order, create]
+                                                                        : @[sequence, order]];
     options.orientation = NSUserInterfaceLayoutOrientationVertical;
     options.alignment = NSLayoutAttributeLeading;
     options.edgeInsets = NSEdgeInsetsMake(6, 12, 6, 12);

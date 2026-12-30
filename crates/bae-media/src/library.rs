@@ -45,6 +45,7 @@ use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
 use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant};
 
+use bae_model::psd::LayerKey;
 use bae_platform::memory::Pressure;
 use parking_lot::Mutex;
 
@@ -343,7 +344,7 @@ pub struct DecoderLimits {
 }
 
 /// Whether the machine's memory limits the decoders of a movie, not
-/// [`MAX_SESSIONS`]: on an M4 eight layers of one 4K movie draw ten times as
+/// [`max_sessions`]: on an M4 eight layers of one 4K movie draw ten times as
 /// fast with a decoder each. Not measured on Windows yet.
 const BY_MEMORY: bool = cfg!(target_vendor = "apple");
 
@@ -373,7 +374,12 @@ const BYTES_PER_DECODER: u64 = 16 << 20;
 const FILLING_MS: u64 = 1000;
 /// Decoders kept per movie (with [`BY_MEMORY`], of a small one): playheads
 /// beyond this share the least recently used one (seeking it).
-const MAX_SESSIONS: usize = if BY_MEMORY { 64 } else { 6 };
+fn max_sessions() -> usize {
+    match BY_MEMORY {
+        true => 64,
+        false => bae_gpu::level::now().decoders,
+    }
+}
 /// Decoders unused for this long may close to make room for a new playhead
 /// within [`DecoderLimits::budget`] (playing layers ask for frames every few
 /// tens of milliseconds and keep theirs).
@@ -542,7 +548,8 @@ impl FrameJob {
         }
         if let Some(sequence) = &self.file.sequence {
             let start = Instant::now();
-            let frame = sequence.frame_gpu(&self.request, &self.gpu, input, &mut self.pixels)?;
+            let frame =
+                whole(|| sequence.frame_gpu(&self.request, &self.gpu, input, &mut self.pixels))?;
             self.file.pace.lock().decoded(start.elapsed());
             // A scrub, relink or reversal may have overtaken this read.
             let state = library.queue.state.lock();
@@ -943,6 +950,51 @@ impl QueueState {
     }
 }
 
+/// What `make` puts on the graphics card. Where that has no memory for all it takes, what
+/// comes of it is black, or no picture at all: it is given up and nobody keeps it, which says
+/// nothing about the file.
+fn whole<T>(make: impl FnOnce() -> Result<T, MediaError>) -> Result<T, MediaError> {
+    let faults = bae_gpu::Faults::begin();
+    let made = make()?;
+    if faults.any() {
+        REFUSED.refused(Instant::now());
+        return Err(MediaError::Canceled);
+    }
+    REFUSED.made();
+    Ok(made)
+}
+
+/// Pictures the graphics card had no memory for ([`whole`]). They are asked for again with
+/// every frame that is drawn: the queue does not decode them each time, only to throw them
+/// away, but tries one a second until one finds room, then all.
+static REFUSED: Refused = Refused(Mutex::new(None));
+
+/// When the next is tried; `None`: there is room.
+struct Refused(Mutex<Option<Instant>>);
+
+impl Refused {
+    const REST: Duration = Duration::from_secs(1);
+
+    fn refused(&self, now: Instant) {
+        *self.0.lock() = Some(now + Self::REST);
+    }
+
+    fn made(&self) {
+        *self.0.lock() = None;
+    }
+
+    /// Whether whoever asks may try now. One of all that ask, while there was no room.
+    fn may_try(&self, now: Instant) -> bool {
+        let mut next = self.0.lock();
+        match *next {
+            Some(at) if now < at => return false,
+            Some(_) => *next = Some(now + Self::REST),
+            None => {}
+        }
+        true
+    }
+}
+
 /// Keep the worker and its completion path alive on unwind builds. Release
 /// builds abort on panic, so malformed input must still return normal errors.
 fn guarded_decode<T>(
@@ -1083,7 +1135,15 @@ impl DecodeQueue {
                                 || self.state.lock().wanted.contains(&key),
                             )
                             .map(Some),
-                        Stage::Decode => job.decode(&library, input).map(|()| None),
+                        Stage::Decode => {
+                            while !REFUSED.may_try(Instant::now()) {
+                                if !self.state.lock().wanted.contains(&key) {
+                                    return Err(MediaError::Canceled);
+                                }
+                                std::thread::sleep(Duration::from_millis(20));
+                            }
+                            job.decode(&library, input).map(|()| None)
+                        }
                     }
                 });
                 #[cfg(test)]
@@ -1232,8 +1292,20 @@ pub struct MediaLibrary {
     created: Instant,
     /// When idle decoders were last closed ([`Self::now`]).
     swept: AtomicU64,
-    /// Files that failed to open, with why ([`Self::open_error`]).
-    failed: Mutex<HashMap<PathBuf, String>>,
+    /// Files that failed to open, and layers of Photoshop files, with why
+    /// ([`Self::open_error`]).
+    failed: Mutex<HashMap<(PathBuf, Option<LayerKey>), Failure>>,
+}
+
+/// Why a file did not open.
+struct Failure {
+    why: String,
+    /// [`MediaError::needs_component`].
+    component: bool,
+    /// [`MediaError::is_held`].
+    held: bool,
+    /// The Photoshop file was read, and has no such layer.
+    gone: bool,
 }
 
 impl std::fmt::Debug for MediaLibrary {
@@ -1274,18 +1346,62 @@ impl MediaLibrary {
 
     /// Why `path` could not be opened or a frame of it decoded the last time
     /// it was tried (a codec the system lacks, a damaged file); `None` once
-    /// it opens, or after [`Self::invalidate`].
-    pub fn open_error(&self, path: &Path) -> Option<String> {
-        self.failed.lock().get(path).cloned()
+    /// it opens, or after [`Self::invalidate`]. `layer`: of a Photoshop file that one alone:
+    /// one the file does not have says nothing about the others.
+    pub fn open_error(&self, path: &Path, layer: Option<LayerKey>) -> Option<String> {
+        let of = (path.to_owned(), layer);
+        Some(self.failed.lock().get(&of)?.why.clone())
     }
 
-    fn failed(&self, path: &Path, error: &MediaError) {
+    /// Whether something of `path` could not be read, and then whether that is because another
+    /// program had it. (A layer that a Photoshop file does not have is not in this.)
+    pub fn unread(&self, path: &Path) -> Option<bool> {
+        let failed = self.failed.lock();
+        let of_it = failed.iter().filter(|((of, _), f)| of == path && !f.gone);
+        of_it.map(|(_, f)| f.held).reduce(|a, b| a || b)
+    }
+
+    /// Whether the decoder component is what `path` needs. A movie or a sound that nobody
+    /// tried yet is opened for that, and closed again.
+    pub fn needs_component(&self, path: &Path) -> bool {
+        if let Some(failure) = self.failed.lock().get(&(path.to_owned(), None)) {
+            return failure.component;
+        }
+        let open = |sources: &Sources| sources.slots.keys().any(|key| key.path == path);
+        if !crate::component::supports(path) || open(&self.sources.lock()) {
+            return false;
+        }
+        let whole = OpenOptions::default();
+        if crate::audio::is_audio_file(path) {
+            // (Not as a movie: it would be one that cannot be read, for it has no picture.)
+            if crate::component::installed() || crate::audio::file_info(path).is_some() {
+                return false;
+            }
+            self.failed(path, &whole, &MediaError::DecoderComponentRequired);
+            return true;
+        }
+        // (As far as the library opens it: no decoder is made for what the headers tell.)
+        match self.formats.open_for_library(path, &whole) {
+            Ok(_) => false,
+            Err(error) => {
+                self.failed(path, &whole, &error);
+                error.needs_component()
+            }
+        }
+    }
+
+    fn failed(&self, path: &Path, options: &OpenOptions, error: &MediaError) {
         if matches!(error, MediaError::Canceled) {
             return;
         }
-        self.failed
-            .lock()
-            .insert(path.to_owned(), error.to_string());
+        let layer = options.psd_layer.map(|layer| layer.key);
+        let failure = Failure {
+            why: error.to_string(),
+            component: error.needs_component(),
+            held: error.is_held(),
+            gone: matches!(error, MediaError::NoLayer { .. }),
+        };
+        self.failed.lock().insert((path.to_owned(), layer), failure);
     }
 
     /// Extracts embedded media under `dir` (e.g. the project's `cache/`
@@ -1484,7 +1600,7 @@ impl MediaLibrary {
             Ok(source) => source,
             Err(error) => {
                 if self.generation.load(Ordering::Acquire) == generation {
-                    self.failed(path, &error);
+                    self.failed(path, options, &error);
                 }
                 return Err(error);
             }
@@ -1492,7 +1608,7 @@ impl MediaLibrary {
         {
             let mut failed = self.failed.lock();
             if !failed.is_empty() {
-                failed.remove(path);
+                failed.remove(&(path.to_owned(), options.psd_layer.map(|layer| layer.key)));
             }
         }
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
@@ -1553,7 +1669,7 @@ impl MediaLibrary {
     /// The decoder to read frame `index` of `file` with, and the frame it was
     /// last asked for: the decoder whose last frame is at or shortly before
     /// `index` (it reads on instead of seeking), else one that has not read
-    /// yet, else (see [`Pick`]) for a movie with fewer than [`MAX_SESSIONS`]
+    /// yet, else (see [`Pick`]) for a movie with fewer than [`max_sessions`]
     /// a new one if the decoder budget has room, else the least recently
     /// used (it seeks). A movie whose decoders all closed gets a new one.
     /// `None` only for [`Pick::Continuing`].
@@ -1626,7 +1742,7 @@ impl MediaLibrary {
                 (None, Some(s))
                     if pick == Pick::Any
                         || !movie
-                        || sessions.len() >= MAX_SESSIONS
+                        || sessions.len() >= max_sessions()
                         || now.saturating_sub(s.used.load(Ordering::Relaxed)) >= REUSE_IDLE_MS =>
                 {
                     Found::Use(take(&s))
@@ -1698,7 +1814,7 @@ impl MediaLibrary {
                     info: slot.file.info.clone(),
                 }));
             }
-            if let Some(why) = self.open_error(path) {
+            if let Some(why) = self.open_error(path, options.psd_layer.map(|layer| layer.key)) {
                 return Err(why);
             }
             if sources.pending.len() >= self.opening.len() || !sources.pending.insert(key.clone()) {
@@ -1766,7 +1882,7 @@ impl MediaLibrary {
             let sessions = file.sessions.lock().clone();
             for session in sessions {
                 if let Some(mut decoder) = session.decoder.try_lock()
-                    && let Some(frame) = decoder.preroll_frame(request, gpu)
+                    && let Ok(Some(frame)) = whole(|| Ok(decoder.preroll_frame(request, gpu)))
                 {
                     session.used.store(self.now(), Ordering::Relaxed);
                     self.cache.insert(key, frame.clone(), true);
@@ -1841,7 +1957,8 @@ impl MediaLibrary {
         let (session, _) = self
             .session(&file, path, options, index, Pick::Open)?
             .expect("opens a decoder");
-        decode(&session, &self.cache, key, &request, gpu).inspect_err(|e| self.failed(path, e))
+        decode(&session, &self.cache, key, &request, gpu)
+            .inspect_err(|e| self.failed(path, options, e))
     }
 
     /// Submit all visible sources of the same render before drawing the
@@ -2104,7 +2221,7 @@ impl MediaLibrary {
         let key = FrameKey::new(file.id, &request);
         let started = Instant::now();
         if !self.cache.contains(&key)
-            && self.queue.wait(key).inspect_err(|e| self.failed(path, e))?
+            && (self.queue.wait(key)).inspect_err(|e| self.failed(path, options, e))?
         {
             crate::timing::waited(started.elapsed());
         }
@@ -2144,7 +2261,7 @@ impl MediaLibrary {
             None => {
                 let started = Instant::now();
                 let frame = decode(&session, &self.cache, key, &request, gpu)
-                    .inspect_err(|e| self.failed(path, e))?;
+                    .inspect_err(|e| self.failed(path, options, e))?;
                 crate::timing::waited(started.elapsed());
                 frame
             }
@@ -2394,7 +2511,7 @@ impl MediaLibrary {
     /// their cached frames. The next request reopens them with new content
     /// hashes.
     pub fn invalidate(&self, path: &Path) {
-        self.failed.lock().remove(path);
+        self.failed.lock().retain(|(of, _), _| of != path);
         self.generation
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let removed: Vec<Slot> = {
@@ -2419,6 +2536,11 @@ impl MediaLibrary {
             self.cache.remove_source(slot.file.id);
             crate::pictures::remove(slot.file.id);
         }
+    }
+
+    /// Another number after each [`Self::invalidate`]: what is known of files may be old.
+    pub fn generation(&self) -> u64 {
+        self.generation.load(Ordering::Acquire)
     }
 
     /// Number of open files.
@@ -2866,8 +2988,14 @@ fn picture(
     if let Some(picture) = crate::pictures::get(key) {
         return Some(Ok(picture));
     }
-    let picture = decoder.decode_picture(request.full_floats)?;
-    let picture = picture.map(|frame| Arc::new(Compact::of(frame, request)));
+    let picture = match decoder.decode_part(request.full_floats) {
+        Some(part) => part.map(|(frame, part)| Compact::of_part(frame, part, request)),
+        None => {
+            let picture = decoder.decode_picture(request.full_floats)?;
+            picture.map(|frame| Compact::of(frame, request))
+        }
+    };
+    let picture = picture.map(Arc::new);
     if let Ok(picture) = &picture {
         crate::pictures::keep(key, picture);
     }
@@ -2886,14 +3014,15 @@ fn decode_locked(
     let still = decoder.info().kind == MediaKind::Still;
     let _ = crate::timing::Steps::take();
     let started = Instant::now();
-    let frame = match still.then(|| picture(decoder, &key, request)).flatten() {
-        Some(picture) => gpu.upload_compact(&*picture?, request)?,
+    let picture = still.then(|| picture(decoder, &key, request)).flatten();
+    let frame = whole(|| match picture {
+        Some(picture) => gpu.upload_compact(&*picture?, request),
         None => Due {
             asked: session.asked.clone(),
             index: request.index,
         }
-        .during(|| decoder.decode_gpu(request, gpu))?,
-    };
+        .during(|| decoder.decode_gpu(request, gpu)),
+    })?;
     session.decoded.store(request.index, Ordering::Relaxed);
     let steps = crate::timing::Steps::take();
     let ms = |time: Duration| time.as_secs_f64() * 1e3;
@@ -3022,6 +3151,25 @@ mod tests {
     /// Two layers show a movie at different sizes in a comp that takes a
     /// second for each layer: the decoder stays at the frame both need until
     /// the second one has it.
+    #[cfg(any(target_vendor = "apple", target_os = "windows"))]
+    #[test]
+    fn without_graphics_memory_one_picture_a_second_is_tried() {
+        let start = Instant::now();
+        let at = |ms: u64| start + Duration::from_millis(ms);
+        let refused = Refused(Mutex::new(None));
+        assert!(refused.may_try(at(0)) && refused.may_try(at(0)));
+        refused.refused(at(0));
+        assert!(!refused.may_try(at(999)));
+        // One of those that wait, and nobody else until it is known what came of it.
+        assert!(refused.may_try(at(1000)));
+        assert!(!refused.may_try(at(1000)));
+        refused.refused(at(1200));
+        assert!(!refused.may_try(at(2100)));
+        assert!(refused.may_try(at(2200)));
+        refused.made();
+        assert!(refused.may_try(at(2201)) && refused.may_try(at(2201)));
+    }
+
     #[cfg(any(target_vendor = "apple", target_os = "windows"))]
     #[test]
     fn a_size_asked_for_by_turns_is_waited_for_however_slow_the_frames_are() {
@@ -3350,7 +3498,7 @@ mod tests {
             let grey = gpu.read_back(&frame).unwrap().pixel_f32(0, 0)[0];
             assert!((grey - 200. / 255.).abs() < 0.02, "{ext}: {grey}");
             assert!(calls.load(Ordering::Relaxed) > 2, "{ext}: never given up");
-            assert_eq!(library.open_error(&first), None);
+            assert_eq!(library.open_error(&first, None), None);
             let state = library.queue.state.lock();
             assert!(state.failures.is_empty(), "{ext}: {:?}", state.failures);
         }
@@ -3478,7 +3626,7 @@ mod tests {
                 };
                 result.unwrap_or_else(|e| panic!("{name}, {interrupts} interrupts: {e}"));
                 assert_eq!(calls.load(Ordering::Relaxed), interrupts + 1, "{name}");
-                assert_eq!(library.open_error(&path), None);
+                assert_eq!(library.open_error(&path, None), None);
             }
             let (library, calls) = library(0, true);
             let Some(result) = read(&library, &path, &open, &request, &gpu) else {
@@ -3541,7 +3689,7 @@ mod tests {
         somebody.join().unwrap();
         println!("{interrupted} of {} reads interrupted", 20 * frames.len());
         assert!(interrupted > 0);
-        assert_eq!(library.open_error(&path), None);
+        assert_eq!(library.open_error(&path, None), None);
     }
 
     #[test]

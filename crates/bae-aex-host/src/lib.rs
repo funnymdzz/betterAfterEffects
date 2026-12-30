@@ -80,6 +80,7 @@ pub mod geometry;
 pub mod gpu;
 pub mod ipc;
 pub mod keys;
+pub mod layers;
 pub mod memory;
 pub mod model;
 pub mod params;
@@ -92,6 +93,7 @@ pub mod selector;
 pub mod sequence;
 pub mod shaders;
 pub mod smart;
+pub mod stay;
 pub mod suites;
 #[cfg(any(test, feature = "testing"))]
 pub mod testing;

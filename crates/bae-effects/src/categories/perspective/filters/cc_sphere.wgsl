@@ -1,14 +1,18 @@
 // Measured order by order: the axes turn the other way round than in Cylinder, and
-// the plug-in turns some of them backward.
+// the plug-in turns some of them backward. (Which, and which of `rotation`'s orders it is,
+// comes first: of its switch in a branch of this one FXC, when it optimizes, made another
+// matrix for order 4, so the Windows packages drew it wrong and no test did.)
 fn sphere_rotation(a:vec3f,order:i32)->mat3x3f {
+    var way=vec3f(1.);var like=6;
     switch order {
-        case 2:{return rotation(radians(vec3f(a.xy,-a.z)),4);}
-        case 3:{return rotation(radians(vec3f(-a.x,a.yz)),5);}
-        case 4:{return rotation(radians(vec3f(-a.x,a.yz)),2);}
-        case 5:{return rotation(radians(vec3f(a.xy,-a.z)),3);}
-        case 6:{return rotation(radians(vec3f(-a.x,a.y,-a.z)),1);}
-        default:{return rotation(radians(a),6);}
+        case 2:{way.z=-1.;like=4;}
+        case 3:{way.x=-1.;like=5;}
+        case 4:{way.x=-1.;like=2;}
+        case 5:{way.z=-1.;like=3;}
+        case 6:{way=vec3f(-1.,1.,-1.);like=1;}
+        default:{}
     }
+    return rotation(radians(a*way),like);
 }
 // Where a point of the unit sphere is on the picture, in pixels from the first one.
 fn sphere_place(object:vec3f)->vec2f{

@@ -89,13 +89,8 @@ pub fn reflection(vm: &mut Vm, o: Obj) -> R {
         }
     }
     let r = vm.new_object();
-    let name = match vm.heap.get(o).kind {
-        Kind::Closure { .. } | Kind::Native { .. } => {
-            let n = Key::Atom(vm.names.name);
-            vm.get(o, n)?
-        }
-        _ => str_value(vm.heap.get(o).class.name()),
-    };
+    // (Of a function too that is its class, not its own name: AE 26.2.1.)
+    let name = str_value(&vm.class_name(o));
     set(vm, r, "name", name);
     set(vm, r, "description", str_value(""));
     set(vm, r, "help", str_value(""));

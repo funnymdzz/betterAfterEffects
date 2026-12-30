@@ -676,3 +676,58 @@ fn an_export_renders_a_frame_again_for_what_an_effect_asks() {
         assert_eq!(pixels[..3], [0, 0, 255], "frame {frame}");
     }
 }
+
+/// A sound that is moved leaves the picture of an effect that takes the comp's layers but
+/// never asked what they are, as most AE plug-ins (#2962). One that asks may go by it.
+#[test]
+fn where_a_sound_is_counts_for_effects_that_ask() {
+    use bae_model::{FrameRate, Time};
+    use bae_render::CompEvaluator as _;
+    let Some(gpu) = bae_gpu::testing::shared_context() else {
+        return;
+    };
+    let mut scene = SceneBuilder::new();
+    let end = Time::from_seconds(5.0);
+    let comp = scene.comp("heard", 16, 16, FrameRate::FPS_30, end).unwrap();
+    let layer = scene
+        .solid_layer(&comp, "l", [1.0, 0.0, 0.0, 1.0], [16, 16], [0.0, 0.0])
+        .unwrap();
+    let sound = scene.layer(&comp, "sound", "audio", None).unwrap();
+    let effects = format!("{layer}/effects");
+    scene.prim(&effects, "Folder").unwrap();
+    let fx = scene.prim(&format!("{effects}/curious"), "Effect").unwrap();
+    let name = Value::String("test.curious".into());
+    scene.set(&fx, "match_name", name).unwrap();
+    scene.set(&fx, "enabled", Value::Bool(true)).unwrap();
+    let mut r = Renderer::new(gpu);
+    for knows in [false, true] {
+        r.effects_mut().register(Arc::new(Curious {
+            def: EffectDef {
+                match_name: "test.curious".into(),
+                name: "Curious".into(),
+                category: String::new(),
+                plugin: None,
+                params: Vec::new(),
+                thread_safe: true,
+                gpu: true,
+            },
+            knows: AtomicBool::new(knows),
+        }));
+        let [first, moved] = [0.0, 2.0].map(|at| {
+            let at = Value::Time(Time::from_seconds(at));
+            scene.set(&sound, "in_point", at).unwrap();
+            let mut evaluator = AnimEvaluator::new(None);
+            let stage = scene.stage();
+            let rc = evaluator.evaluate(stage, &comp, Time::ZERO).unwrap();
+            assert_eq!(r.listens(&rc), knows);
+            let mut frames = bae_render::eval::EvaluatorFrames {
+                stage,
+                evaluator: &mut evaluator,
+            };
+            let request = RenderRequest::default();
+            let key = r.content_key(&rc, &request, Some(&mut frames)).unwrap();
+            key.expect("it has one")
+        });
+        assert_eq!(first != moved, knows);
+    }
+}

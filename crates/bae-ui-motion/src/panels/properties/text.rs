@@ -157,7 +157,7 @@ fn text_section(
         .unwrap_or_else(|| active.map_or(font.as_str(), |(f, _)| f.shown(english)));
     let face_style = active
         .and_then(|(_, face)| face)
-        .map(character::style_name)
+        .map(|face| character::shown_style(face, &font))
         .unwrap_or_default();
     let width = FONT_W.min(ui.available_width() - 23.0).max(60.0);
     row(ui, FIELD_ROW, |ui, left| {
@@ -168,7 +168,13 @@ fn text_section(
     });
     row(ui, FIELD_ROW, |ui, left| {
         common::goto(ui, left + 11.0);
-        let resp = character::combo(ui, &face_style, width, tr("Set the font style"));
+        let axes = crate::ae_panels::axes::has(&font);
+        let room = if axes {
+            crate::ae_panels::axes::BUTTON_W
+        } else {
+            0.0
+        };
+        let resp = character::combo(ui, &face_style, width - room, tr("Set the font style"));
         bae_ui::a11y::value_source(&resp, bae_ui::a11y::VERBATIM_VALUE);
         let faces = active.map_or(&[][..], |(f, _)| f.faces());
         character::style_menu(
@@ -180,6 +186,10 @@ fn text_section(
             family,
             change,
         );
+        if axes {
+            ui.add_space(2.0);
+            crate::ae_panels::axes::button(ui, id, &font, change, gesture);
+        }
     });
     ui.add_space(4.0);
     // Size | leading.

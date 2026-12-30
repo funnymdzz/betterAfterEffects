@@ -22,6 +22,12 @@ use serde_json::json;
 use crate::common;
 
 impl bae_script::ScriptView for crate::SharedSession {
+    fn set_info(&self, lines: &str) {
+        let mut session = self.lock();
+        let note = (session.selected_layers.clone(), lines.to_owned());
+        session.info.note = (!lines.is_empty()).then_some(note);
+    }
+
     fn time(&self, comp: &bae_model::PrimPath) -> bae_model::Time {
         self.lock().time(comp)
     }
@@ -95,6 +101,12 @@ impl bae_script::ScriptView for crate::SharedSession {
 /// The view `script.run` reads, without keeping the session (and its audio
 /// output) alive: a closed session has no selection and its playheads are 0.
 impl bae_script::ScriptView for crate::session::WeakSession {
+    fn set_info(&self, lines: &str) {
+        if let Some(s) = self.upgrade() {
+            bae_script::ScriptView::set_info(&s, lines);
+        }
+    }
+
     fn time(&self, comp: &bae_model::PrimPath) -> bae_model::Time {
         self.upgrade()
             .map_or(bae_model::Time::ZERO, |s| s.time(comp))

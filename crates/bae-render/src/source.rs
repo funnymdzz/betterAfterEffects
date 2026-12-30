@@ -633,6 +633,12 @@ pub trait LayerSource: Send + Sync {
         request: &SourceRequest,
     ) -> Result<GpuImage, RenderError>;
 
+    /// What it draws is as its file was before: the frame is drawn again until the file can be
+    /// read as it is now, and not kept.
+    fn unfinished(&self) -> bool {
+        false
+    }
+
     /// Whether [`render`](Self::render) takes a texture from the frame's pool
     /// for each image, instead of handing out one it keeps or that was drawn
     /// with the frame's batch (what a frame will take is worked out before it
@@ -866,6 +872,12 @@ pub trait SourceProvider: Send + Sync {
 
     /// The source for `content`. Providers may cache by `content.hash`.
     fn source(&self, content: &CustomContent) -> Result<Arc<dyn LayerSource>, RenderError>;
+
+    /// The characters of `content` that are missing in its picture, by font (its name and
+    /// they); `None` when the provider cannot tell.
+    fn undrawn(&self, _content: &CustomContent) -> Option<Vec<(String, String)>> {
+        None
+    }
 
     /// The filled outlines of `content` in layer pixels, for 3D extrusion
     /// (AE's Advanced 3D Geometry Options); `None` when the provider has

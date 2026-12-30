@@ -18,8 +18,11 @@
 //! all keyframes, no more than N keyframes or no more than a duration around the
 //! current time.
 
+use std::collections::HashMap;
+use std::sync::Arc;
+
 use bae_anim::glam::{DMat4, DVec3};
-use bae_anim::{Curve, CurveKind, EvaluatedComp};
+use bae_anim::{AttrOverride, Curve, CurveKind, EvaluatedComp, LayerTiming};
 use bae_model::{AttrSpec, PrimPath, Time};
 use bae_motion::query::{self, CompInfo};
 use bae_motion::{KeyEdit, KeyRef};
@@ -78,12 +81,12 @@ impl PathMode {
 
 #[derive(Clone, Debug)]
 enum PathDrag {
-    /// A keyframe square: its value follows the pointer; `whole`: the Position
-    /// property is selected, so the whole path moves (AE).
+    /// A keyframe square: its value follows the pointer, and `others`, the property's
+    /// other selected keyframes, go along: the whole path with Position selected (AE).
     Key {
         key: KeyRef,
         origin: Pos2,
-        whole: bool,
+        others: Vec<KeyRef>,
     },
     /// A handle (`out`: the outgoing one); `split`: Cmd/Ctrl held at the press, the
     /// other handle stays.
@@ -107,21 +110,42 @@ pub(crate) struct MotionPathState {
     /// The selected layers with keyed Position (not separated), for a
     /// project version and selection: not every selected layer looked up
     /// each frame.
-    keyed: Option<(u64, Vec<PrimPath>, Vec<PrimPath>)>,
+    keyed: Option<(u64, Vec<PrimPath>, Arc<Keyed>)>,
     #[cfg(test)]
     pub(crate) last: Drawn,
 }
 
+/// Layers with keyed Position, and how the keyframes' times relate to the comp's:
+/// looked up in the project once, not for each frame a path goes through.
+#[derive(Default)]
+struct Keyed {
+    layers: Vec<PrimPath>,
+    timings: HashMap<PrimPath, LayerTiming>,
+}
+
 impl MotionPathState {
+    /// Clears transient interaction and test-drawn geometry when motion paths
+    /// are suppressed (e.g. while editing mask/path points).
+    pub(super) fn clear(&mut self) {
+        self.drag = None;
+        self.pressed = None;
+        self.on_screen.clear();
+        self.dots.clear();
+        #[cfg(test)]
+        {
+            self.last = Drawn::default();
+        }
+    }
+
     /// Those of `selected` whose Position is keyed (not separated).
-    fn keyed_layers(&mut self, stage: &bae_model::Stage, selected: &[PrimPath]) -> Vec<PrimPath> {
+    fn keyed_layers(&mut self, stage: &bae_model::Stage, selected: &[PrimPath]) -> Arc<Keyed> {
         if let Some((revision, of, keyed)) = &self.keyed
             && *revision == stage.revision()
             && of == selected
         {
             return keyed.clone();
         }
-        let keyed: Vec<PrimPath> = selected
+        let layers: Vec<PrimPath> = selected
             .iter()
             .filter(|l| {
                 query::attr_spec(stage, l, POSITION).is_some_and(|s| !s.keyframes.is_empty())
@@ -129,6 +153,9 @@ impl MotionPathState {
             })
             .cloned()
             .collect();
+        let timing = |l: &PrimPath| (l.clone(), query::key_timing(stage, l));
+        let timings = layers.iter().map(timing).collect();
+        let keyed = Arc::new(Keyed { layers, timings });
         self.keyed = Some((stage.revision(), selected.to_vec(), keyed.clone()));
         keyed
     }
@@ -164,11 +191,12 @@ struct Point {
 
 /// One motion path: a layer's or a point's.
 struct LayerPath {
-    layer: PrimPath,
     /// What has the keyframes: the layer, a pin or an effect.
     prim: PrimPath,
     attr: String,
     spec: AttrSpec,
+    /// Keyframe time and comp time.
+    timing: LayerTiming,
     /// The values' space (a layer's Position: its parent's) → comp space.
     to_comp: DMat4,
     color: Color32,
@@ -226,11 +254,36 @@ fn shown_keys(spec: &AttrSpec, mode: PathMode, now: Time, rate: f64) -> Vec<Time
     }
 }
 
+/// [`shown_keys`] at comp time `now`, for keyframes with `timing`.
+fn keys_now(spec: &AttrSpec, mode: PathMode, timing: &LayerTiming, now: Time) -> Vec<Time> {
+    let rate = timing.stretch.abs().max(1.0) / 100.0;
+    shown_keys(spec, mode, timing.layer_time(now), 1.0 / rate)
+}
+
+/// Returns the live overridden `AttrSpec` for `(prim, attr)` if present,
+/// falling back to the stage's committed spec.
+fn live_spec<'a>(
+    stage: &'a bae_model::Stage,
+    overrides: &'a [AttrOverride],
+    prim: &PrimPath,
+    attr: &str,
+) -> Option<&'a AttrSpec> {
+    overrides
+        .iter()
+        .find(|o| o.prim == *prim && o.attr == attr)
+        .map(|o| &o.spec)
+        .or_else(|| query::attr_spec(stage, prim, attr))
+}
+
 /// The selected puppet pins with more than one keyframe (one has them all from
 /// the start) and the selected effect points with keyframes.
-fn selected_points(stage: &bae_model::Stage, s: &crate::session::Session) -> Vec<Point> {
+fn selected_points(
+    stage: &bae_model::Stage,
+    s: &crate::session::Session,
+    overrides: &[AttrOverride],
+) -> Vec<Point> {
     let point = |prim: PrimPath, attr: String, least: usize| {
-        let spec = query::attr_spec(stage, &prim, &attr)?;
+        let spec = live_spec(stage, overrides, &prim, &attr)?;
         let place = |k: &bae_model::Keyframe| matches!(k.value, bae_model::Value::Vec2(_));
         (spec.keyframes.len() >= least && spec.keyframes.values().all(place)).then(|| {
             let layer = query::owning_layer(stage, &prim)?;
@@ -257,13 +310,17 @@ fn selected_points(stage: &bae_model::Stage, s: &crate::session::Session) -> Vec
 }
 
 /// The paths of the `keyed` selected layers ([`MotionPathState::keyed_layers`])
-/// and of `points` (`edit` applied as a drag preview).
+/// and of `points` (`overrides` and `edits` applied as live drag previews).
+#[allow(clippy::too_many_arguments)]
 fn layer_paths(
     cx: &PanelContext<'_>,
-    keyed: &[PrimPath],
+    keyed: &Keyed,
+    selected: &[PrimPath],
     points: &[Point],
     comp: &EvaluatedComp,
     prefs: &ViewerPrefs,
+    (mode, now): (PathMode, Time),
+    overrides: &[AttrOverride],
     edits: &[KeyEdit],
 ) -> Vec<LayerPath> {
     let stage = cx.stage;
@@ -275,33 +332,57 @@ fn layer_paths(
             .map_or(8, |v| v as usize);
         prefs.handle_color(bae_ui::theme::label_color(label))
     };
+    let mut layers = keyed.layers.clone();
+    if !overrides.is_empty() {
+        for l in selected {
+            if !layers.contains(l)
+                && overrides
+                    .iter()
+                    .any(|o| o.prim == *l && o.attr == POSITION && !o.spec.keyframes.is_empty())
+                && !bae_motion::dimensions::is_separated(stage, l)
+            {
+                layers.push(l.clone());
+            }
+        }
+    }
     let mut out = Vec::new();
-    for l in crate::common::layers_in(comp, keyed) {
-        let Some(spec) = query::attr_spec(stage, &l.path, POSITION) else {
+    for l in crate::common::layers_in(comp, &layers) {
+        let Some(spec) = live_spec(stage, overrides, &l.path, POSITION) else {
             continue;
         };
         if spec.keyframes.is_empty() || bae_motion::dimensions::is_separated(stage, &l.path) {
             continue;
         }
+        let timing = keyed
+            .timings
+            .get(&l.path)
+            .copied()
+            .unwrap_or_else(|| query::key_timing(stage, &l.path));
+        // Nothing of it shows at this time: it is not even copied.
+        if !edits.iter().any(|e| e.key.path == l.path)
+            && keys_now(spec, mode, &timing, now).is_empty()
+        {
+            continue;
+        }
         let spec = edited(spec, &l.path, POSITION, edits);
         let to_comp = comp.parent_space(l);
         out.push(LayerPath {
-            layer: l.path.clone(),
             prim: l.path.clone(),
             attr: POSITION.to_owned(),
             spec,
+            timing,
             to_comp,
             color: color(&l.path),
         });
     }
     for p in points {
-        let spec = query::attr_spec(stage, &p.prim, &p.attr);
+        let spec = live_spec(stage, overrides, &p.prim, &p.attr);
         if let (Some(l), Some(spec)) = (comp.layer(&p.layer), spec) {
             out.push(LayerPath {
-                layer: p.layer.clone(),
                 prim: p.prim.clone(),
                 attr: p.attr.clone(),
                 spec: edited(spec, &p.prim, &p.attr, edits),
+                timing: query::key_timing(stage, &p.layer),
                 to_comp: l.effect_to_comp(),
                 color: color(&p.layer),
             });
@@ -324,19 +405,15 @@ fn edited(spec: &AttrSpec, prim: &PrimPath, attr: &str, edits: &[KeyEdit]) -> At
 
 /// Geometry of the paths: dots, keyframe squares and handles on screen.
 fn geometry(
-    cx: &PanelContext<'_>,
     info: &CompInfo,
     view: &View,
     paths: &[LayerPath],
     mode: PathMode,
     now: Time,
 ) -> Vec<(usize, Drawn)> {
-    let stage = cx.stage;
     let mut out = Vec::new();
     for (pi, p) in paths.iter().enumerate() {
-        let rate = query::layer_timing(stage, &p.layer).stretch.abs().max(1.0) / 100.0;
-        let key_now = query::to_key_time(stage, &p.layer, now);
-        let times = shown_keys(&p.spec, mode, key_now, 1.0 / rate);
+        let times = keys_now(&p.spec, mode, &p.timing, now);
         let (Some(first), Some(last)) = (times.first().copied(), times.last().copied()) else {
             continue;
         };
@@ -345,10 +422,7 @@ fn geometry(
         };
         let mut d = Drawn::default();
         // A dot per comp frame between the first and last shown keyframes.
-        let (ca, cb) = (
-            query::to_comp_time(stage, &p.layer, first),
-            query::to_comp_time(stage, &p.layer, last),
-        );
+        let (ca, cb) = (p.timing.comp_time(first), p.timing.comp_time(last));
         let (ca, cb) = (ca.min(cb), ca.max(cb));
         let mut f = info.frame_rate.time_to_frame(ca);
         loop {
@@ -357,7 +431,7 @@ fn geometry(
                 break;
             }
             if ct >= ca {
-                let kt = query::to_key_time(stage, &p.layer, ct);
+                let kt = p.timing.layer_time(ct);
                 if let Some(v) = comps(&curve.sample(kt)) {
                     d.dots.push(p.screen(view, vec3(&v)));
                     d.dot_times.push(kt);
@@ -410,7 +484,7 @@ fn drag_edit_one(
     let at = vec3(&comps(&kf.value)?);
     let mut e = KeyEdit::new(key.clone());
     match drag {
-        PathDrag::Key { origin, whole, .. } => {
+        PathDrag::Key { origin, others, .. } => {
             let delta = path.parent_point(view, pointer) - path.parent_point(view, *origin);
             let moved = |value: &bae_model::Value| {
                 let v = comps(value)?;
@@ -421,20 +495,16 @@ fn drag_edit_one(
                     .collect();
                 Some(recompose(value, &moved))
             };
-            if *whole {
-                return Some(
-                    path.spec
-                        .keyframes
-                        .iter()
-                        .filter_map(|(t, k)| {
-                            let mut e = KeyEdit::new(path.key(*t));
-                            e.value = Some(moved(&k.value)?);
-                            Some(e)
-                        })
-                        .collect(),
-                );
+            let mut out = Vec::new();
+            for key in std::iter::once(key).chain(others) {
+                let Some(k) = path.spec.keyframes.get(&key.time) else {
+                    continue;
+                };
+                let mut e = KeyEdit::new(key.clone());
+                e.value = Some(moved(&k.value)?);
+                out.push(e);
             }
-            e.value = Some(moved(&kf.value)?);
+            return Some(out);
         }
         PathDrag::Handle { out, split, .. } => {
             let t = path.parent_point(view, pointer) - at;
@@ -539,6 +609,7 @@ pub(crate) fn frame(
     tool: Tool,
     painter: &egui::Painter,
     prefs: &ViewerPrefs,
+    overrides: &[AttrOverride],
 ) -> PathFrame {
     let mode = PathMode::current(cx.resources);
     #[cfg(test)]
@@ -559,11 +630,22 @@ pub(crate) fn frame(
     }
     let now = session.lock().time(&info.path);
     let pointer = ui.input(|i| i.pointer.interact_pos());
-    let selected = session.lock().selected_layers.clone();
-    let keyed = state.keyed_layers(cx.stage, &selected);
-    let points = selected_points(cx.stage, &session.lock());
-    // Drag preview: the edit the drag would make now, applied locally.
-    let base = layer_paths(cx, &keyed, &points, comp, prefs, &[]);
+    let selected_layers = session.lock().selected_layers.clone();
+    let keyed = state.keyed_layers(cx.stage, &selected_layers);
+    let points = selected_points(cx.stage, &session.lock(), overrides);
+    // Drag preview: live overrides (viewer layer drag, timeline scrub / key
+    // preview) plus the local edit this motion-path drag would make now.
+    let base = layer_paths(
+        cx,
+        &keyed,
+        &selected_layers,
+        &points,
+        comp,
+        prefs,
+        (mode, now),
+        overrides,
+        &[],
+    );
     let preview = match (&state.drag, pointer) {
         (Some(d), Some(p)) => drag_edit(d, &base, view, p),
         _ => Vec::new(),
@@ -571,9 +653,19 @@ pub(crate) fn frame(
     let paths = if preview.is_empty() {
         base
     } else {
-        layer_paths(cx, &keyed, &points, comp, prefs, &preview)
+        layer_paths(
+            cx,
+            &keyed,
+            &selected_layers,
+            &points,
+            comp,
+            prefs,
+            (mode, now),
+            overrides,
+            &preview,
+        )
     };
-    let mut drawn = geometry(cx, info, view, &paths, mode, now);
+    let mut drawn = geometry(info, view, &paths, mode, now);
     for (_, d) in &mut drawn {
         if !shown.tangents {
             d.handles.clear();
@@ -597,10 +689,16 @@ pub(crate) fn frame(
         .collect();
     let selected = session.lock().selected_keys.clone();
 
-    // Paint: dots, handles and their lines, squares (filled when selected).
+    // Paint: connecting path line, frame dots, handles and their lines,
+    // keyframe squares (filled when selected).
     let size = prefs.point_size.max(4.0);
     for (pi, d) in &drawn {
         let c = paths[*pi].color;
+        if d.dots.len() >= 2 {
+            // Fine and dark between the dots: AE 26.2.1 has it at about a third of them.
+            let dim = Stroke::new(1.0, c.gamma_multiply(0.3));
+            painter.add(egui::Shape::line(d.dots.clone(), dim));
+        }
         for p in &d.dots {
             painter.circle_filled(*p, 1.5, c);
         }
@@ -646,7 +744,8 @@ pub(crate) fn frame(
         // The square at the current time sits on the layer itself: dragging there
         // moves the layer with the Selection tool (same value change, and every
         // selected layer moves along).
-        let at_cti = |k: &KeyRef| query::to_comp_time(cx.stage, &k.path, k.time) == now;
+        let at_cti =
+            |k: &KeyRef| crate::common::key_here(cx.stage, &k.path, &k.attr, now) == Some(k.time);
         for (_, d) in &drawn {
             if let Some((k, _)) = d.keys.iter().find(|(k, p)| near(p) && !at_cti(k)) {
                 return Some((k.clone(), None));
@@ -720,17 +819,15 @@ pub(crate) fn frame(
                 },
                 None => {
                     let mut s = session.lock();
-                    let whole = s.selected_keys.contains(&k)
-                        && s.selected_props
-                            .iter()
-                            .any(|(p, a)| *p == k.path && *a == k.attr);
                     if !s.selected_keys.contains(&k) {
                         s.selected_keys = vec![k.clone()];
                     }
+                    let same = |o: &&KeyRef| **o != k && o.path == k.path && o.attr == k.attr;
+                    let others = s.selected_keys.iter().filter(same).cloned().collect();
                     PathDrag::Key {
                         key: k,
                         origin: pos,
-                        whole,
+                        others,
                     }
                 }
             });
@@ -740,7 +837,17 @@ pub(crate) fn frame(
     if state.drag.is_some() && ui.input(|i| i.pointer.any_released()) {
         let edits = match (&state.drag, pointer) {
             (Some(d), Some(p)) => {
-                let base = layer_paths(cx, &keyed, &points, comp, prefs, &[]);
+                let base = layer_paths(
+                    cx,
+                    &keyed,
+                    &selected_layers,
+                    &points,
+                    comp,
+                    prefs,
+                    (mode, now),
+                    &[],
+                    &[],
+                );
                 drag_edit(d, &base, view, p)
             }
             _ => Vec::new(),
@@ -784,6 +891,7 @@ mod tests {
         layer: PrimPath,
         time: f64,
         mods: Modifiers,
+        shapes: Vec<egui::epaint::ClippedShape>,
     }
 
     impl H {
@@ -805,6 +913,7 @@ mod tests {
                 layer: PrimPath::new("/x").unwrap(),
                 time: 0.0,
                 mods: Modifiers::NONE,
+                shapes: Vec::new(),
             };
             let comp = h.run(
                 "comp.create",
@@ -885,6 +994,7 @@ mod tests {
                 cx.focused = true;
                 viewer.ui(ui, &mut cx);
             });
+            self.shapes = std::mem::take(&mut out.shapes);
             out.textures_delta.clear();
             requests
         }
@@ -1084,6 +1194,35 @@ mod tests {
         };
         assert!(near(h.kf(SEC).value, 350.0, 120.0));
         assert!(near(h.kf(0).value, 150.0, 120.0), "{:?}", h.kf(0).value);
+        assert!(
+            near(h.kf(2 * SEC).value, 300.0, 250.0),
+            "it is not selected"
+        );
+        h.stage.undo(&h.author).unwrap();
+        // The same with the time on one of them, where the layer itself is dragged.
+        let info =
+            query::comp_info(&h.stage, h.session().lock().active_comp.as_ref().unwrap()).unwrap();
+        h.session().lock().set_time(&info, Time(SEC));
+        h.frame(Vec::new(), Modifiers::NONE);
+        let r = h.drag(from, from + vec2(50.0 * s, 20.0 * s), Modifiers::NONE);
+        assert_eq!(r.invocations.len(), 1);
+        assert_eq!(r.invocations[0].id, "attr.set_many");
+        h.apply(&r);
+        for (t, x, y) in [
+            (0, 150.0, 120.0),
+            (SEC, 350.0, 120.0),
+            (2 * SEC, 300.0, 250.0),
+        ] {
+            assert!(near(h.kf(t).value, x, y), "{t}: {:?}", h.kf(t).value);
+        }
+        // With none of them selected only the one here.
+        h.stage.undo(&h.author).unwrap();
+        h.session().lock().selected_keys.clear();
+        h.frame(Vec::new(), Modifiers::NONE);
+        let r = h.drag(from, from + vec2(50.0 * s, 20.0 * s), Modifiers::NONE);
+        h.apply(&r);
+        assert!(near(h.kf(SEC).value, 350.0, 120.0));
+        assert!(near(h.kf(0).value, 100.0, 100.0), "{:?}", h.kf(0).value);
     }
 
     #[test]
@@ -1173,5 +1312,149 @@ mod tests {
         h.session().lock().selected_layers.clear();
         h.frame(Vec::new(), Modifiers::NONE);
         assert!(h.drawn().keys.is_empty());
+    }
+
+    #[test]
+    fn draws_a_line_connecting_the_motion_path_dots() {
+        let h = H::new();
+        let dots = h.drawn().dots.clone();
+        assert!(dots.len() >= 2);
+        let line = h.shapes.iter().find_map(|s| match &s.shape {
+            egui::Shape::Path(path) if !path.closed && path.points == dots => Some(&path.stroke),
+            _ => None,
+        });
+        let dot = h.shapes.iter().find_map(|s| match &s.shape {
+            egui::Shape::Circle(c) if c.center == dots[1] => Some(c.fill),
+            _ => None,
+        });
+        let (line, dot) = (line.expect("a line through the dots"), dot.expect("a dot"));
+        // (Darker than the dots, as in AE.)
+        let dim = dot.gamma_multiply(0.3);
+        assert!(matches!(line.color, egui::epaint::ColorMode::Solid(c) if c == dim));
+    }
+
+    #[test]
+    fn motion_path_updates_live_during_layer_drag_and_key_preview() {
+        let mut h = H::new();
+        let comp = query::comps(&h.stage)[0].clone();
+        let info = query::comp_info(&h.stage, &comp).unwrap();
+        // Move CTI to the first keyframe (t = 0, position (100, 100)).
+        h.session().lock().set_time(&info, Time::ZERO);
+        h.frame(Vec::new(), Modifiers::NONE);
+
+        let view = h.viewer.last_view.unwrap();
+        let start = view.to_screen(DVec2::new(100.0, 100.0));
+        let target = view.to_screen(DVec2::new(160.0, 140.0));
+
+        // Start dragging the layer in the viewer without releasing yet.
+        h.frame(vec![Event::PointerMoved(start)], Modifiers::NONE);
+        h.button(start, true, Modifiers::NONE);
+        for i in 1..=4 {
+            let p = start + (target - start) * (i as f32 / 4.0);
+            let r = h.frame(vec![Event::PointerMoved(p)], Modifiers::NONE);
+            assert!(r.invocations.is_empty(), "drag must remain uncommitted");
+        }
+        // Motion path must reflect the dragged position live before release.
+        assert!(
+            h.key_pos(0).distance(target) < 1.0,
+            "expected key at t=0 near {target:?} while dragging, got {:?}",
+            h.key_pos(0)
+        );
+        assert!(
+            h.drawn().dots[0].distance(target) < 1.0,
+            "expected first path dot near {target:?} while dragging, got {:?}",
+            h.drawn().dots[0]
+        );
+        let r = h.button(target, false, Modifiers::NONE);
+        h.apply(&r);
+
+        // Timeline / Graph Editor key_preview must also update the motion path live.
+        let mut spec = query::attr_spec(&h.stage, &h.layer, POSITION)
+            .unwrap()
+            .clone();
+        spec.keyframes.get_mut(&Time(SEC)).unwrap().value = Value::Vec3([300.0, 220.0, 0.0]);
+        h.session().lock().key_preview = Some(crate::session::KeyPreview {
+            owner: "graph",
+            specs: vec![AttrOverride {
+                prim: h.layer.clone(),
+                attr: POSITION.to_owned(),
+                spec,
+            }],
+            committed: None,
+        });
+        h.frame(Vec::new(), Modifiers::NONE);
+        let preview_pos = h
+            .viewer
+            .last_view
+            .unwrap()
+            .to_screen(DVec2::new(300.0, 220.0));
+        assert!(
+            h.key_pos(SEC).distance(preview_pos) < 1.0,
+            "expected key at 1s near {preview_pos:?} during key_preview, got {:?}",
+            h.key_pos(SEC)
+        );
+    }
+
+    /// How long a frame of the window takes with 1000 keyframes on the path, all of them shown:
+    /// at rest, a keyframe dragged, the layer dragged on one. Run with
+    /// `cargo test --release -p bae-ui-motion a_path_of_1000_keyframes_costs -- --ignored --nocapture`.
+    #[test]
+    #[ignore = "benchmark"]
+    fn a_path_of_1000_keyframes_costs() {
+        let mut h = H::new();
+        let mut prefs = bae_prefs::Preferences::default();
+        prefs.set(bae_prefs::keys::MOTION_PATH_MODE, "all_keyframes");
+        h.resources
+            .insert(Arc::new(bae_prefs::PrefsStore::new(prefs)));
+        // One every other frame, around the picture.
+        let step = SEC / 15;
+        let place = |i: i64| {
+            let (sin, cos) = (i as f64 * 0.05).sin_cos();
+            [
+                320.0 + (100.0 + i as f64 * 0.1) * cos,
+                180.0 + (60.0 + i as f64 * 0.08) * sin,
+                0.0,
+            ]
+        };
+        let edits: Vec<Json> = (0..1000)
+            .map(|i| {
+                let value = json!({"type": "vec3", "value": place(i)});
+                json!({"path": h.layer, "attr": POSITION, "time": i * step, "value": value})
+            })
+            .collect();
+        h.run("attr.set_many", json!({"edits": edits, "auto_key": true}));
+        h.frame(Vec::new(), Modifiers::NONE);
+        let middle = |h: &mut H, event: &dyn Fn(i32) -> Vec<Event>| {
+            let mut times: Vec<f64> = (0..61)
+                .map(|i| {
+                    let begun = std::time::Instant::now();
+                    h.frame(event(i), Modifiers::NONE);
+                    begun.elapsed().as_secs_f64() * 1000.0
+                })
+                .collect();
+            times.sort_by(f64::total_cmp);
+            times[30]
+        };
+        let rest = middle(&mut h, &|_| Vec::new());
+        let drag = |h: &mut H, at: Pos2| {
+            h.frame(vec![Event::PointerMoved(at)], Modifiers::NONE);
+            h.button(at, true, Modifiers::NONE);
+            let to = |i: i32| vec![Event::PointerMoved(at + vec2(10.0 + i as f32 * 0.5, 8.0))];
+            let time = middle(h, &to);
+            h.button(at + vec2(40.0, 8.0), false, Modifiers::NONE);
+            time
+        };
+        let at = h.key_pos(700 * step);
+        let key = drag(&mut h, at);
+        let comp = query::comps(&h.stage)[0].clone();
+        let info = query::comp_info(&h.stage, &comp).unwrap();
+        h.session().lock().set_time(&info, Time(300 * step));
+        h.frame(Vec::new(), Modifiers::NONE);
+        let at = h.key_pos(300 * step);
+        let layer = drag(&mut h, at);
+        eprintln!(
+            "PERF 1000 keyframes, {} dots: at rest {rest:.2} ms, a keyframe dragged {key:.2} ms, the layer dragged {layer:.2} ms",
+            h.drawn().dots.len()
+        );
     }
 }

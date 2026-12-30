@@ -76,6 +76,11 @@ fn short() -> bool {
     pressure(free, reserve) == Pressure::Critical || free.is_some_and(|free| free < reserve / 2)
 }
 
+/// [`short`], for who would start more processes.
+pub fn is_short() -> bool {
+    short()
+}
+
 /// Whether no other runner that works holds more than `pid`, which holds `bytes`.
 fn largest(working: &mut Vec<(u32, u64, Instant)>, pid: u32, bytes: u64, now: Instant) -> bool {
     // (One that is done is not looked at any more.)

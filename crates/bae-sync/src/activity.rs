@@ -12,10 +12,11 @@ use bae_model::ColdSort as _;
 use std::collections::BTreeMap;
 
 use bae_model::loro::{
-    Counter, ID, IdSpan, Lamport, LoroDoc, LoroValue, PeerID, TreeID, TreeParentId,
+    Counter, ID, IdSpan, Lamport, LoroDoc, LoroMap, LoroValue, PeerID, TreeID, TreeParentId,
     ValueOrContainer, VersionVector,
 };
 use bae_model::{AuthorId, PrimPath, Stage, SublayerId};
+use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::conflicts::Element;
 use crate::ops::{Target, Walker};
@@ -26,7 +27,7 @@ const RUN_GAP: i64 = 120;
 const TREE: &str = "prims";
 
 /// What one edit touched.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 enum Touch {
     Attr {
         node: TreeID,
@@ -51,6 +52,7 @@ struct Commit {
     lamport: Lamport,
     at: i64,
     author: Option<AuthorId>,
+    agent: Option<String>,
     label: Option<String>,
     what: What,
 }
@@ -112,6 +114,8 @@ pub struct Entry {
     pub sublayer: SublayerId,
     /// `None`: the commit names nobody (an older build, or bookkeeping).
     pub author: Option<AuthorId>,
+    /// The agent that made it in the author's name (an agent connected to the window).
+    pub agent: Option<String>,
     /// Unix seconds of the first and the last edit.
     pub first_at: i64,
     pub last_at: i64,
@@ -274,6 +278,7 @@ impl Activity {
             out.push(Entry {
                 sublayer: c.sublayer.clone(),
                 author: c.author.clone(),
+                agent: c.agent.clone(),
                 first_at: c.at,
                 last_at: c.at,
                 label: c.label.clone(),
@@ -305,6 +310,7 @@ fn same_run(e: &Entry, c: &Commit) -> bool {
         && !is_going_back(c.label.as_deref())
         && e.sublayer == c.sublayer
         && e.author == c.author
+        && e.agent == c.agent
         && a == b
         && x == y
         && c.at - e.last_at <= RUN_GAP
@@ -327,6 +333,7 @@ fn read_span(
         let start = change.id.counter;
         let end = start + Counter::try_from(change.len).unwrap_or(1);
         let mut touches = Vec::new();
+        let mut seen = FxHashSet::default();
         let mut rollback = false;
         let mut author = None;
         walker.walk(IdSpan::new(peer, start, end), |op| {
@@ -351,7 +358,7 @@ fn read_span(
                 Target::Other(node) => Touch::Other(node),
                 Target::Bookkeeping(_) => return,
             };
-            if !touches.contains(&touch) {
+            if seen.insert(touch.clone()) {
                 touches.push(touch);
             }
         });
@@ -359,14 +366,13 @@ fn read_span(
         if rollback {
             continue;
         }
-        let Some(what) = what_of(&touches) else {
+        let Some(what) = what_of(&touches, &|node| is_scope(doc, node)) else {
             continue;
         };
-        let label = change
-            .message
-            .as_deref()
+        let message = (change.message.as_deref())
             .and_then(|m| serde_json::from_str::<serde_json::Value>(m).ok())
-            .and_then(|v| v.get("label")?.as_str().map(str::to_owned));
+            .unwrap_or_default();
+        let label = (message.get("label")).and_then(|l| l.as_str().map(str::to_owned));
         out.push(Commit {
             sublayer: id.clone(),
             id: ID::new(peer, start),
@@ -374,26 +380,78 @@ fn read_span(
             lamport: change.lamport,
             at: change.timestamp,
             author,
+            agent: crate::ops::agent_of(&message).map(str::to_owned),
             label,
             what,
         });
     }
 }
 
+/// Whether `node` only holds others (a layer's `effects`, the project's `comps`): made with the
+/// first of them, it is nothing somebody added.
+fn is_scope(doc: &LoroDoc, node: TreeID) -> bool {
+    let tree = doc.get_tree(TREE);
+    let Ok(meta) = tree.get_meta(node) else {
+        return false;
+    };
+    let text = |meta: &LoroMap, key: &str| match meta.get(key) {
+        Some(ValueOrContainer::Value(LoroValue::String(s))) => Some(s.to_string()),
+        _ => None,
+    };
+    let name = text(&meta, "name").unwrap_or_default();
+    match text(&meta, "type").as_deref() {
+        // (The project's settings: written down with the first that is changed.)
+        None | Some("Project") => true,
+        // Folders people make are in the project, or in one another; those of a layer, a comp or
+        // a group hold its effects, masks, markers.
+        Some("Folder") => match tree.parent(node) {
+            Some(TreeParentId::Node(parent)) => {
+                let above = tree.get_meta(parent).ok();
+                match above.as_ref().and_then(|m| text(m, "type")).as_deref() {
+                    Some("Folder") => {
+                        name == "solids"
+                            && above.and_then(|m| text(&m, "name")).as_deref() == Some("assets")
+                    }
+                    Some(_) => true,
+                    // (Only the way to another's prim: it does not say what it is.)
+                    None => matches!(
+                        name.as_str(),
+                        "effects" | "masks" | "markers" | "contents" | "animators" | "solids"
+                    ),
+                }
+            }
+            _ => matches!(name.as_str(), "comps" | "assets"),
+        },
+        Some(_) => false,
+    }
+}
+
 /// What one commit's touches amount to; `None` for none.
-fn what_of(touches: &[Touch]) -> Option<What> {
-    let created: Vec<(TreeID, Option<TreeID>)> = touches
-        .iter()
-        .filter_map(|t| match t {
-            Touch::Created { node, parent } => Some((*node, *parent)),
-            _ => None,
-        })
-        .collect();
-    let top: Vec<TreeID> = created
-        .iter()
-        .filter(|(_, p)| !p.is_some_and(|p| created.iter().any(|(n, _)| *n == p)))
-        .map(|(n, _)| *n)
-        .collect();
+fn what_of(touches: &[Touch], is_scope: &dyn Fn(TreeID) -> bool) -> Option<What> {
+    // What was made, but not what is in it; what only holds it is not it either.
+    let (mut top, mut scopes) = (Vec::new(), Vec::new());
+    // Whether what is made in a node made here goes with something above it. (A node is made
+    // before what is in it.)
+    let mut goes_with: FxHashMap<TreeID, bool> = FxHashMap::default();
+    for t in touches {
+        let Touch::Created { node, parent } = t else {
+            continue;
+        };
+        let within = parent.is_some_and(|p| goes_with.get(&p) == Some(&true));
+        let scope = !within && is_scope(*node);
+        goes_with.insert(*node, !scope);
+        if scope {
+            scopes.push(*node);
+        } else if !within {
+            top.push(*node);
+        }
+    }
+    let sets = |t: &Touch| matches!(t, Touch::Attr { .. });
+    // (An edit on another's prim makes the way to it in one's own sublayer: only an edit.)
+    if top.is_empty() && !touches.iter().any(sets) {
+        top.extend(scopes.first());
+    }
+    let made = |n: &TreeID| goes_with.contains_key(n);
     if let Some(&node) = top.first() {
         return Some(What::Created {
             node,
@@ -425,6 +483,7 @@ fn what_of(touches: &[Touch]) -> Option<What> {
                 }
                 *node
             }
+            Touch::Other(n) if made(n) => continue,
             Touch::Moved(n) | Touch::Other(n) => *n,
             Touch::Created { .. } | Touch::Deleted(_) => continue,
         };
@@ -444,8 +503,8 @@ fn what_of(touches: &[Touch]) -> Option<What> {
         .collect();
     let only_attrs = !attrs.is_empty()
         && touches.iter().all(|t| match t {
-            Touch::Attr { .. } => true,
-            Touch::Other(n) => attr_nodes.contains(n),
+            Touch::Attr { .. } | Touch::Created { .. } => true,
+            Touch::Other(n) => made(n) || attr_nodes.contains(n),
             _ => false,
         });
     Some(match (nodes.len(), only_attrs, attrs.as_slice()) {
@@ -471,10 +530,14 @@ fn what_of(touches: &[Touch]) -> Option<What> {
 pub struct NodeInfo {
     /// Its path now; `None` once deleted.
     pub path: Option<PrimPath>,
-    /// Its stored name (a layer's or effect's `name` value when it has one).
+    /// The name people gave it or see it by (a layer's or effect's `name` value).
+    pub title: Option<String>,
+    /// The name it is stored by, the last part of its path.
     pub name: String,
     /// Its prim type (`Comp`, `Layer`, `Effect`, …), if stored.
     pub kind: Option<String>,
+    /// An effect's `match_name`: what its parameters are called depends on it.
+    pub match_name: Option<String>,
 }
 
 /// [`NodeInfo`] of `node` in `stage`'s sublayer `sublayer`.
@@ -487,29 +550,51 @@ pub fn node_info(stage: &Stage, sublayer: &SublayerId, node: TreeID) -> Option<N
         Some(ValueOrContainer::Value(LoroValue::String(s))) => Some(s.to_string()),
         _ => None,
     };
-    let shown = match meta.get("attrs") {
-        Some(ValueOrContainer::Container(bae_model::loro::Container::Map(attrs))) => {
-            match attrs.get_deep_value() {
-                LoroValue::Map(m) => match m.get("name") {
-                    Some(LoroValue::Map(a)) => match a.get("value") {
-                        Some(LoroValue::String(s)) if !s.is_empty() => Some(s.to_string()),
-                        _ => None,
-                    },
-                    _ => None,
-                },
+    let attrs = match meta.get("attrs") {
+        Some(ValueOrContainer::Container(bae_model::loro::Container::Map(attrs))) => Some(attrs),
+        _ => None,
+    };
+    // A value is stored as its JSON: `{"type":"string","value":"Title"}`.
+    let said = |attr: &str| match attrs.as_ref()?.get(attr)? {
+        ValueOrContainer::Container(bae_model::loro::Container::Map(a)) => {
+            match serde_json::from_str(&text(a.get("value"))?).ok()? {
+                bae_model::Value::String(s) if !s.is_empty() => Some(s),
                 _ => None,
             }
         }
         _ => None,
     };
-    let name = shown
-        .or_else(|| text(meta.get("name")))
-        .or_else(|| path.as_ref().map(|p| p.name().to_owned()))?;
+    let name = text(meta.get("name")).or_else(|| path.as_ref().map(|p| p.name().to_owned()))?;
     Some(NodeInfo {
         path,
+        title: said("name"),
         name,
         kind: text(meta.get("type")),
+        match_name: said("match_name"),
     })
+}
+
+/// The layer `node` is or was in (itself for a layer), also when both are deleted; else `node`.
+pub fn node_layer(stage: &Stage, sublayer: &SublayerId, node: TreeID) -> TreeID {
+    let Some(layer) = stage.sublayer(sublayer) else {
+        return node;
+    };
+    let tree = layer.doc().get_tree(TREE);
+    let is_layer = |n: TreeID| {
+        tree.get_meta(n).is_ok_and(|m| {
+            matches!(m.get("type"), Some(ValueOrContainer::Value(LoroValue::String(s))) if s.as_str() == "Layer")
+        })
+    };
+    let mut at = node;
+    loop {
+        if is_layer(at) {
+            return at;
+        }
+        match tree.parent(at) {
+            Some(TreeParentId::Node(parent)) => at = parent,
+            _ => return node,
+        }
+    }
 }
 
 /// Whether `node` is in the tree of `stage`'s sublayer (not deleted).

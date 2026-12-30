@@ -93,6 +93,7 @@ impl Command for PasteTextFormatting {
                     attr: SOURCE.into(),
                     time,
                     value: Value::TextDocument(Box::new(doc)),
+                    exact: false,
                 },
             )?;
         }

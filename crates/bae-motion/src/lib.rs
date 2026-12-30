@@ -86,6 +86,7 @@ pub mod camera_track;
 pub mod cleanup;
 pub mod comp;
 pub mod comp_from_items;
+mod comp_length;
 pub mod content;
 pub mod data;
 pub mod dimensions;
@@ -95,6 +96,7 @@ pub mod essential_media;
 pub mod expressions;
 pub mod fill;
 pub mod import;
+pub mod insert_time;
 pub mod interpret;
 pub mod items;
 pub mod keys;
@@ -112,10 +114,12 @@ pub mod photoshop;
 pub mod point_nulls;
 pub mod precompose;
 pub mod preset;
+pub mod preset_save;
 pub mod project_settings;
 pub mod proxy;
 pub mod puppet;
 pub mod query;
+mod rename;
 pub mod renumber;
 mod reparent;
 pub mod replace_source;
@@ -200,9 +204,10 @@ pub use time::{
 
 /// Register every motion command.
 pub fn register_commands(r: &mut CommandRegistry) {
-    // A rename through `attr.set` rewrites the expressions it breaks, as
-    // AE does (bae_anim::fix_expressions).
-    bae_anim::follow_renames();
+    // Every rename takes along what names the old name.
+    rename::follow_renames();
+    // The mask a text goes along has the mode AE gives it, whatever command puts it there.
+    bae_model::after_each_command(text_path::settle);
     let results = [
         r.register(CreateComp),
         r.register(items::DuplicateItems),
@@ -334,6 +339,7 @@ pub fn register_commands(r: &mut CommandRegistry) {
         r.register(shape::ConvertToPath),
         r.register(BakeExpression),
         r.register(work_area::LiftWorkArea),
+        r.register(insert_time::InsertTime),
         r.register(AnimateText),
         r.register(AddTextSelector),
         r.register(RemoveTextAnimators),

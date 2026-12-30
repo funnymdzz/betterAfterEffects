@@ -30,6 +30,9 @@ impl fmt::Debug for Actions {
     }
 }
 
+/// The panel of [`Invocation::plugin_market`].
+pub const PLUGIN_MARKET: &str = "plugin_market";
+
 /// A request to run a command id with JSON parameters (`Null` = no parameters;
 /// model commands receive `{}` instead).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -52,6 +55,18 @@ impl Invocation {
             id: id.into(),
             params,
         }
+    }
+
+    /// Window ▸ Plug-in Market (`bae-ui-market`), in a window of its own the first time.
+    pub fn plugin_market() -> Self {
+        let params = serde_json::json!({ "id": PLUGIN_MARKET, "float": [1060.0, 720.0] });
+        Self::with_params("window.panel", params)
+    }
+
+    /// Opens the panel `id` with what is found there by `text`.
+    pub fn search_in(id: &str, text: &str) -> Self {
+        let params = serde_json::json!({ "id": id, "search": text });
+        Self::with_params("window.panel", params)
     }
 
     /// The `"id"` string parameter (`workspace.switch`, `window.panel`).
@@ -107,6 +122,8 @@ pub mod ids {
     /// (without params: open Edit Workspaces).
     pub const NEW_WORKSPACE: &str = "workspace.new";
     pub const ASSIGN_WORKSPACE_SHORTCUT: &str = "workspace.assign_shortcut";
+    /// Open "Import from After Effects": its workspaces and settings.
+    pub const IMPORT_FROM_AE: &str = "app.import_from_ae";
     /// Open the Edit Workspaces dialog (reorder, hide, delete).
     pub const EDIT_WORKSPACES: &str = "workspace.edit";
     /// Open (or focus) a panel; params `{"id": "<panel id>"}`.
@@ -135,6 +152,11 @@ pub mod ids {
     /// Open the help documentation.
     pub const HELP: &str = "help.docs";
     /// Say `{"text": "…"}` in the status bar: why what the user just did
-    /// changed nothing.
+    /// changed nothing. With `"action": {"label", "id", "params"}` a link after it, with
+    /// `"stays": true` until something else is said.
     pub const NOTICE: &str = "ui.notice";
+    /// Show `{"path": "…"}` in its folder, or the nearest folder there is.
+    pub const REVEAL_FILE: &str = "ui.reveal_file";
+    /// Bring the panel `{"panel": "…"}` to the front, open or not.
+    pub const SHOW_PANEL: &str = "ui.show_panel";
 }

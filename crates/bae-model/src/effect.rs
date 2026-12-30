@@ -12,7 +12,10 @@
 //! project goes back to AE.
 
 pub mod camera_tracks;
+pub mod curves;
 pub mod exr;
+pub mod lumetri;
+pub mod mesh;
 pub mod stabilizer;
 use indexmap::IndexMap;
 use schemars::JsonSchema;
@@ -32,8 +35,13 @@ pub fn param_id(attr: &str) -> Option<u32> {
     attr.strip_prefix("param:")?.parse().ok()
 }
 
-/// The id of the source menu (Source, Masks, Effects & Masks: 1, 2, 3) of
-/// layer parameter `layer_id`. AE keeps it with the layer, not as a parameter.
+/// How much of its layer a layer parameter reads, as AE's menu beside it says
+/// ([`layer_stage_id`]): its source, with its masks, with its masks and effects.
+pub const LAYER_STAGES: [&str; 3] = ["Source", "Masks", "Effects & Masks"];
+
+/// The id of the source menu ([`LAYER_STAGES`]: 1, 2, 3; unset: Source) of
+/// layer parameter `layer_id`. AE keeps it with the layer, not as a parameter:
+/// definitions need not have it.
 pub const fn layer_stage_id(layer_id: u32) -> u32 {
     layer_id.wrapping_add(0x10000)
 }
@@ -41,6 +49,11 @@ pub const fn layer_stage_id(layer_id: u32) -> u32 {
 /// Attribute of an effect instance naming the mask of its layer it is
 /// limited to (Compositing Options > Masks): a reference to a `Mask` prim.
 pub const MASK_ATTR: &str = "compositing:mask";
+
+/// Attribute of an effect instance: how much of its result shows, in percent (Compositing
+/// Options > Effect Opacity; 100 when it is not there). Named as what an AE project keeps in
+/// its `ADBE Effect Built In Params`: BAE kept it so before it drew it.
+pub const OPACITY_ATTR: &str = "ae:ADBE_Effect_Built_In_Params:ADBE_Effect_Mask_Opacity";
 
 /// Attribute of an effect instance holding a pseudo effect's definition
 /// (an [`EffectDef`] as JSON), from the project or preset that brought it.
@@ -231,6 +244,10 @@ pub struct ParamFlags {
     /// `effect.renumber_params` has moved it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub former_id: Option<u32>,
+    /// A checkbox that AE has no name for: what is called its name is the text beside
+    /// its box, and the name column is empty.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub nameless: bool,
 }
 
 /// [`ParamFlags::default_ref`] of a layer parameter that starts on the
@@ -245,11 +262,12 @@ fn is_zero(n: &i32) -> bool {
 /// after placement. This also determines the space of authored point values,
 /// for 2D and 3D layers alike. Mask vertices themselves stay layer-local.
 /// Text and shape layers, and `collapsed` ones: pre-comps with Collapse
-/// Transformations and vector footage with Continuously Rasterize on. AE keeps
-/// the points as fractions of that image's size, so its numbers change when
-/// the switch does (AE 26.2.1).
-pub fn effects_in_comp_space(kind: &str, collapsed: bool) -> bool {
-    matches!(kind, "shape" | "text") || collapsed
+/// Transformations and vector footage with Continuously Rasterize on. And
+/// adjustment layers, whatever their size and transform: their effects see what
+/// is below them. AE keeps the points as fractions of that image's size, so its
+/// numbers change when the switch does (AE 26.2.1).
+pub fn effects_in_comp_space(kind: &str, collapsed: bool, adjustment: bool) -> bool {
+    matches!(kind, "shape" | "text") || collapsed || adjustment
 }
 
 /// [`effects_in_comp_space`] for the layer `layer` of `stage`.
@@ -261,14 +279,15 @@ pub fn layer_effects_in_comp_space(stage: &crate::Stage, layer: &crate::PrimView
             .and_then(|s| stage.prim(s))
             .is_some_and(|s| s.value("kind").and_then(Value::as_str) == Some("vector"))
     };
-    let on = layer
-        .value("collapse_transformation")
-        .and_then(Value::as_bool)
-        == Some(true);
+    let on = |switch| layer.value(switch).and_then(Value::as_bool) == Some(true);
     layer
         .value("kind")
         .and_then(Value::as_str)
-        .is_some_and(|kind| effects_in_comp_space(kind, on && (kind == "pre_comp" || vector())))
+        .is_some_and(|kind| {
+            let collapsed = on("collapse_transformation") && (kind == "pre_comp" || vector());
+            let adjustment = kind == "adjustment" || on("adjustment_layer");
+            effects_in_comp_space(kind, collapsed, adjustment)
+        })
 }
 
 /// Coordinate system of point controls for a layer or one of its children.
@@ -605,7 +624,7 @@ mod tests {
         let mut reg = EffectRegistry::new();
         reg.register(def);
         let m = "ADBE Easy Levels2";
-        reg.check_param(m, "param:0002", &Value::Bytes(vec![0; 8]))
+        reg.check_param(m, "param:0002", &Value::Bytes(vec![0; 8].into()))
             .unwrap();
         reg.check_param(m, "param:0002", &Value::FloatList(vec![0.0; 25]))
             .unwrap();

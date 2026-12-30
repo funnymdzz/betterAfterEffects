@@ -135,9 +135,13 @@ fn position_and_text_of_a_layer_the_agent_made() {
         Some(Value::TextDocument(d)) => assert_eq!(d.text, "Bye"),
         other => panic!("{other:?}"),
     }
-    assert_eq!(notes, vec![taken(&text, "text:source")]);
+    // Its name goes with its text.
+    let both = vec![taken(&text, "text:source"), taken(&text, "name")];
+    assert_eq!(notes, both);
+    let name = Value::String("Bye".into());
+    assert_eq!(fx.value(&text, "name"), Some(name));
     // The rest of the proposal stays up for review.
-    assert!(fx.proposes(&text, "name"));
+    assert!(fx.proposes(&text, "kind"));
 }
 
 /// An attribute the agent never set: nothing to take over.

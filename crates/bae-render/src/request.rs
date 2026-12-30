@@ -121,8 +121,9 @@ pub struct RenderRequest {
     pub format: WorkFormat,
     /// Preview or final.
     pub purpose: RenderPurpose,
-    /// Every layer is worked on whole, also where nothing of it can show: the same
-    /// picture, slower. Only for the tests that compare the two.
+    /// Every layer is worked on whole, also where nothing of it can show, and drawn, also
+    /// where another covers it: the same picture, slower. Only for the tests that compare
+    /// the two.
     pub whole_layers: bool,
 }
 

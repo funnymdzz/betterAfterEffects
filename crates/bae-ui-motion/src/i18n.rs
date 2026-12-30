@@ -51,7 +51,6 @@ pub(crate) const ZH: &[(&str, &str)] = &[
     ("Timeline Columns", "时间轴列"),
     ("Column Width", "列宽"),
     ("Timeline Layer List", "时间轴图层列表"),
-    ("Label and Layer Number", "标签和图层编号"),
     // Command title (`layer.auto_orient`).
     ("Auto-Orient", "自动定向"),
     // Command title (`project.set_settings`).
@@ -103,6 +102,10 @@ pub(crate) const ZH: &[(&str, &str)] = &[
     ("Composition Switch", "合成开关"),
     ("Crop Comp", "裁剪合成"),
     ("Delete Keyframes", "删除关键帧"),
+    // What AE calls the step (its Undo menu)
+    ("Toggle Keyframes", "切换关键帧"),
+    ("Enable Stop Watch(es)", "启用停止监视"),
+    ("Disable Stop Watch(es)", "禁用停止监视"),
     ("Move Keyframes", "移动关键帧"),
     ("Paste Keyframes", "粘贴关键帧"),
     ("Caching frames", "正在缓存帧"),
@@ -123,6 +126,8 @@ pub(crate) const ZH: &[(&str, &str)] = &[
     // Composition viewer: an effect or the text renderer still warming up.
     ("Preparing…", "正在准备…"),
     ("Time Stretch", "时间伸缩"),
+    ("Layer In Time", "图层入点时间"),
+    ("Layer Out Time", "图层出点时间"),
     ("New Item", "新建项"),
     // Panel-scoped zoom shortcuts (timeline: = / -, viewer: . / , / ?)
     ("Zoom In Time", "放大时间"),
@@ -211,6 +216,7 @@ pub(crate) fn all() -> Vec<(&'static str, &'static str)> {
         crate::dialogs::photoshop_layers::ZH,
         crate::data_layers::ZH,
         crate::model_layers::ZH,
+        crate::attr_names::ZH,
         crate::dialogs::scene_edit::ZH,
         crate::dialogs::collect_files::ZH,
         crate::dialogs::package_project::ZH,

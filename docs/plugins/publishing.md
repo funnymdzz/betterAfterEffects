@@ -1,5 +1,7 @@
 # 打包、安装与版本
 
+> **规范还在定，先别发布。**种类、分类、装好以后放在哪，这几条还会改。现在可以自己做、自己用，也可以让别人从你的 GitHub 地址安装；往插件市场投稿等定稿，定了会写在这里。
+
 对应规格 §5.1、§6、§7、§20。
 
 ## 插件包
@@ -19,13 +21,33 @@ com.example.vignette/
   README.md、LICENSE
 ```
 
-分发时可以把整个目录打成 `.baeplugin`（zip）：清单在压缩包根目录，或者在唯一的一层顶级目录里。默认最大 256 MiB。安装 `.baeplugin` 的命令（`bae plugin install`，同时是 Agent 能调用的命令）在后续版本提供；现在把插件目录复制到下面的插件目录即可。
-
-发布前用检查工具确认没有错误：
+分发时把整个目录打成一个 `.baeplugin`（zip）：清单在压缩包根目录，或者在唯一的一层顶级目录里。解开后最大 256 MiB。
 
 ```sh
-bae plugin check com.example.vignette
+bae plugin check com.example.vignette      # 检查，和加载时做的一样
+bae plugin pack com.example.vignette       # 写出 com.example.vignette-1.0.0.baeplugin 和 bae-plugin.json
 ```
+
+两个文件一起放进 GitHub 的 Release，别人就能直接从你的仓库安装，见[把插件放进插件市场](market.md)第 3 步。
+
+同样的文件每次打出来的包一个字节都不差。包里只能有插件用得上的文件：清单、`.wgsl`、`.js`、`.jsx`、`.json`、`.baepreset`、`.ffx`、`.bae`、`.baez`、`.cube`、`.3dl`、图片、`.md`、`.txt`、许可证。有别的文件就不能装；以 `.` 开头的、打包得到的那两个，不算在内，也不会装进去。
+
+## 安装和卸载
+
+```sh
+bae plugin install com.example.vignette-1.0.0.baeplugin   # 或者给一个文件夹
+bae plugin install example/vignette                       # GitHub 上的公开仓库，最新的 Release；@1.0.0 指定一版
+bae plugin info com.example.vignette                      # 里面有什么，要什么权限
+bae plugin disable com.example.vignette                   # 留着，不加载；enable 恢复
+bae plugin remove com.example.vignette
+```
+
+- 装在用户插件目录的 `<插件 ID>/<版本>/`，装新版时旧版随后删掉。新版加载不了，旧版不动。
+- 带脚本的插件第一次不会装：列出它能做什么和一个批准码（退出码 3），加 `--approve <批准码>` 再运行一次才装。批准码只对这一版、这些文件、这些权限有效。
+- `bae plugin install` 不装带原生代码的插件。自己开发的，照旧把目录放进插件目录。
+- 都有 `--json`。安装时不运行插件里的任何东西。
+
+更多见[插件市场](../spec/plugin-market.md)。
 
 ## 插件目录（作用域）
 
@@ -38,7 +60,7 @@ bae plugin check com.example.vignette
 
 目录里可以直接放插件目录（开发时方便），也可以用 `<插件 ID>/<版本>/` 的布局让多个版本并存。以 `.` 开头的目录会被跳过。设置 `BAE_HOME=<目录>` 时用户目录都在 `<目录>` 下。环境变量 `BAE_PLUGIN_PATH`（多个目录用 `:` 分隔，Windows 用 `;`）里的目录也会被扫描，按工程作用域处理，开发插件时用。
 
-BAE 启动时扫描所有插件目录并加载生效的版本，问题写进日志，不会让启动失败。`bae plugin list [--json]` 列出每个目录、找到的插件、状态（`loaded` 已加载、`inactive` 有更高版本、`failed` 加载失败及原因）和效果。
+BAE 启动时扫描所有插件目录并加载生效的版本，问题写进日志，不会让启动失败。`bae plugin list [--json]` 列出每个目录、找到的插件、状态（`loaded` 已加载、`inactive` 有更高版本、`disabled` 已停用、`failed` 加载失败及原因）和效果。清单里的 `host`（要哪个版本的 BAE）和 `platforms` 不符合的不加载，列在 `failed`。
 
 工程里的声明式插件不需要信任确认就能加载：它们不执行本地代码，最多占用 GPU，共享工程可以直接打开。
 
@@ -79,6 +101,6 @@ BAE 启动时扫描所有插件目录并加载生效的版本，问题写进日�
 
 `api`（插件 API 版本）是宿主对插件的承诺：同一主版本里，新宿主可以运行为旧次版本写的插件。0.x 是设计阶段，次版本之间也可能不兼容；ABI 1.0 起冻结。
 
-## 签名与市场
+## 市场
 
-插件签名、插件市场和付费以后再定。按规格 §21.4，安装命令会记录包的内容哈希，已安装的插件被改动时在插件管理器里提示（随安装命令一起提供）。
+怎么把插件放进 BAE 的插件市场，见[插件市场](../spec/plugin-market.md)。安装时记下包的内容指纹，装好以后文件被改动过，`bae plugin info` 会说出来。

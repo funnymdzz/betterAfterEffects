@@ -6,7 +6,7 @@
 //! Preview shows the project as it is
 //! ([`bae_ui::action::ids::REVERT_PREVIEW`]).
 
-use bae_model::{PREVIEW, UNDO_GROUP, UndoGroup};
+use bae_model::PREVIEW;
 use bae_ui::PanelContext;
 use serde_json::{Value, json};
 
@@ -75,10 +75,10 @@ impl LivePreview {
             return;
         }
         *self = Self::default();
-        let group = UndoGroup::new();
-        for (id, mut params) in commands {
-            params[UNDO_GROUP] = json!(group);
-            cx.invoke_with(id, params);
-        }
+        cx.one_step(|cx| {
+            for (id, params) in commands {
+                cx.invoke_with(id, params);
+            }
+        });
     }
 }

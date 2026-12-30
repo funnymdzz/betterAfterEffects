@@ -210,7 +210,7 @@ fn backdrops_the_layer_cache_keeps_are_not_overwritten() {
 /// image's distances are a fiftieth of a pixel off in places).
 #[test]
 fn near_and_far_outlines_draw_the_same_stroke_and_glow() {
-    let Some(gpu) = bae_gpu::testing::shared_context() else {
+    let Some(gpu) = bae_gpu::testing::context_as_written() else {
         return;
     };
     let styled = |size: f64, position: i64| {
@@ -246,7 +246,7 @@ fn near_and_far_outlines_draw_the_same_stroke_and_glow() {
 /// bits as with its colours along, for blurs of one pass and of a pyramid.
 #[test]
 fn blurred_coverage_alone_has_the_same_bits() {
-    let Some(gpu) = bae_gpu::testing::shared_context() else {
+    let Some(gpu) = bae_gpu::testing::context_as_written() else {
         return;
     };
     let on = |id: u32| (id, Value::Bool(true));
@@ -368,7 +368,7 @@ fn skipped_even_tiles_have_the_same_bits() {
 /// every blend mode of the shadow and the stroke and at any opacity.
 #[test]
 fn the_light_kernel_draws_the_same() {
-    let Some(gpu) = bae_gpu::testing::shared_context() else {
+    let Some(gpu) = bae_gpu::testing::context_as_written() else {
         return;
     };
     let shadow = |mode: i64, knockout: bool| {
@@ -447,7 +447,7 @@ fn apart(a: &[[u32; 4]], b: &[[u32; 4]]) -> (f32, f32) {
 /// most styles need draw the same bits as those for all of it.
 #[test]
 fn the_few_kernels_draw_the_same() {
-    let Some(gpu) = bae_gpu::testing::shared_context() else {
+    let Some(gpu) = bae_gpu::testing::context_as_written() else {
         return;
     };
     let on = |ids: &[u32]| {

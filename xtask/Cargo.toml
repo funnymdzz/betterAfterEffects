@@ -16,6 +16,7 @@ bae-delta = { workspace = true, features = ["make"] }
 png.workspace = true
 # What packages are signed with (sign.rs).
 ed25519-compact.workspace = true
+semver.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2 = { version = "0.11.1", default-features = false }

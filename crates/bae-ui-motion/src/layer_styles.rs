@@ -56,6 +56,14 @@ impl Item {
     }
 }
 
+/// What parameter `id` of a layer's styles is called: in English and in Chinese.
+pub(super) fn label_of(id: u32) -> Option<(&'static str, &'static str)> {
+    styles::GROUPS.iter().find_map(|g| {
+        let field = g.fields.iter().find(|f| f.id == id);
+        (field.map(|f| (f.name, f.zh))).or_else(|| (g.enabled == id).then_some((g.name, g.zh)))
+    })
+}
+
 fn items() -> impl Iterator<Item = Item> {
     [
         ("Convert to Editable Styles", "convert"),
@@ -175,11 +183,9 @@ impl ActionHandler for Actions {
             let mut s = session.lock();
             for l in layers {
                 s.reveal.remove(&l);
-                s.reveal_style_groups
-                    .extend([l.to_string(), format!("{l}#styles")]);
+                s.open_groups.extend([l.to_string(), format!("{l}#styles")]);
                 if !item.style.is_empty() {
-                    s.reveal_style_groups
-                        .push(format!("{l}#styles#{}", item.style));
+                    s.open_groups.push(format!("{l}#styles#{}", item.style));
                 }
             }
         }

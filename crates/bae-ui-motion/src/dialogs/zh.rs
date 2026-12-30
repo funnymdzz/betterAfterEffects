@@ -138,6 +138,10 @@ pub(crate) const ZH: &[(&str, &str)] = &[
         "Mercury GPU 加速 (DirectX)",
     ),
     ("Mercury Software Only", "仅 Mercury 软件"),
+    (
+        "BAE always renders with the graphics card. In 8 and 16 bits per channel, Mercury Software Only rounds the result of every effect, as After Effects does.",
+        "BAE 的画面都用显卡渲染，选哪一项都一样。每通道 8 位和 16 位时，选“仅 Mercury 软件”会把每个效果的结果取整，和 AE 一样。",
+    ),
     // Render Settings and Output Module Settings (docs/reference/ae/ui/dialogs).
     ("Quality:", "品质:"),
     ("Best", "最佳"),
@@ -211,11 +215,16 @@ pub(crate) const ZH: &[(&str, &str)] = &[
     ("256 Grays", "256 种灰色"),
     ("Floating Point Gray", "浮点灰度"),
     ("Straight (Unmatted)", "直接（无遮罩）"),
+    (
+        "After Effects reads this kind of file as Straight, and edges can turn dark. For After Effects, choose Straight.",
+        "AE 会把这种文件当成直接来读，边上可能发黑；给 AE 用请选直接。",
+    ),
     ("Premultiplied (Matted)", "预乘（遮罩）"),
     ("Starting #:", "开始 #:"),
     ("Use Comp Frame Number", "使用合成帧编号"),
     ("Format Options...", "格式选项..."),
     ("VBR, Target {rate} Mbps", "VBR，目标 {rate} Mbps"),
+    ("CBR, Target {rate} Mbps", "CBR，目标 {rate} Mbps"),
     (
         "om:Lock Aspect Ratio to {w}:{h} ({ratio})",
         "锁定长宽比为 {w}:{h} ({ratio})",
@@ -281,6 +290,10 @@ pub(crate) const ZH: &[(&str, &str)] = &[
     ),
     ("TIFF Options", "TIFF 选项"),
     ("JPEG Options", "JPEG 选项"),
+    ("Targa Options", "Targa 选项"),
+    ("24 bits/pixel", "24 位/像素"),
+    ("32 bits/pixel", "32 位/像素"),
+    ("RLE Compression", "RLE 压缩"),
     ("Image Options", "图像选项"),
     ("LZW Compression", "LZW 压缩"),
     ("IBM PC Byte Order", "IBM 公司电脑字节顺序"),

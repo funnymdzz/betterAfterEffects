@@ -13,9 +13,10 @@
 use std::sync::Mutex;
 
 use after_effects_sys as ae;
-use bae_aex_host::ipc::MaskPath;
+use bae_aex_host::ipc::{LayerDetail, LayerKind, MaskPath};
 
-use super::{STUB_SLOTS, Stub, bad, by_name, fresh, ok};
+use super::{STUB_SLOTS, Stub, bad, by_name, fresh, locked, ok};
+use crate::host::tree::TreeEntry;
 use crate::host::{FrameCall, When, running, unsupported};
 
 /// The running frame.
@@ -53,6 +54,54 @@ pub(super) unsafe fn mask<'a>(mask: ae::AEGP_MaskRefH) -> Option<(usize, &'a Mas
     Some((index, frame.masks.get(index)?))
 }
 
+/// Whether the masks that come with the frame lie in the comp, which is what the effects of a
+/// text or of shapes draw in: the PF suites say them so.
+pub(super) fn lie_in_comp(frame: &FrameCall) -> bool {
+    matches!(frame.when.layer.kind, LayerKind::Text | LayerKind::Shape)
+}
+
+/// Mask `index` of the effect's layer, `m`, where it is in the layer (AEGP's suites, AE
+/// 26.2.1). `tree`: the layer's.
+pub(super) fn in_layer(m: &MaskPath, tree: &[TreeEntry], index: usize) -> Option<MaskPath> {
+    let masks = tree.iter().find(|e| e.match_name == *"ADBE Mask Parade")?;
+    let parts = &tree[*masks.children.get(index)? as usize].children;
+    let part = |name: &str| {
+        let mut parts = parts.iter().map(|c| &tree[*c as usize]);
+        parts.find(|e| e.match_name == *name)
+    };
+    let shape = part("ADBE Mask Shape")?.path.as_ref()?;
+    let mut own = m.clone();
+    own.vertices.clone_from(&shape.vertices);
+    if let Some(e) = part("ADBE Mask Feather") {
+        own.feather = [e.value[0], e.value[1]];
+    }
+    if let Some(e) = part("ADBE Mask Offset") {
+        own.expansion = e.value[0];
+    }
+    Some(own)
+}
+
+/// The masks of the effect's layer where they are in the layer. (Until BAE sent its tree, which
+/// it is asked for: as they came.)
+pub(super) fn of_layer(frame: &mut FrameCall) -> Vec<MaskPath> {
+    let mut masks = frame.masks.clone();
+    if !lie_in_comp(frame) || masks.is_empty() {
+        return masks;
+    }
+    let slot = frame.slot(frame.when.layer.id);
+    let tree = slot.map_or(&[][..], crate::host::CompSlot::entries);
+    if tree.is_empty() {
+        frame.want_layers(LayerDetail::Trees);
+        return masks;
+    }
+    for (i, m) in masks.iter_mut().enumerate() {
+        if let Some(own) = in_layer(m, tree, i) {
+            *m = own;
+        }
+    }
+    masks
+}
+
 /// An outline handle owning a copy of `m`.
 pub(super) fn new_outline(m: &MaskPath) -> ae::AEGP_MaskOutlineValH {
     Box::into_raw(Box::new(m.clone())).cast()
@@ -81,7 +130,7 @@ unsafe fn outline<'a>(outline: ae::AEGP_MaskOutlineValH) -> Option<&'a mut MaskP
 fn no_project_change() -> ae::A_Err {
     // SAFETY: called in a command or an idle hook.
     match unsafe { running() } {
-        Some(_) => crate::gaps::refused(ae::A_Err_GENERIC as ae::A_Err),
+        Some(_) => locked(),
         None => bad(),
     }
 }
@@ -293,7 +342,11 @@ unsafe extern "C" fn num_segments(
     // SAFETY: the plug-in's outline and out value.
     match unsafe { (outline(o), fresh(count)) } {
         (Some(m), Some(out)) => {
-            *out = segments(m) as ae::A_long;
+            // (One of no points, which is open, has one less: AE 26.2.1.)
+            *out = match m.vertices.is_empty() && !m.closed {
+                true => -1,
+                false => segments(m) as ae::A_long,
+            };
             ok()
         }
         _ => bad(),
@@ -706,4 +759,108 @@ pub(super) fn outline_suite(version: i32) -> Option<*const std::ffi::c_void> {
         ),
     ];
     by_name(ae::kAEGPMaskOutlineSuite, version, &given, &OUTLINE_TABLES)
+}
+
+#[cfg(test)]
+mod tests {
+    use bae_aex_host::ipc::{CompLayer, Depth, IDENTITY, StreamGroup, StreamKind, StreamNode};
+
+    use super::*;
+    use crate::host::{Call, World};
+
+    fn part(name: &str, kind: StreamKind, value: [f64; 4]) -> StreamNode {
+        StreamNode {
+            match_name: name.into(),
+            kind,
+            value,
+            ..StreamNode::default()
+        }
+    }
+
+    fn group(name: &str, group: StreamGroup, children: Vec<StreamNode>) -> StreamNode {
+        StreamNode {
+            match_name: name.into(),
+            group,
+            children,
+            ..StreamNode::default()
+        }
+    }
+
+    /// Shapes with a mask around the middle of the comp: the frame has it where that is seen
+    /// (the PF suites say it so), AEGP's suites where it is in the layer, whose middle is its
+    /// origin. BAE is asked for the layer's tree when it did not come.
+    #[test]
+    fn a_mask_of_shapes_is_told_where_it_is_in_the_layer() {
+        let at = |x: f64, y: f64| MaskPath {
+            id: 1,
+            name: "Mask 1".into(),
+            closed: true,
+            inverted: false,
+            mode: 1,
+            vertices: vec![[x, y, 0.0, 1.0, 0.0, 0.0]],
+            opacity: 80.0,
+            feather: [4.0, 4.0],
+            expansion: 6.0,
+            linear_falloff: false,
+            feathers: Vec::new(),
+        };
+        let mut path = part("ADBE Mask Shape", StreamKind::Path, [0.0; 4]);
+        path.path = Some(at(-60.0, -40.0));
+        let mask = vec![
+            path,
+            part("ADBE Mask Feather", StreamKind::TwoD, [2.0, 2.0, 0.0, 0.0]),
+            part("ADBE Mask Offset", StreamKind::OneD, [3.0, 0.0, 0.0, 0.0]),
+        ];
+        let mask = group("ADBE Mask Atom", StreamGroup::Named, mask);
+        let masks = group("ADBE Mask Parade", StreamGroup::Indexed, vec![mask]);
+        let root = group("ADBE Vector Layer", StreamGroup::Named, vec![masks]);
+        let layer = |tree: Option<StreamNode>| CompLayer {
+            id: 1,
+            start: 0.0,
+            in_point: 0.0,
+            out_point: 5.0,
+            stretch: 1.0,
+            adjustment: false,
+            three_d: false,
+            kind: LayerKind::Shape,
+            to_world: Some(IDENTITY),
+            effects: Vec::new(),
+            streams: Vec::new(),
+            facts: None,
+            tree: tree.map(std::sync::Arc::new),
+            text_outlines: Vec::new(),
+            nested: None,
+            definitions: Vec::new(),
+            keys: None,
+        };
+        let mut when = crate::host::tests::still_frame();
+        for (kind, tree, x, wanted) in [
+            (LayerKind::Shape, Some(root), -60.0, None),
+            (LayerKind::Shape, None, 100.0, Some(LayerDetail::Trees)),
+            // (One of a solid is in the layer anyway.)
+            (LayerKind::Av, None, 100.0, None),
+        ] {
+            when.layer.kind = kind;
+            let mut pixels = [0u8; 32];
+            let mut input = World {
+                width: 4,
+                height: 2,
+                depth: Depth::Eight,
+                origin: [0, 0],
+                pixels: &mut pixels,
+            };
+            Call::running_frame(when, &mut input, &mut [], &[layer(tree)], true, |call| {
+                let frame = call.frame.as_mut().unwrap();
+                frame.masks = vec![at(100.0, 50.0)];
+                let told = of_layer(frame);
+                assert_eq!(told[0].vertices[0][0], x);
+                assert_eq!(told[0].opacity, 80.0);
+                let own = x < 0.0;
+                assert_eq!(told[0].feather[0], if own { 2.0 } else { 4.0 });
+                assert_eq!(told[0].expansion, if own { 3.0 } else { 6.0 });
+                assert_eq!(frame.layers_wanted.take(), wanted);
+                assert_eq!(frame.masks[0].vertices[0][0], 100.0);
+            });
+        }
+    }
 }

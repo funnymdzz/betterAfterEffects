@@ -298,3 +298,32 @@ fn names_never_reach_into_the_values() {
     }
     panic!("the name column did not get narrower");
 }
+
+/// AE: a click on a layer's Duration or Stretch opens Time Stretch, one on its In or Out the
+/// dialog for that time.
+#[test]
+fn a_click_on_a_layers_times_opens_their_dialogs() {
+    use crate::timeline::Column;
+    let mut h = H::new();
+    let mut tl = h.bars();
+    let at = tl.last_panes[2].expect("In/Out pane button").center();
+    h.click(&mut tl, at, Modifiers::NONE);
+    h.frame(&mut tl, Vec::new(), Modifiers::NONE);
+    let layer = h.layer.clone();
+    let row = tl.last_in_out.iter().find(|(p, ..)| *p == layer).unwrap();
+    let (cell, cols) = (row.1, tl.last_cols.clone().unwrap().0);
+    let to = |c: Column| cell.center() + vec2(cols.x(c) - cols.x(Column::In), 0.0);
+    let dialogs = crate::dialogs::shared(&h.resources);
+    for column in [Column::In, Column::Out, Column::Duration, Column::Stretch] {
+        let r = h.click(&mut tl, to(column), Modifiers::NONE);
+        assert!(r.invocations.is_empty());
+        let open = format!("{:?}", dialogs.lock().open.take());
+        let wanted = match column {
+            Column::In => "GoToTime(GoToTime { of: In(",
+            Column::Out => "GoToTime(GoToTime { of: Out(",
+            _ => "TimeStretch(",
+        };
+        assert!(open.contains(wanted), "{column:?}: {open}");
+        h.frame(&mut tl, Vec::new(), Modifiers::NONE);
+    }
+}

@@ -247,6 +247,17 @@ thread_local! {
 /// Glyph bounds [`GLYPH_BOXES`] keeps before it starts over.
 const GLYPH_BOXES_LIMIT: usize = 1 << 16;
 
+/// How far the stroke of `paint` reaches past the outline.
+fn stroke_reach(paint: &TextPaint) -> f64 {
+    paint.stroke.map_or(0.0, |s| {
+        let k = match s.join {
+            LineJoin::Miter => s.miter_limit.max(1.0),
+            _ => 1.0,
+        };
+        s.width.max(0.0) / 2.0 * k
+    })
+}
+
 /// The bounds of each glyph of `run`, in order (`None`: its font does not
 /// parse).
 fn glyph_boxes(run: &GlyphRun) -> Option<Vec<GlyphBox>> {
@@ -518,18 +529,34 @@ impl TextLayout {
     /// Ink bounds of all glyphs in layer space; `with_stroke` adds half the stroke
     /// width (times the miter limit for miter joins). `None` when nothing is drawn.
     pub fn bounds(&self, with_stroke: bool) -> Option<Rect> {
-        self.ink_bounds(Affine::IDENTITY, |paint| {
-            match (with_stroke, paint.stroke) {
-                (true, Some(s)) => {
-                    let k = match s.join {
-                        LineJoin::Miter => s.miter_limit.max(1.0),
-                        _ => 1.0,
-                    };
-                    s.width.max(0.0) / 2.0 * k
-                }
-                _ => 0.0,
-            }
+        self.ink_bounds(Affine::IDENTITY, |paint| match with_stroke {
+            true => stroke_reach(paint),
+            false => 0.0,
         })
+    }
+
+    /// The text without the glyphs that do not show in `within` once `matrix` places it; those
+    /// of runs that `keep` says are all there.
+    #[cfg(feature = "render")]
+    pub(crate) fn shown_in(
+        &self,
+        matrix: Affine,
+        within: Rect,
+        keep: impl Fn(&GlyphRun) -> bool,
+    ) -> Self {
+        let mut part = self.clone();
+        for (run, whole) in part.runs.iter_mut().zip(&self.runs) {
+            let boxes = (!keep(whole)).then(|| glyph_boxes(whole)).flatten();
+            let Some(boxes) = boxes else { continue };
+            let mut boxes = boxes.into_iter();
+            run.glyphs.retain(|g| {
+                let b = boxes.next().flatten();
+                let ink = self.glyph_ink(whole, g, b, matrix, stroke_reach);
+                // (A pixel more for its soft edge.)
+                ink.is_none_or(|ink| ink.inflate(1.0, 1.0).overlaps(within))
+            });
+        }
+        part
     }
 
     /// AE's `sourceRectAtTime` (AE-TXT-007): the glyphs' ink, each grown by its
@@ -577,35 +604,48 @@ impl TextLayout {
             let Some(boxes) = glyph_boxes(run) else {
                 continue;
             };
-            let lean = (f64::from(run.skew_degrees).to_radians().tan()).abs();
-            let grow = 2.0 * f64::from(run.embolden);
-            for (g, b) in run.glyphs.iter().zip(boxes.iter()) {
-                let Some([x_min, y_min, x_max, y_max]) = *b else {
+            for (g, b) in run.glyphs.iter().zip(boxes) {
+                let Some(r) = self.glyph_ink(run, g, b, matrix, &stroke) else {
                     continue;
                 };
-                if x_min >= x_max && y_min >= y_max {
-                    continue;
-                }
-                let (x, y) = (f64::from(g.x), f64::from(g.y));
-                // Font units are y up; layer space is y down.
-                let top = f64::from(y_max);
-                let bottom = f64::from(y_min);
-                let r = Rect::new(
-                    f64::from(x_min) - lean * bottom.abs().max(0.0) - grow,
-                    -top - grow,
-                    f64::from(x_max) + lean * top.max(0.0) + grow,
-                    -bottom + grow,
-                );
-                let style = self.styles.get(g.char_index);
-                let stroke = stroke(style.map_or(&run.paint, |s| &s.paint));
-                // (The character's own scale does not widen its stroke.)
-                let r = run.basis.transform_rect_bbox(r).inflate(stroke, stroke) + Vec2::new(x, y);
-                let place = style.map_or(matrix, |s| matrix * s.transform);
-                let r = place.transform_rect_bbox(r);
                 out = Some(out.map_or(r, |o| o.union(r)));
             }
         }
         out
+    }
+
+    /// Where `g` of `run`, its outline in `b`, has ink once `matrix` places the text, grown by
+    /// what `stroke` says of its paint.
+    fn glyph_ink(
+        &self,
+        run: &GlyphRun,
+        g: &PositionedGlyph,
+        b: GlyphBox,
+        matrix: Affine,
+        stroke: impl Fn(&TextPaint) -> f64,
+    ) -> Option<Rect> {
+        let [x_min, y_min, x_max, y_max] = b?;
+        if x_min >= x_max && y_min >= y_max {
+            return None;
+        }
+        let lean = (f64::from(run.skew_degrees).to_radians().tan()).abs();
+        let grow = 2.0 * f64::from(run.embolden);
+        let (x, y) = (f64::from(g.x), f64::from(g.y));
+        // Font units are y up; layer space is y down.
+        let top = f64::from(y_max);
+        let bottom = f64::from(y_min);
+        let r = Rect::new(
+            f64::from(x_min) - lean * bottom.abs().max(0.0) - grow,
+            -top - grow,
+            f64::from(x_max) + lean * top.max(0.0) + grow,
+            -bottom + grow,
+        );
+        let style = self.styles.get(g.char_index);
+        let stroke = stroke(style.map_or(&run.paint, |s| &s.paint));
+        // (The character's own scale does not widen its stroke.)
+        let r = run.basis.transform_rect_bbox(r).inflate(stroke, stroke) + Vec2::new(x, y);
+        let place = style.map_or(matrix, |s| matrix * s.transform);
+        Some(place.transform_rect_bbox(r))
     }
 
     /// Hash of everything that affects the pixels.
@@ -730,6 +770,7 @@ impl TextLayout {
 }
 
 /// Characters that move together.
+#[cfg(feature = "render")]
 pub(crate) struct Moving {
     pub layout: TextLayout,
     pub opacity: f32,
@@ -740,6 +781,7 @@ pub(crate) struct Moving {
 /// The characters of `layouts`, one text at several times, by how they move, in the order they
 /// are drawn, and otherwise as in the first: as AE 26.2.1 blurs text. `None` when more than
 /// their places changes that it can tell, or they are not drawn one over the other.
+#[cfg(feature = "render")]
 pub(crate) fn moving(layouts: &[&TextLayout]) -> Option<Vec<Moving>> {
     /// More are drawn as a whole.
     const MOST: usize = 512;
@@ -1650,6 +1692,34 @@ fn tightened<B: parley::Brush>(
     tight
 }
 
+/// A character of the display text and the family that has it, where its own font does not.
+type Lent = (Range<usize>, String);
+
+/// The characters no font has that was tried, where they begin: drawn, they are boxes.
+fn boxes<B: parley::Brush>(layout: &parley::Layout<B>, text: &str) -> Vec<(usize, char)> {
+    let mut boxes = Vec::new();
+    for run in layout.lines().flat_map(|line| line.runs()) {
+        for cluster in run.clusters() {
+            if cluster.glyphs().any(|g| g.id == 0) {
+                let at = cluster.text_range();
+                let c = text[at.clone()].chars().next();
+                let c = c.filter(|c| !c.is_control() && !c.is_whitespace());
+                boxes.extend(c.map(|c| (at.start, c)));
+            }
+        }
+    }
+    boxes
+}
+
+/// Adds the fonts that have them to `lent`, for those that a font has.
+fn lend(fonts: &mut FontSystem, boxes: Vec<(usize, char)>, lent: &mut Vec<Lent>) {
+    fonts.find_substitutes(boxes.iter().map(|b| b.1));
+    for (at, c) in boxes {
+        let family = fonts.substitute(c).map(str::to_owned);
+        lent.extend(family.map(|family| (at..at + c.len_utf8(), family)));
+    }
+}
+
 fn shape_paragraph(
     fonts: &mut FontSystem,
     doc: &TextDocument,
@@ -1696,10 +1766,10 @@ fn shape_paragraph(
         .map(|i| {
             let mut names: Vec<String> = Vec::new();
             if faces[i].2 == FontMatch::Missing {
-                for ch in display.text[range_of(i)]
-                    .chars()
-                    .filter(|c| !c.is_control())
-                {
+                let chars = display.text[range_of(i)].chars();
+                let chars = chars.filter(|c| !c.is_control());
+                fonts.find_substitutes(chars.clone());
+                for ch in chars {
                     if let Some(name) = fonts.substitute(ch)
                         && !names.iter().any(|n| n == name)
                     {
@@ -1710,14 +1780,29 @@ fn shape_paragraph(
             names
         })
         .collect();
+    // What a font lacks that counts its weight from 1: its substitutes do not.
+    let mut foreign = Vec::new();
+    for (i, (_, _, face)) in faces.iter().enumerate() {
+        if let FontMatch::Found(face) = face
+            && face.weight_from_one()
+        {
+            let start = range_of(i).start;
+            let lacked = fonts.lacked(face, &display.text[range_of(i)]);
+            foreign.extend(lacked.into_iter().map(|r| start + r.start..start + r.end));
+        }
+    }
+    // What is known to be a box in its font is drawn with another one at once.
+    let mut lent = Vec::new();
+    for (i, (_, style, _)) in faces.iter().enumerate() {
+        if let Some(lacking) = fonts.lacking.get(&style.font) {
+            let start = range_of(i).start;
+            let chars = display.text[range_of(i)].char_indices();
+            let boxes = chars.filter(|(_, c)| lacking.contains(c));
+            let boxes = boxes.map(|(at, c)| (start + at, c)).collect();
+            lend(fonts, boxes, &mut lent);
+        }
+    }
     let locale = fonts.locale().to_owned();
-    let FontSystem {
-        fcx,
-        lcx,
-        ends,
-        optical,
-        ..
-    } = fonts;
     let tags = |style: &TextStyle, proportional: bool| {
         let mut tags: Vec<&str> = Vec::new();
         if individual_chars || faces.len() > 1 || out.vertical() || !style.ligatures {
@@ -1736,7 +1821,8 @@ fn shape_paragraph(
         }
         tags
     };
-    let mut shape = |tight: &[Tight]| {
+    let shape = |fonts: &mut FontSystem, lent: &[Lent], tight: &[Tight]| {
+        let FontSystem { fcx, lcx, .. } = fonts;
         let mut builder = lcx.ranged_builder(fcx, &display.text, 1.0, false);
         if let Ok(lang) = fontique::Language::parse(&locale) {
             builder.push_default(StyleProperty::Locale(Some(lang)));
@@ -1884,6 +1970,23 @@ fn shape_paragraph(
             }
             i = j;
         }
+        // (On their scale Skia's 2.7, a bold, is the thinnest there is. In After Effects they are
+        // regular, whatever Skia is.)
+        for at in &foreign {
+            let own = [
+                StyleProperty::FontWeight(FontWeight::NORMAL),
+                StyleProperty::FontVariations(parley::FontVariations::List(Vec::new().into())),
+            ];
+            own.into_iter().for_each(|p| builder.push(p, at.clone()));
+        }
+        for (at, family) in lent {
+            let families = vec![
+                FontFamilyName::Named(family.as_str().into()),
+                FontFamilyName::Generic(GenericFamily::SansSerif),
+            ];
+            let families = StyleProperty::FontFamily(FontFamily::List(families.into()));
+            builder.push(families, at.clone());
+        }
         for t in tight {
             builder.push(StyleProperty::LetterSpacing(t.spacing), t.at.clone());
             if !out.vertical() {
@@ -1897,46 +2000,65 @@ fn shape_paragraph(
         }
         builder.build(&display.text)
     };
-    let mut layout = shape(&[]);
-    let mut tight = Vec::new();
     let whole = |f: &(usize, &TextStyle, FontMatch)| {
         !out.vertical() && (proportional::is_whole(doc, f.0) || is_optical(f.1))
     };
-    if faces.iter().any(|f| f.1.tsume > 0. || whole(f)) {
-        // What goes beside a character shows once it is shaped.
-        layout.break_all_lines(None);
-        tight = tightened(&layout, doc, display, out.vertical(), optical);
-        if !tight.is_empty() {
-            layout = shape(&tight);
-        }
-    }
     let first_line_indent = p.first_line_indent + before;
-    layout.set_text_indent(first_line_indent as f32, Default::default());
     let box_width = paragraph.map(|r| (r.width() - p.left_indent - p.right_indent).max(1.) as f32);
-    if let (Some(_), true) = (box_width, justification.is_justify()) {
-        let last = match justification.simple() {
-            Justification::Center => Alignment::Center,
-            Justification::Right => Alignment::Right,
-            _ if justification == Justification::JustifyAll => Alignment::Justify,
-            _ => Alignment::Left,
-        };
-        layout.set_alignment(
-            Alignment::Justify,
-            AlignmentOptions {
-                align_when_overflowing: false,
-                last_line_alignment: Some(last),
-            },
-        );
-    } else {
-        layout.set_alignment(Alignment::Left, AlignmentOptions::default());
-    }
-    layout.break_all_lines(box_width);
-    if p.every_line
-        && let Some(width) = box_width
-        && layout.len() > 1
-    {
-        compose_lines(&mut layout, &display.text, width, first_line_indent as f32);
-    }
+    // Once more where a character came out as a box, and another font has it.
+    let (layout, tight) = loop {
+        let mut layout = shape(fonts, &lent, &[]);
+        let mut tight = Vec::new();
+        if faces.iter().any(|f| f.1.tsume > 0. || whole(f)) {
+            // What goes beside a character shows once it is shaped.
+            layout.break_all_lines(None);
+            tight = tightened(&layout, doc, display, out.vertical(), &mut fonts.optical);
+            if !tight.is_empty() {
+                layout = shape(fonts, &lent, &tight);
+            }
+        }
+        layout.set_text_indent(first_line_indent as f32, Default::default());
+        if let (Some(_), true) = (box_width, justification.is_justify()) {
+            let last = match justification.simple() {
+                Justification::Center => Alignment::Center,
+                Justification::Right => Alignment::Right,
+                _ if justification == Justification::JustifyAll => Alignment::Justify,
+                _ => Alignment::Left,
+            };
+            layout.set_alignment(
+                Alignment::Justify,
+                AlignmentOptions {
+                    align_when_overflowing: false,
+                    last_line_alignment: Some(last),
+                },
+            );
+        } else {
+            layout.set_alignment(Alignment::Left, AlignmentOptions::default());
+        }
+        layout.break_all_lines(box_width);
+        if p.every_line
+            && let Some(width) = box_width
+            && layout.len() > 1
+        {
+            compose_lines(&mut layout, &display.text, width, first_line_indent as f32);
+        }
+        let mut boxes = boxes(&layout, &display.text);
+        boxes.retain(|(at, _)| lent.iter().all(|(l, _)| l.start != *at));
+        let known = lent.len();
+        lend(fonts, boxes, &mut lent);
+        if lent.len() == known {
+            break (layout, tight);
+        }
+        for (at, _) in &lent[known..] {
+            let font = &doc.style_at(display.source_at(at.start)).font;
+            let lacking = fonts.lacking.entry(font.clone()).or_default();
+            if let Some(c) = display.text[at.clone()].chars().next()
+                && !lacking.contains(&c)
+            {
+                lacking.push(c);
+            }
+        }
+    };
 
     let mut word = out.chars.last().map_or(0, |c| c.word);
     let mut prev_breaks_word = true;
@@ -2078,7 +2200,7 @@ fn shape_paragraph(
         let end = if justification.simple() == Justification::Left {
             0.
         } else {
-            line_end(ends, &line, doc, display)
+            line_end(&mut fonts.ends, &line, doc, display)
         };
         let width = if has_glyphs {
             (visible - letter_spacing - left_hang - right_hang + end).max(0.0)

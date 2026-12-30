@@ -88,7 +88,7 @@
     });
     return group;
   };
-  Object.defineProperty(g.AVLayer.prototype, "essentialProperty", {
+  Object.defineProperty(Object.getPrototypeOf(g.AVLayer.prototype), "essentialProperty", {
     configurable: true, get: function () { return this._group("ADBE Layer Overrides"); }
   });
   function media(p) { return !!p._essential && p._essential.attr === "source"; }

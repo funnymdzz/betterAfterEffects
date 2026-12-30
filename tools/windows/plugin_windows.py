@@ -46,7 +46,14 @@ class Front(threading.Thread):
     def run(self):
         U.GetForegroundWindow.restype = W.HWND
         while True:
-            now = about(U.GetForegroundWindow())
+            window = U.GetForegroundWindow()
+            now = about(window)
+            # (GitHub's machines bring windows of their own to the front after a while, the console of a service and a word on the page file:
+            # out of the way, and not a window of a plug-in's.)
+            if now[1].endswith("hosted-compute-agent") or (now[1] == "System Properties" and "GITHUB_ACTIONS" in os.environ):
+                U.ShowWindow(W.HWND(window), 6)
+                time.sleep(0.002)
+                continue
             if not self.seen or self.seen[-1][1:] != now:
                 self.seen.append((round(time.time() - self.began, 1), *now))
             time.sleep(0.002)
@@ -68,16 +75,37 @@ class Names:
         self.a = comtypes.client.CreateObject("{ff48dba4-60ef-4201-aa87-54103eef594e}", interface=A.IUIAutomation)
         self.window = window
 
-    def find(self, part, whole=False):
-        """The name that has `part` in it, or that is it, and its middle."""
-        root = self.a.ElementFromHandle(self.window)
-        found = root.FindAll(4, self.a.CreateTrueCondition())
+    def all(self):
+        """Every name there is, for the log."""
+        from comtypes import COMError
+
+        found, names = self.a.ElementFromHandle(self.window).FindAll(4, self.a.CreateTrueCondition()), []
         for i in range(found.Length):
-            e = found.GetElement(i)
-            name = e.CurrentName or ""
-            if name == part if whole else part in name:
-                r = e.CurrentBoundingRectangle
-                return name, ((r.left + r.right) / 2, (r.top + r.bottom) / 2)
+            try:
+                names.append(found.GetElement(i).CurrentName or "")
+            except COMError:
+                pass
+        return [n for n in names if n]
+
+    def find(self, part, whole=False):
+        """The name that has `part` in it, or that is it, and its middle. (What went while it was asked is no
+        answer: the next look tells.)"""
+        from comtypes import COMError
+
+        try:
+            root = self.a.ElementFromHandle(self.window)
+            found = root.FindAll(4, self.a.CreateTrueCondition())
+        except COMError:
+            return None
+        for i in range(found.Length):
+            try:
+                e = found.GetElement(i)
+                name = e.CurrentName or ""
+                if name == part if whole else part in name:
+                    r = e.CurrentBoundingRectangle
+                    return name, ((r.left + r.right) / 2, (r.top + r.bottom) / 2)
+            except COMError:
+                continue
         return None
 
 
@@ -235,13 +263,20 @@ def asked_later(results, front, bae, names, said, ours, asks):
         results.add(bool(until(ours, 15, None)), f"{what}: BAE is in front again: {about(U.GetForegroundWindow())}")
 
     # The user changes something of the effect's: what that opens is for them, and there at once.
+    # (Beside its name, "Asks", is the box with "On", as in After Effects.)
+    def checkbox():
+        return names.find("Asks · ") and names.find("On", True)
+
     press(0x72)  # F3: the effect's controls.
     time.sleep(2)
-    # (F3 closes them, too, where they were open.)
-    box = until(lambda: names.find("Asks", True), 20, None)
+    bae.shot("F3")
+    # (F3 closes them, too, where they were open. Without a graphics card they take their time.)
+    box = until(checkbox, 60, None)
     if not box:
+        bae.shot("no_checkbox")
+        print("what has a name there:", names.all()[:120])
         press(0x72)
-        box = until(lambda: names.find("Asks", True), 20, None)
+        box = until(checkbox, 60, None)
     print("checkbox", box)
     bae.shot("controls")
     if box:
@@ -251,6 +286,7 @@ def asked_later(results, front, bae, names, said, ours, asks):
     results.add(bool(found), f"change: the question is in front: {about(U.GetForegroundWindow())}")
     if found:
         answered("change")
+        goes_away(results, bae, said, seen, asks, box[1])
 
     # What it asks when it only updates its controls, which show one more effect of its, or in its idle time, is said in the corner first.
     for what, script in (("update", COMP), ("idle", NAME)):
@@ -281,6 +317,42 @@ def asked_later(results, front, bae, names, said, ours, asks):
             time.sleep(5)
             now = len([line for line in said() if line.startswith("starts")])
             results.add(now == starts + 1, f"{what}: it started once more: {starts}, then {now}")
+
+
+def goes_away(results, bae, said, seen, asks, checkbox):
+    """The plug-in ends, or hangs, while its question keeps BAE's window from taking anything."""
+    def takes():
+        return U.IsWindowEnabled(bae.window)
+
+    click(*checkbox)
+    window = until(seen, 60, None)
+    results.add(bool(window and not takes()), "ends: BAE takes nothing while the plug-in asks")
+    if window:
+        os.kill(about(window)[0], 9)
+        results.add(bool(until(takes, 20, None)), "ends: it takes everything again once the plug-in is gone")
+    with open(asks, "w") as file:
+        file.write("stuck")
+    time.sleep(2)
+    click(*checkbox)
+    # (BAE tries the change where nobody sees it first, and once more for the user as soon as that opens a
+    # window. The plug-in is stuck once for each time that the file says so: it has to be for the user, too.)
+    end = time.time() + 60
+    while "is stuck" not in said() and time.time() < end:
+        time.sleep(0.02)
+    with open(asks, "w") as file:
+        file.write("stuck")
+    stuck = until(lambda: said().count("is stuck") == 2, 60, None)
+    began = time.time()
+    box = until(lambda: about(U.GetForegroundWindow()) == (bae.process.pid, "BAE"), 60, None)
+    bae.shot("stuck")
+    with open(asks, "w") as file:
+        file.write("")
+    results.add(bool(stuck and box), f"stuck: BAE asks whether to end the plug-in, after {time.time() - began:.0f} s: {about(U.GetForegroundWindow())}")
+    if box:
+        press(ord("Y"))
+        results.add(bool(until(takes, 20, None)), "stuck: it takes everything again once the plug-in was ended")
+        time.sleep(2)
+        bae.shot("after_stuck")
 
 
 if __name__ == "__main__":

@@ -14,7 +14,7 @@ use super::SharedDialogs;
 use super::fields;
 use crate::session::{Pending, SharedSession};
 
-/// What Pre-compose remembers between uses.
+/// What Pre-compose remembers between uses, `open_new` also between runs ([`super::memory`]).
 #[derive(Clone, Debug, Default)]
 pub struct PrecomposeMemory {
     pub open_new: bool,
@@ -129,10 +129,14 @@ impl PrecomposeDialog {
         }
         drop(s);
         let mut d = dialogs.lock();
+        let kept = d.precompose.open_new == self.open_new;
         d.precompose.open_new = self.open_new;
         d.precompose.adjust_duration = self.adjust_duration;
         if self.can_leave {
             d.precompose.leave = self.leave;
+        }
+        if !kept {
+            super::memory::save(&d);
         }
     }
 

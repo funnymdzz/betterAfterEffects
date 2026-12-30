@@ -894,8 +894,9 @@ fn gpu_memory() -> [u64; 3] {
     {
         return memory;
     }
+    const NOT_KNOWN: [u64; 3] = [4 << 30, 0, 0];
     #[cfg(feature = "media")]
-    let memory = bae_media::memory::gpu_memory().map(|memory| {
+    let memory = bae_media::memory::gpu_memory().map_or(NOT_KNOWN, |memory| {
         [
             memory.limit(),
             memory.used,
@@ -903,8 +904,7 @@ fn gpu_memory() -> [u64; 3] {
         ]
     });
     #[cfg(not(feature = "media"))]
-    let memory = None;
-    let memory = memory.unwrap_or([4 << 30, 0, 0]);
+    let memory = NOT_KNOWN;
     *last = Some((Instant::now(), memory));
     memory
 }

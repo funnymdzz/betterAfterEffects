@@ -58,6 +58,7 @@ fn plan(continuous: bool, effect: bool) -> graph::RenderGraph {
         data: Arc::new(VectorFootageRef {
             asset: PrimPath::new("/art").unwrap(),
             file: Some(file),
+            layer: None,
             color: Arc::default(),
         }),
     };

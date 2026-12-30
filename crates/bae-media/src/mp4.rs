@@ -96,6 +96,31 @@ fn fragment_trim(moov: &[u8], sound: &[u8]) -> Option<AudioTrim> {
     })
 }
 
+/// Whether the samples of the sound have their high byte first: those of QuickTime's `in24`,
+/// `in32`, `fl32` and `fl64` do, unless an `enda` says otherwise.
+pub(crate) fn high_byte_first(path: &Path) -> bool {
+    read_moov(path).is_some_and(|moov| is_high_byte_first(&moov).unwrap_or(false))
+}
+
+fn is_high_byte_first(moov: &[u8]) -> Option<bool> {
+    let mut tracks = children(moov).filter(|(kind, _)| kind == b"trak");
+    let (_, sound) = tracks.find(|(_, trak)| is_sound(trak))?;
+    let described = find_path(sound, &[b"mdia", b"minf", b"stbl", b"stsd"])?;
+    let (kind, entry) = children(described.get(8..)?).next()?;
+    if ![b"in24", b"in32", b"fl32", b"fl64"].contains(&&kind) {
+        return Some(false);
+    }
+    // The boxes are behind the numbers, of which each version has more.
+    let numbers = match entry.get(8..10)? {
+        [0, 0] => 28,
+        [0, 1] => 44,
+        _ => 64,
+    };
+    let boxes = entry.get(numbers..).unwrap_or_default();
+    let low_first = find_path(boxes, &[b"wave", b"enda"]).or_else(|| find(boxes, b"enda"));
+    Some(low_first.is_none_or(|enda| enda.get(..2) == Some(&[0, 0])))
+}
+
 pub(crate) fn read_moov(path: &Path) -> Option<Vec<u8>> {
     let mut file = std::fs::File::open(path).ok()?;
     locate_moov(&mut file).map(|(_, _, body)| body)
@@ -364,8 +389,8 @@ fn fragments_of(path: &Path, moov: &[u8], track: &[u8]) -> Option<Fragments> {
     let (mut short, mut long) = (u32::MAX, 0);
     let mut add = |count: u32, each: u32| {
         let mut count = u64::from(count);
-        samples += count;
-        shown += count * u64::from(each);
+        samples = samples.saturating_add(count);
+        shown = shown.saturating_add(count * u64::from(each));
         if count > 0 && first.is_none() {
             first = Some(each);
             count -= 1;
@@ -393,7 +418,11 @@ fn fragments_of(path: &Path, moov: &[u8], track: &[u8]) -> Option<Fragments> {
                 fragment_durations(part, id, usual, &mut add);
             }
         }
-        at += size;
+        // (Of a broken file the size may be anything.)
+        let Some(next) = at.checked_add(size) else {
+            break;
+        };
+        at = next;
     }
     let held = match first.map(u64::from) {
         Some(first) if samples > 2 && long - short <= 2 => {
@@ -491,6 +520,25 @@ fn video_track(moov: &[u8]) -> Option<&[u8]> {
     children(moov)
         .find(|(kind, trak)| kind == b"trak" && is_video(trak))
         .map(|(_, trak)| trak)
+}
+
+/// The bytes of every sample of the first video track, in decode order.
+#[cfg(any(windows, all(test, target_vendor = "apple")))]
+pub(crate) fn video_sample_sizes(moov: &[u8]) -> Option<Vec<u32>> {
+    sample_sizes(video_track(moov)?)
+}
+
+/// The same of any track (`stsz`).
+#[cfg(any(windows, test))]
+fn sample_sizes(trak: &[u8]) -> Option<Vec<u32>> {
+    let stsz = find_path(trak, &[b"mdia", b"minf", b"stbl", b"stsz"])?;
+    // Version and flags, one size for all samples (or 0), the count, then
+    // a size each.
+    let (same, count) = (be_u32(stsz, 4)?, be_u32(stsz, 8)? as usize);
+    if same != 0 {
+        return Some(vec![same; count]);
+    }
+    (0..count).map(|i| be_u32(stsz, 12 + 4 * i)).collect()
 }
 
 /// The size of the coded pictures of a QuickTime / MPEG-4 movie, from its
@@ -634,7 +682,7 @@ pub(crate) fn avc_layout(moov: &[u8]) -> Option<(u8, u8)> {
 
 /// Range Extensions is a family of HEVC profiles, not a bit depth.
 /// Read chromaFormat and bitDepthLumaMinus8 from the configuration record in the visual sample entry.
-#[cfg(any(windows, target_vendor = "apple", test))]
+#[cfg(any(windows, target_vendor = "apple"))]
 pub(crate) fn hevc_layout(moov: &[u8]) -> Option<(u8, u8)> {
     let stsd = find_path(video_track(moov)?, &[b"mdia", b"minf", b"stbl", b"stsd"])?;
     let entry = stsd.get(8..)?;
@@ -777,15 +825,121 @@ pub(crate) struct SampleTime {
     pub sync: bool,
 }
 
+/// The first track with pictures, or with sound.
+#[cfg(any(windows, test))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Track {
+    Picture,
+    Sound,
+}
+
+#[cfg(any(windows, test))]
+impl Track {
+    fn of(self, moov: &[u8]) -> Option<&[u8]> {
+        match self {
+            Track::Picture => video_track(moov),
+            Track::Sound => children(moov)
+                .find(|(kind, trak)| kind == b"trak" && is_sound(trak))
+                .map(|(_, trak)| trak),
+        }
+    }
+}
+
+/// Whether the edits of a track move it.
+#[cfg(any(windows, test))]
+pub(crate) fn is_edited(moov: &[u8], track: Track) -> bool {
+    let first = track.of(moov).and_then(first_edit);
+    first.is_some_and(|(start, _, media_time)| start > 0 || media_time > 0)
+}
+
+/// The beginning of a track that its edits move, as its file has it.
+#[cfg(any(windows, test))]
+pub(crate) struct Edited {
+    /// The samples in the file's order: when each is shown, in 100 ns (of what is cut away before
+    /// 0), its size, and whether it is a keyframe.
+    samples: Vec<(i64, u32, bool)>,
+    /// How many of them the edits cut away.
+    cut: usize,
+}
+
+#[cfg(any(windows, test))]
+impl Edited {
+    /// A still picture or silence says nothing by its sizes: of these no more are read.
+    const MOST: usize = 100;
+
+    /// `None` where [`video_samples`] has none.
+    pub(crate) fn of(moov: &[u8], track: Track) -> Option<Self> {
+        let track = track.of(moov)?;
+        let (start, _, _) = first_edit(track)?;
+        let scale = find(moov, b"mvhd")
+            .and_then(mvhd_timescale)
+            .filter(|&s| s > 0)?;
+        let start = (i128::from(start) * 10_000_000 / i128::from(scale)) as i64;
+        let cut = samples(moov, track)?
+            .enumerate()
+            .filter(|(_, sample)| sample.presentation < 0)
+            .last()
+            .map_or(0, |(last, _)| last + 1);
+        let samples = samples(moov, track)?
+            .zip(sample_sizes(track)?)
+            .map(|(sample, size)| (start + sample.presentation, size, sample.sync))
+            .take(cut + Self::MOST)
+            .collect();
+        Some(Self { samples, cut })
+    }
+
+    /// How much later than the file says a reader gives the samples, in 100 ns, by the time and
+    /// the size of each; 0 where it is no more than rounding. `None` where the first three do not
+    /// agree (of what is cut away some readers say 0), and where it can have begun with a later
+    /// sample: the times are then the same as with the edits left.
+    pub(crate) fn lateness(&self, mut given: impl FnMut() -> Option<(i64, u32)>) -> Option<i64> {
+        const ROUNDING: i64 = 10_000;
+        // The samples it can have begun with, and how much more it gives for each keyframe (the
+        // headers of the pictures).
+        let mut begins: Vec<(usize, Option<u32>)> = (0..=self.cut).map(|i| (i, None)).collect();
+        let mut late = None;
+        for seen in 0..Self::MOST {
+            let (shown, ..) = *self.samples.get(seen)?;
+            let (time, bytes) = given()?;
+            let after = time - shown;
+            if (after - *late.get_or_insert(after)).abs() > ROUNDING {
+                return None;
+            }
+            if self.cut > 0 {
+                begins.retain_mut(|(begin, headers)| {
+                    let Some(&(_, size, key)) = self.samples.get(*begin + seen) else {
+                        return false;
+                    };
+                    match bytes.checked_sub(size) {
+                        Some(more) if key => *headers.get_or_insert(more) == more,
+                        more => more == Some(0),
+                    }
+                });
+            }
+            if begins.first().is_none_or(|(begin, _)| *begin > 0) {
+                return None;
+            }
+            if begins.len() == 1 && seen + 1 >= self.samples.len().min(3) {
+                return late.map(|late| if late.abs() > ROUNDING { late } else { 0 });
+            }
+        }
+        None
+    }
+}
+
 /// The samples of the first video track in decode order. `None` for
 /// fragmented movies, edit lists that are not a plain offset
 /// ([`media_start`]) and inconsistent tables.
 #[cfg(any(windows, test))]
 pub(crate) fn video_samples(moov: &[u8]) -> Option<impl Iterator<Item = SampleTime> + '_> {
+    samples(moov, video_track(moov)?)
+}
+
+#[cfg(any(windows, test))]
+fn samples<'a>(moov: &'a [u8], track: &'a [u8]) -> Option<impl Iterator<Item = SampleTime> + 'a> {
     if find(moov, b"mvex").is_some() {
         return None;
     }
-    let track = video_track(moov)?;
     let mdia = find(track, b"mdia")?;
     let scale = find(mdia, b"mdhd")
         .and_then(mvhd_timescale)
@@ -1103,6 +1257,98 @@ mod tests {
         }
     }
 
+    /// How late a reader gives a movie's samples is found by comparing them with the file's own
+    /// table, whatever it does with the edits and with what they cut away.
+    #[test]
+    fn a_reader_that_leaves_the_edits_is_found_out() {
+        let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
+        // (How many samples the edits cut away.)
+        for (file, track, cut) in [
+            ("clicks.mp4", Track::Picture, 0),
+            ("clicks.mp4", Track::Sound, 1),
+            ("clicks-cut.mp4", Track::Picture, 5),
+            ("clicks-cut.mp4", Track::Sound, 14),
+            ("uneven/cut.mp4", Track::Picture, 5),
+            ("uneven/cut-plain.mp4", Track::Picture, 27),
+        ] {
+            let what = format!("{file}, {track:?}");
+            let moov = read_moov(&fixtures.join(file)).unwrap();
+            assert!(is_edited(&moov, track), "{what}");
+            let edited = Edited::of(&moov, track).unwrap();
+            assert_eq!(
+                edited.samples.iter().filter(|s| s.0 < 0).count(),
+                cut,
+                "{what}"
+            );
+            let trak = track.of(&moov).unwrap();
+            let sizes = sample_sizes(trak).unwrap();
+            let all: Vec<_> = samples(&moov, trak).unwrap().zip(sizes).collect();
+            let media = find_path(trak, &[b"mdia", b"mdhd"]).unwrap();
+            let (_, _, edit) = first_edit(trak).unwrap();
+            let edit = (edit * 10_000_000 / u64::from(mvhd_timescale(media).unwrap())) as i64;
+            for headers in [0, 35] {
+                // A reader that leaves out the first `out` samples, says `time` for each time, and
+                // puts `headers` in front of each keyframe.
+                let of = |out: usize, time: &dyn Fn(i64) -> i64| {
+                    let mut given = all[out..].iter().map(|(sample, size)| {
+                        let more = headers * u32::from(sample.sync && track == Track::Picture);
+                        (time(sample.presentation), size + more)
+                    });
+                    edited.lateness(|| given.next())
+                };
+                // The edits are taken off: before 0, or at 0, or not given at all.
+                for out in 0..=cut {
+                    let not_before = of(out, &|at| at.max(0));
+                    for found in [of(out, &|at| at), not_before] {
+                        assert_eq!(found.unwrap_or(0), 0, "{what}: without {out}");
+                    }
+                }
+                // They are left, or added.
+                for late in [edit, 2 * edit] {
+                    let found = of(0, &|at| at + late).unwrap();
+                    assert!((found - late).abs() < 10, "{what}: {found} for {late}");
+                }
+            }
+        }
+        // A movie without edits needs no look.
+        let plain = read_moov(&fixtures.join("fragmented.mp4")).unwrap();
+        assert!(!is_edited(&plain, Track::Picture));
+    }
+
+    #[test]
+    fn samples_that_do_not_agree_say_nothing_of_a_reader() {
+        let late = |cut: usize, given: &[(i64, u32)]| {
+            let samples = vec![
+                (0, 90, true),
+                (1_600_000, 20, false),
+                (800_000, 10, false),
+                (3_200_000, 20, false),
+            ];
+            let mut given = given.iter().copied();
+            Edited { samples, cut }.lateness(|| given.next())
+        };
+        let right = [(800_000, 90), (2_400_000, 20), (1_600_000, 10)];
+        assert_eq!(late(1, &right), Some(800_000));
+        // (Within a millisecond.)
+        let near = [(800_000, 90), (2_409_000, 20), (1_591_000, 10)];
+        assert_eq!(late(1, &near), Some(800_000));
+        let nothing = [(3_000, 90), (1_603_000, 20), (803_000, 10)];
+        assert_eq!(late(1, &nothing), Some(0));
+        let odd = [(800_000, 90), (2_400_000, 20), (800_000, 10)];
+        assert_eq!(late(1, &odd), None);
+        let others = [(800_000, 90), (2_400_000, 20), (1_600_000, 11)];
+        assert_eq!(late(1, &others), None);
+        // (More for a keyframe, but not less.)
+        let headers = [(800_000, 99), (2_400_000, 20), (1_600_000, 10)];
+        assert_eq!(late(1, &headers), Some(800_000));
+        let less = [(800_000, 80), (2_400_000, 20), (1_600_000, 10)];
+        assert_eq!(late(1, &less), None);
+        // (Nothing is cut away: nothing can be missing.)
+        assert_eq!(late(0, &others), Some(800_000));
+        // The file ends before.
+        assert_eq!(late(1, &right[..2]), None);
+    }
+
     #[test]
     fn orientation_uses_video_matrix_in_both_track_header_versions() {
         let mut hdlr = [0u8; 24];
@@ -1173,6 +1419,40 @@ mod tests {
             assert_eq!(found.wait(1000), 21, "{file}");
         }
         assert_eq!(of("late-sound.mp4"), None);
+    }
+
+    /// A box that says it goes beyond the end of the file, and beyond what a number holds, ends
+    /// the search: what was found before it counts.
+    #[test]
+    fn a_broken_movie_in_fragments_comes_to_an_end() {
+        let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
+        let whole = std::fs::read(fixtures.join("fragmented.mp4")).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("broken.mp4");
+        let endless = [
+            &1_u32.to_be_bytes()[..],
+            b"free",
+            &(u64::MAX - 4).to_be_bytes(),
+        ]
+        .concat();
+        let cut = |n: usize| whole[..whole.len() - n].to_vec();
+        for (what, bytes) in [
+            ("an endless box", [&whole[..], &endless].concat()),
+            (
+                "a box that says it has no size",
+                [&whole[..], &[0, 0, 0, 2], b"free"].concat(),
+            ),
+            ("a recording that broke off", cut(1000)),
+        ] {
+            std::fs::write(&path, bytes).unwrap();
+            let found = fragments(&path, &read_moov(&path).unwrap());
+            assert_eq!(found.map(|f| f.samples), Some(40), "{what}");
+        }
+        // The same box before the fragments: nothing is found, and that at once.
+        let at = whole.windows(4).position(|w| w == b"moof").unwrap() - 4;
+        let bytes = [&whole[..at], &endless, &whole[at..]].concat();
+        std::fs::write(&path, bytes).unwrap();
+        assert_eq!(fragments(&path, &read_moov(&path).unwrap()), None);
     }
 
     /// A movie in fragments has as many `trex` as tracks for the audio demuxer.

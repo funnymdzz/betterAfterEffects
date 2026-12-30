@@ -1,4 +1,4 @@
-# betterAfterEffects 开发进度看板
+# BetterEffects 开发进度看板
 
 看板使用 Python 3 标准库、SQLite 和浏览器原生 SSE。代码与 Rust 工作区独立。可用 Python 3.8 或更新版本。
 

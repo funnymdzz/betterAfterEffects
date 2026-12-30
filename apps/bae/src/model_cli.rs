@@ -88,7 +88,6 @@ impl AppModule for ModelCliModule {
         // `bae render` (bae-render) opens a shared folder with everyone's edits
         // since its last save, like export-json, pack and mcp here (sync spec
         // 4.9).
-        // The effects are registered by then.
         let effects = app.registry::<bae_model::EffectDef>();
         app.insert_resource(bae_render::ProjectOpener(std::sync::Arc::new(
             move |path| {
@@ -98,6 +97,8 @@ impl AppModule for ModelCliModule {
                 if let Some(lacks) = lacks {
                     tracing::warn!("{}: {lacks}", path.display());
                 }
+                // (What follows goes by the effects there are.)
+                crate::view_state::read_plugins_used(&project.stage);
                 bae_motion::renumber::renumber(&mut project.stage, &effects)?;
                 Ok(project)
             },

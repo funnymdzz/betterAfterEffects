@@ -602,13 +602,7 @@ impl AvSource {
         let duration_flicks = cmtime_to_flicks(time_range.duration).unwrap_or(0);
         // The movie begins with its first picture, not with the wait for it (an empty edit),
         // as in After Effects.
-        // SAFETY: AVAssetTrack and segment properties.
-        let first = unsafe {
-            let segments = track.segments();
-            let shown = segments.iter().find(|segment| !segment.isEmpty());
-            shown.and_then(|segment| cmtime_to_flicks(segment.timeMapping().target.start))
-        };
-        let first = first.unwrap_or(start_flicks);
+        let first = first_shown(&track).unwrap_or(start_flicks);
         let duration_flicks = duration_flicks - (first - start_flicks).clamp(0, duration_flicks);
         // In fragments the first picture waits for the sound's encoder: the others are
         // counted from there.
@@ -1563,6 +1557,16 @@ fn rgb_color(file: &ColorInfo) -> ColorInfo {
         matrix: MatrixCoefficients::Identity,
         range: ColorRange::Full,
         ..file.clone()
+    }
+}
+
+/// When a track begins in its movie, after the wait for it (an empty edit), in flicks.
+fn first_shown(track: &AVAssetTrack) -> Option<i64> {
+    // SAFETY: AVAssetTrack and segment properties.
+    unsafe {
+        let segments = track.segments();
+        let shown = segments.iter().find(|segment| !segment.isEmpty());
+        shown.and_then(|segment| cmtime_to_flicks(segment.timeMapping().target.start))
     }
 }
 

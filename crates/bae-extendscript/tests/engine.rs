@@ -452,6 +452,138 @@ fn objects_arrays_and_for_in() {
     );
 }
 
+/// What ExtendScript lets pass where the standard does not (AE 26.2.1).
+#[test]
+fn what_after_effects_reads_too() {
+    for (src, says) in [
+        ("function f(a, b,) { return f.length } return f()", "2"),
+        (
+            "return (function (a,\n b,\n) { return arguments.length })(1, 2,)",
+            "2",
+        ),
+        (r"return '\u{41}'", "u{41}"),
+        (r"return '\u41 \u00zz \u'", "u41 u00zz u"),
+        (r"return '\x4 \xzz \x41'", "x4 xzz A"),
+        ("return 'a\\\nb' + 'c\\\r\nd'", "a\nbc\nd"),
+    ] {
+        assert_eq!(run(src), says, "{src}");
+    }
+    for src in ["function f(,) {}", "function f(a,, b) {}"] {
+        assert!(error(src).message.contains("Expected: identifier"), "{src}");
+    }
+}
+
+/// ExtendScript goes through conditions, through `&&` with `||` and through `&`, `^` with `|` from
+/// left to right (each measured in AE 26.2.1).
+#[test]
+fn conditions_and_logic_go_from_left_to_right() {
+    for (src, says) in [
+        ("true ? 'a' : true ? 'b' : 'c'", "b"),
+        ("true ? '' : true ? 'b' : 'c'", "c"),
+        ("true ? 'a' : (true ? 'b' : 'c')", "a"),
+        ("false ? 1 : false ? 2 : true ? 3 : 4", "3"),
+        ("false ? 1 : true ? 0 : false ? 3 : 4", "4"),
+        ("true ? 'a' : false || true ? 'b' : 'c'", "b"),
+        ("true || false && false", "false"),
+        ("true || 0 && 'x'", "x"),
+        ("'a' || ('b' && 'c')", "a"),
+        ("0 || 1 && 2 || 0 && 5", "5"),
+        ("0 && 1 || 1 && 0 || 7", "7"),
+        ("1 | 2 & 0", "0"),
+        ("8 | 6 & 3", "2"),
+        ("1 ^ 3 & 2", "2"),
+        ("1 | 1 ^ 1 & 0", "0"),
+        ("1 | 1 ^ 1", "0"),
+        // As in the standard.
+        ("5 & 6 == 6", "1"),
+        ("2 == 2 < 2", "false"),
+        ("1 + 1 == 2 && 1", "1"),
+        ("true ? 1 : 2, 9", "9"),
+    ] {
+        assert_eq!(run(&format!("return ({src})")), says, "{src}");
+    }
+    // What is assigned in a branch, and how often each side is asked.
+    for (src, says) in [
+        ("var x = 0; true ? x = 1 : x = 2; return x", "1"),
+        ("var x = 0; false ? x = 1 : x = 2; return x", "2"),
+        ("var x = 0, y = true ? 7 : x = 5; return y + ',' + x", "7,0"),
+        (
+            "var n = 0; function f(v) { n++; return v } true ? f(1) : f(2) ? f(3) : f(4); return n",
+            "2",
+        ),
+        (
+            "var n = 0; function f(v) { n++; return v } f(0) || f(1) && f(0) || f(2); return n",
+            "4",
+        ),
+    ] {
+        assert_eq!(run(src), says, "{src}");
+    }
+    // Eval and Function read alike.
+    assert_eq!(run("return eval(\"1 || 0 && 'x'\")"), "x");
+    assert_eq!(run("return new Function(\"return 1 || 0 && 'x'\")()"), "x");
+}
+
+/// Some 900 answers of AE 26.2.1, each in a function whose names are in registers and in one that
+/// looks them up (it has an `eval`).
+#[test]
+fn scripts_say_what_they_say_in_after_effects() {
+    const SAY: &str = r#"
+        function say(f) {
+            var r, t;
+            try { r = f() } catch (e) { return "ERR " + (typeof e === "string" ? e : e.toString()) }
+            if (r === undefined) return "undefined";
+            if (r === null) return "null";
+            if (r === 0 && 1 / r < 0) return "number -0";
+            t = typeof r;
+            return t + " " + r.toString().replace(/\n/g, "\\n").replace(/\r/g, "\\r");
+        }
+    "#;
+    let table = include_str!("after_effects.txt");
+    let mut wrong = Vec::new();
+    for line in table.lines().filter(|l| !l.starts_with('#')) {
+        let (answer, body) = line.split_once('\t').unwrap();
+        let body = body.replace('\u{2028}', "\n");
+        for start in ["", "eval(''); "] {
+            let mut e = Engine::new();
+            let said = match e.run(
+                &format!("{SAY} return say(function () {{ {start}{body} }})"),
+                "t.jsx",
+            ) {
+                Ok(v) => e.display(&v),
+                Err(err) => err.to_string(),
+            };
+            if said != answer {
+                wrong.push(format!("{start}{body}\n   AE  {answer}\n   BAE {said}"));
+            }
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "{}\n{} wrong",
+        wrong.join("\n"),
+        wrong.len()
+    );
+}
+
+/// BAE's own code in JavaScript has it as the standard says (QuickJS runs it, too).
+#[test]
+fn host_code_is_as_the_standard_says() {
+    let mut e = Engine::new();
+    let v = e
+        .run_host(
+            r#"(function () {
+                var r = /a/g, i = 0, b = [];
+                r.test("aa");
+                b[i++] = i;
+                return [r.lastIndex, "aXbX".split(/X/).length, "x".replace("x", "$&$&"), "a".replace(/(z)?a/, "[$1]"),
+                    "ab".replace(/(?:)/g, "-"), b[0], true || false && false, true ? 1 : true ? 2 : 3, isNaN(Number("5 px"))].join();
+            })()"#,
+            "host.js",
+        )
+        .unwrap();
+    assert_eq!(e.display(&v), "1,3,xx,[],-a-b-,1,true,1,true");
+}
+
 #[test]
 fn strings_numbers_and_math() {
     assert_eq!(
@@ -474,7 +606,7 @@ fn strings_numbers_and_math() {
         run(
             "return 'a-b'.replace('-', '[$&]') + 'x'.replace('x', function (m) { return m.toUpperCase() })"
         ),
-        "a[-]bX"
+        "a[$&]bX"
     );
     assert_eq!(
         run("return 'ABC'.toLowerCase() + 'def'.toUpperCase() + String.fromCharCode(72, 105)"),
@@ -544,7 +676,7 @@ fn regular_expressions() {
         ),
         (
             "return 'aaa'.replace(/a/g, 'b') + 'aaa'.replace('a', 'b') + 'x'.replace('x', '$&$&$$')",
-            "bbbbaaxx$",
+            "bbbbaa$&$&$$",
         ),
         (
             "return 'a-b'.replace(/(\\w)/g, function (m, p1, off, s) { return p1.toUpperCase() + off + s.length })",
@@ -552,7 +684,7 @@ fn regular_expressions() {
         ),
         (
             "return 'abc'.replace(/b/, \"$'$`\") + 'a'.replace(/(x)?a/, '[$1]') + 'ab'.replace(/(?:)/g, '-')",
-            "acac[]-a-b-",
+            "acac[undefined]-a-b",
         ),
         (
             "return ['a1b2c'.split(/\\d/), 'a1b2c'.split(/(\\d)/), 'abc'.split(/(?:)/), 'a,b,c'.split(',', 2)].join('|')",
@@ -560,7 +692,7 @@ fn regular_expressions() {
         ),
         (
             "return [''.split(/x/).length, ''.split(/(?:)/).length, 'ab'.split().length]",
-            "1,0,1",
+            "0,1,1",
         ),
         (
             "/(b)(c)/.exec('abcd'); return [RegExp.$1, RegExp.$2, RegExp.lastMatch, RegExp.leftContext, RegExp.rightContext, RegExp.lastParen, RegExp['$&'], RegExp.$3 === ''].join()",
@@ -731,6 +863,81 @@ fn operator_overloading() {
     }
 }
 
+/// Lists in calculations, with what After Effects 26.2.1 gives (its `Array` has the operators
+/// `+`, `-`, `*` and `/`). Only a text stays a text here, where AE stops or takes it as a number.
+#[test]
+fn list_arithmetic() {
+    for (src, ae) in [
+        ("[100, 50] / 100", "[1, 0.5]"),
+        ("[1, 2] * 2", "[2, 4]"),
+        ("2 * [1, 2]", "[2, 4]"),
+        ("[1, 2] + [3, 4]", "[4, 6]"),
+        ("[1, 2, 3] + [1, 2]", "[2, 4, 3]"),
+        ("[1, 2] + [1, 2, 3]", "[2, 4, 3]"),
+        ("[1, 2] + 1", "[2, 2]"),
+        ("1 + [1, 2]", "[2, 2]"),
+        ("[1, 2] - [3, 5]", "[-2, -3]"),
+        ("5 - [1, 2]", "[4, -2]"),
+        ("[1, 2] - 1", "[0, 2]"),
+        ("-[1, 2]", "[-1, -2]"),
+        ("+[1, 2]", "[1, 2]"),
+        ("[5] * [1, 2]", "[5, 10]"),
+        ("[4, 2] / [2]", "[2, 1]"),
+        ("[5] * 2", "10"),
+        ("[5] + 1", "6"),
+        ("+[5]", "5"),
+        ("[true] + [1]", "2"),
+        ("['1', '2'] + [3, 4]", "[4, 6]"),
+        ("[1, 2] * '3'", "[3, 6]"),
+        ("[1, 2] + null", "[1, 2]"),
+        ("[1, 2] + [[1], 2]", "[2, 4]"),
+        ("[1e308, 1] * 10", "[Infinity, 10]"),
+        (
+            "(function () { var a = [1, 2]; a += [3, 4]; a *= 2; return a })()",
+            "[8, 12]",
+        ),
+        ("[1, 2] % 2", "NaN"),
+        ("[1, 2] == [1, 2]", "false"),
+        ("[1, 2] < [1, 3]", "true"),
+        ("[1, 2] | 0", "0"),
+        // Texts.
+        ("'at ' + [1, 2]", "\"at 1,2\""),
+        ("[1, 2] + ''", "\"1,2\""),
+        ("['a'] + ['b']", "\"ab\""),
+        (
+            "(function () { var all = []; for (var k in [7]) all.push(k); return all })()",
+            "[\"0\"]",
+        ),
+    ] {
+        let source =
+            format!("return ({src}).toSource().replace(/^\\(new \\w+\\((.*)\\)\\)$/, '$1')");
+        assert_eq!(run(&source), ae, "{src}");
+    }
+    for (src, ae) in [
+        (
+            "[1, 2] * [3, 4]",
+            "Bad argument: one argument to mul() must be a scalar",
+        ),
+        (
+            "[4, 6] / [2, 3]",
+            "Bad argument: second argument to div() must be a scalar",
+        ),
+        ("[1, 2] / 0", "invalid numeric result (divide by zero?)"),
+        ("[1, 2] * NaN", "invalid numeric result (divide by zero?)"),
+        (
+            "[1, 2] - undefined",
+            "Undefined value used in expression (could be an out of range array subscript?)",
+        ),
+        (
+            "[1, 2] * {}",
+            "Object of type Object found where a Number, Array, or Property is needed",
+        ),
+    ] {
+        let message = error(&format!("return {src}")).message;
+        assert!(message.ends_with(ae), "{src}: {message}");
+    }
+}
+
 #[test]
 fn mozilla_extensions() {
     for (src, result) in [
@@ -772,7 +979,7 @@ fn mozilla_extensions() {
         ),
         (
             "return [Math.reflect.methods.length > 10, (function g() {}).reflect.name, ({}).reflect.properties.length]",
-            "true,g,0",
+            "true,Function,0",
         ),
         (
             "var k = []; for (var p in {a: 1}) k.push(p); return k.join()",
@@ -796,11 +1003,11 @@ fn to_source_and_uneval() {
         ),
         (
             "return [uneval(null), uneval(undefined), uneval(1 / 3), uneval(true)].join(' ')",
-            "null (void 0) 0.33333333333333 true",
+            "null undefined 0.33333333333333 true",
         ),
         (
             "return [[1, , 3].toSource(), ({}).toSource(), [].toSource(), ({a: {b: [{}]}}).toSource()].join(' ')",
-            "[1, , 3] ({}) [] ({a:{b:[{}]}})",
+            "[1, undefined, 3] ({}) [] ({a:{b:[({})]}})",
         ),
         (
             "var o = {x: 1}; o.o = o; return o.toSource()",
@@ -808,7 +1015,7 @@ fn to_source_and_uneval() {
         ),
         (
             "return [new Date(0).toSource(), /x/g.toSource(), (5).toSource(), 's'.toSource(), true.toSource()].join(' ')",
-            "(new Date(0)) /x/g (new Number(5)) (new String(\"s\")) (new Boolean(true))",
+            "(new Date(0)) (new RegExp(/x/g)) (new Number(5)) (new String(\"s\")) (new Boolean(true))",
         ),
         (
             "return ({'a b': 1, 2: 3, 'if': 4, $x: 5}).toSource()",
@@ -828,7 +1035,7 @@ fn to_source_and_uneval() {
         ),
         (
             "return [String(Math.max), Math.max.toSource()].join('|')",
-            "function max() {\n    [native code]\n}|function max() {\n    [native code]\n}",
+            "function max() {\n    [native code]\n}|(function max() {\n    [native code]\n})",
         ),
         (
             "function f(a, b) { return a+b; /* c */ } return f.toString()",
@@ -836,7 +1043,7 @@ fn to_source_and_uneval() {
         ),
         (
             "var g = function (x) { return x }; return g.toSource()",
-            "function (x) { return x }",
+            "(function (x) { return x })",
         ),
     ] {
         assert_eq!(run(src), result, "{src}");
@@ -980,6 +1187,27 @@ fn host_code() {
     assert_eq!(
         e.display(&v),
         "1 ; 2 ; 30 ; 2 ; true ; 2 ; 2 ; true ; {\"a\":[1,\"b\",null,0.30000000000000004]} ; 1|2.5|é ; 4,6 ; true ; false ; 1 ; item1 ; 2 ; true ; p,q ; object ; number"
+    );
+    // Classes the host names: an object says so, one that can be called is no function (AE 26.2.1).
+    e.run_host(
+        "(function (g) {
+            function CompItem() {}
+            __lib.named(CompItem.prototype, 'CompItem');
+            g.comp = new CompItem();
+            g.group = Object.setPrototypeOf(function () { return 'member'; }, CompItem.prototype);
+        })(globalThis);",
+        "host.js",
+    )
+    .unwrap();
+    let v = e
+        .run(
+            "[comp.reflect.name, comp.__class__, Object.prototype.toString.call(comp), String(comp), typeof group, group(), group.reflect.name, ({}).reflect.name].join()",
+            "user.jsx",
+        )
+        .unwrap();
+    assert_eq!(
+        e.display(&v),
+        "CompItem,CompItem,[object CompItem],[object CompItem],object,member,CompItem,Object"
     );
     // Scripts still see AE's surface.
     let v = e
@@ -1364,4 +1592,55 @@ fn objects_that_are_called() {
         error("var o = {}; o('b')").message,
         "ReferenceError: Function Object is undefined"
     );
+}
+
+/// The scripts BAE comes with, its bridges and its tools say the same to After Effects and to
+/// who reads them by the standard: with the parentheses written.
+#[test]
+fn our_own_scripts_read_the_same_either_way() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let mut open: Vec<_> = ["plugins", "bridges", "tools"]
+        .map(|dir| root.join(dir))
+        .into();
+    let mut read = 0;
+    while let Some(dir) = open.pop() {
+        for entry in std::fs::read_dir(&dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                open.push(path);
+            } else if path.extension().is_some_and(|e| e == "jsx" || e == "js") {
+                let source = std::fs::read_to_string(&path).unwrap();
+                let otherwise = bae_extendscript::read_otherwise(&source);
+                assert_eq!(otherwise, [], "{}", path.display());
+                read += 1;
+            }
+        }
+    }
+    assert!(read > 30, "{read}");
+}
+
+/// A script of BAE's own that goes the way the user's do is read by the standard; one that only
+/// has the mark somewhere else is not.
+#[test]
+fn a_script_of_our_own_is_read_by_the_standard() {
+    let own = |src: &str| run(&format!("{}{src}", bae_extendscript::OWN));
+    for (src, standard, after_effects) in [
+        ("true ? 'a' : true ? 'b' : 'c'", "a", "b"),
+        ("true || false && false", "true", "false"),
+        ("1 | 2 & 0", "1", "0"),
+        (
+            "(function () { return 1 == 1 ? 'x' : 2 == 2 ? 'y' : 'z'; })()",
+            "x",
+            "y",
+        ),
+    ] {
+        assert_eq!(own(src), standard, "{src}");
+        assert_eq!(run(src), after_effects, "{src}");
+        assert_eq!(
+            run(&format!(" {}{src}", bae_extendscript::OWN)),
+            after_effects
+        );
+        let marked = format!("{}{src}", bae_extendscript::OWN);
+        assert_eq!(bae_extendscript::read_otherwise(&marked), []);
+    }
 }

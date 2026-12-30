@@ -47,7 +47,7 @@ fn under(
         || !lowest.motion_samples.is_empty()
         || LayerKind::of(&lowest.content) != LayerKind::Av
         || lowest.layer_styles.as_ref().is_some_and(|s| s.enabled)
-        || !lowest.effect_masks.is_empty()
+        || !lowest.effect_limits.is_empty()
     {
         return None;
     }

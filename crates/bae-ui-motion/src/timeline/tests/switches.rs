@@ -1004,3 +1004,64 @@ fn a_row_has_the_switches_of_its_kind() {
     around.update(&h.stage, &comp);
     assert!(around.has_switch(&h.stage, &rows[4].0, "audio_enabled"));
 }
+
+/// AE 26.2.1: an effect has its fx switch where a layer has its eye. The one clicked says
+/// what all selected effects get; one that is not selected is switched alone, and what is
+/// selected stays so.
+#[test]
+fn the_fx_switch_of_an_effects_row_switches_all_selected_ones() {
+    let mut h = H::new();
+    let mut builder = bae_app::AppBuilder::new();
+    builder.add_module(bae_effects::EffectsModule);
+    let effects = builder.build().get_registry::<bae_model::EffectDef>();
+    bae_motion::effect::register_effect_commands(&mut h.reg, effects.unwrap());
+    let layer = h.layer.clone();
+    for name in [
+        "ADBE Tint",
+        "ADBE Fill",
+        "ADBE Gaussian Blur 2",
+        "ADBE Invert",
+    ] {
+        h.run(
+            "effect.apply",
+            json!({"layers": [layer], "match_name": name}),
+        );
+    }
+    let effects = bae_motion::effect::effects_of(&h.stage, &layer);
+    let mut tl = TimelinePanel::default();
+    tl.expanded.insert(layer.to_string());
+    tl.expanded.insert(format!("{layer}#effects"));
+    let off = json!({"effects": effects[1..3], "enabled": false});
+    h.run("effect.set_enabled", off);
+    let rows: Vec<String> = effects.iter().map(|e| format!("{layer}#{e}")).collect();
+    {
+        let session = h.session();
+        let mut s = session.lock();
+        s.reveal.clear();
+        s.selected_layers = vec![layer.clone()];
+        s.selected_groups = rows[..3].to_vec();
+        s.sync_effects_from_groups();
+    }
+    h.frame(&mut tl, Vec::new(), Modifiers::NONE);
+    let mut click = |h: &mut H, i: usize| {
+        let (cols, at) = tl.last_cols.clone().unwrap();
+        let row = tl.last_groups.iter().find(|(id, ..)| *id == rows[i]);
+        let y = row.expect("the effect's row").1.y;
+        let x = at.x + cols.x(crate::timeline::Column::Av) + crate::timeline::SW / 2.0;
+        let requests = h.click(&mut tl, pos2(x, y), Modifiers::NONE);
+        h.apply(&requests);
+        h.frame(&mut tl, Vec::new(), Modifiers::NONE);
+        let on = |e: &PrimPath| {
+            let view = h.stage.prim(e).unwrap();
+            query::static_value(&view, "enabled").and_then(|v| v.as_bool()) != Some(false)
+        };
+        effects.iter().map(on).collect::<Vec<_>>()
+    };
+    // Three are selected, on, off and off. By one that is off, all go on …
+    assert_eq!(click(&mut h, 1), [true, true, true, true]);
+    // … and by one that is on, all go off, in one step.
+    assert_eq!(click(&mut h, 0), [false, false, false, true]);
+    assert_eq!(click(&mut h, 3), [false, false, false, false]);
+    let session = h.session();
+    assert_eq!(session.lock().selected_effects.len(), 3);
+}

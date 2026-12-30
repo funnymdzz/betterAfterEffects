@@ -122,7 +122,7 @@ impl Shell {
 
     /// The window a plug-in's own one belongs to; only Windows has such a thing
     /// between programs. `None`: there is none yet.
-    fn owner_window(&self) -> Option<usize> {
+    pub(super) fn owner_window(&self) -> Option<usize> {
         let _view = self.view.as_ref()?;
         #[cfg(windows)]
         return dialogs::hwnd(&_view.window).map(|h| h.0 as usize);
@@ -141,6 +141,10 @@ impl Shell {
         result: Result<dialog::Changes, String>,
         step: Option<UndoGroup>,
     ) {
+        #[cfg(windows)]
+        if let Some(view) = &self.view {
+            dialogs::take_input_again(&view.window);
+        }
         let mut control = None;
         let answer = match result {
             Ok(mut changes) => {
@@ -186,7 +190,7 @@ impl Shell {
             self.set_notice(tr("A plug-in dialog is already open.").to_owned());
             return;
         }
-        let request = match serde_json::from_value(params) {
+        let request: dialog::Request = match serde_json::from_value(params) {
             Ok(request) => request,
             Err(e) => {
                 self.set_notice(format!("{} {e}", tr("Plug-in dialog failed.")));
@@ -212,9 +216,18 @@ impl Shell {
         let stage = self.document.stage();
         let snapshot = stage.snapshot_reader();
         let proxy = self.proxy.clone();
+        #[cfg(windows)]
+        let name = dialog::plugin_name(stage, &request.effect).unwrap_or_default();
         let started = std::thread::Builder::new()
             .name("bae-aex-dialog".into())
             .spawn(move || {
+                #[cfg(windows)]
+                let watch = win_stuck::Watch::default();
+                #[cfg(windows)]
+                let allow_foreground = |pid| {
+                    allow_foreground(pid);
+                    watch.start(pid, name);
+                };
                 let result = snapshot().map_err(|e| e.to_string()).and_then(|stage| {
                     dialog::run(
                         &stage,
@@ -258,6 +271,8 @@ impl Shell {
     ) {
         self.aex_dialog = false;
         if let Some(view) = &self.view {
+            #[cfg(windows)]
+            dialogs::take_input_again(&view.window);
             view.window.focus_window();
             if view.status.notice == tr("Opening plug-in dialog…") {
                 self.set_notice(String::new());
@@ -327,6 +342,15 @@ fn answer(questions: &std::sync::mpsc::Receiver<Question>, proxy: &Proxy) {
                 Some((question.request.effect.clone(), event.param, event.panel))
             }
             _ => None,
+        };
+        #[cfg(windows)]
+        let (watch, stage) = (win_stuck::Watch::default(), &question.stage);
+        #[cfg(windows)]
+        let name = dialog::plugin_name(stage, &question.request.effect).unwrap_or_default();
+        #[cfg(windows)]
+        let allow_foreground = |pid| {
+            allow_foreground(pid);
+            watch.start(pid, name);
         };
         let result = dialog::run(
             &question.stage,

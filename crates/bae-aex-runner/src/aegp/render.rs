@@ -31,9 +31,9 @@ struct Options {
 
 /// A checked-out layer render: its world (none while only the bounds are
 /// asked) and where it is in the layer's pixels.
-struct Receipt {
-    world: ae::AEGP_WorldH,
-    region: ae::A_LRect,
+pub(super) struct Receipt {
+    pub(super) world: ae::AEGP_WorldH,
+    pub(super) region: ae::A_LRect,
 }
 
 fn world_type(format: u32) -> ae::AEGP_WorldType {
@@ -44,7 +44,7 @@ fn world_type(format: u32) -> ae::AEGP_WorldType {
     }) as ae::AEGP_WorldType
 }
 
-fn format_of(ty: ae::AEGP_WorldType) -> Option<u32> {
+pub(super) fn format_of(ty: ae::AEGP_WorldType) -> Option<u32> {
     match ty as u32 {
         t if t == ae::AEGP_WorldType_8 as u32 => Some(ARGB32),
         t if t == ae::AEGP_WorldType_16 as u32 => Some(ARGB64),
@@ -244,7 +244,7 @@ unsafe extern "C" fn get_downsample(
 
 /// `pixels` (BAE sent them `premultiplied`, or straight as a frame's are) as a
 /// new AEGP world of `format`, straight when `straight`.
-fn world_from(
+pub(super) fn world_from(
     pixels: &ae::PF_EffectWorld,
     premultiplied: bool,
     format: u32,
@@ -491,7 +491,7 @@ unsafe fn world_ref<'a>(world: ae::AEGP_WorldH) -> Option<&'a ae::PF_EffectWorld
     unsafe { world.cast::<ae::PF_EffectWorld>().as_ref() }
 }
 
-/// AEGP_New (worlds).
+/// AEGP_New (worlds): of 8 bits when the type is none (AE 26.2.1).
 unsafe extern "C" fn new_world(
     _: ae::AEGP_PluginID,
     ty: ae::AEGP_WorldType,
@@ -500,9 +500,10 @@ unsafe extern "C" fn new_world(
     world: *mut ae::AEGP_WorldH,
 ) -> ae::A_Err {
     // SAFETY: `world` is the plug-in's out value.
-    let (Some(format), Some(out)) = (format_of(ty), unsafe { fresh(world) }) else {
+    let Some(out) = (unsafe { fresh(world) }) else {
         return bad();
     };
+    let format = format_of(ty).unwrap_or(ARGB32);
     let mut w = Box::new(
         // SAFETY: all-zero is a valid PF_EffectWorld.
         unsafe { std::mem::zeroed::<ae::PF_EffectWorld>() },
@@ -596,6 +597,68 @@ unsafe extern "C" fn fill_out(world: ae::AEGP_WorldH, pf: *mut ae::PF_EffectWorl
     }
 }
 
+/// AEGP_FastBlur: AE's own blur, all of the picture and what is around it, nothing.
+unsafe extern "C" fn fast_blur(
+    radius: ae::A_FpLong,
+    mode: ae::PF_ModeFlags,
+    quality: ae::PF_Quality,
+    world: ae::AEGP_WorldH,
+) -> ae::A_Err {
+    let straight = mode as i32 & ae::PF_MF_Alpha_STRAIGHT as i32 != 0;
+    let draft = quality as i32 == ae::PF_Quality_LO as i32;
+    // SAFETY: a world.
+    unsafe { crate::host::blur_all(radius, straight, draft, world.cast()) }
+}
+
+/// AEGP_NewPlatformWorld: a world as those of AEGP_New, but known by another handle: the
+/// address of its pointer.
+unsafe extern "C" fn new_platform_world(
+    id: ae::AEGP_PluginID,
+    ty: ae::AEGP_WorldType,
+    width: ae::A_long,
+    height: ae::A_long,
+    out: *mut ae::AEGP_PlatformWorldH,
+) -> ae::A_Err {
+    let mut world = std::ptr::null_mut();
+    // SAFETY: the plug-in's out value; `world` is a local.
+    unsafe {
+        let Some(out) = fresh(out) else {
+            return bad();
+        };
+        let err = new_world(id, ty, width, height, &mut world);
+        if err == ok() {
+            *out = Box::into_raw(Box::new(world)).cast();
+        }
+        err
+    }
+}
+
+/// AEGP_DisposePlatformWorld: its pixels stay while a reference has them.
+unsafe extern "C" fn dispose_platform_world(platform: ae::AEGP_PlatformWorldH) -> ae::A_Err {
+    if platform.is_null() {
+        return bad();
+    }
+    // SAFETY: a box from `new_platform_world`, disposed of once.
+    unsafe { dispose_world(*Box::from_raw(platform.cast::<ae::AEGP_WorldH>())) }
+}
+
+/// AEGP_NewReferenceFromPlatformWorld: a world of the same pixels.
+unsafe extern "C" fn reference(
+    _: ae::AEGP_PluginID,
+    platform: ae::AEGP_PlatformWorldH,
+    out: *mut ae::AEGP_WorldH,
+) -> ae::A_Err {
+    // SAFETY: a box from `new_platform_world`; the plug-in's out value.
+    unsafe {
+        let world = platform.cast::<ae::AEGP_WorldH>().as_ref();
+        let (Some(world), Some(out)) = (world.and_then(|w| world_ref(*w)), fresh(out)) else {
+            return bad();
+        };
+        *out = Box::into_raw(Box::new(crate::host::share_world(world))).cast();
+    }
+    ok()
+}
+
 // ---------------------------------------------------------------- tables
 
 type NewFromLayer = unsafe extern "C" fn(
@@ -667,18 +730,25 @@ type RenderLayer = unsafe extern "C" fn(
     ae::AEGP_CancelRefcon,
     *mut ae::AEGP_FrameReceiptH,
 ) -> ae::A_Err;
+type RenderComp = unsafe extern "C" fn(
+    ae::AEGP_RenderOptionsH,
+    ae::AEGP_RenderSuiteCheckForCancel,
+    ae::AEGP_CancelRefcon,
+    *mut ae::AEGP_FrameReceiptH,
+) -> ae::A_Err;
 type Checkin = unsafe extern "C" fn(ae::AEGP_FrameReceiptH) -> ae::A_Err;
 type ReceiptWorld = unsafe extern "C" fn(ae::AEGP_FrameReceiptH, *mut ae::AEGP_WorldH) -> ae::A_Err;
+type Stamp = unsafe extern "C" fn(*mut ae::AEGP_TimeStamp) -> ae::A_Err;
+type Guid = unsafe extern "C" fn(ae::AEGP_FrameReceiptH, *mut ae::AEGP_MemHandle) -> ae::A_Err;
 type Region = unsafe extern "C" fn(ae::AEGP_FrameReceiptH, *mut ae::A_LRect) -> ae::A_Err;
 
 /// The Render suite from version 4 (AEGP_RenderSuite4) on: version 5 put
 /// the asynchronous render and its cancel after RenderAndCheckoutLayerFrame.
 fn render_table(async_slots: usize) -> [Stub; STUB_SLOTS] {
-    type Stamp = unsafe extern "C" fn(*mut ae::AEGP_TimeStamp) -> ae::A_Err;
-    type Guid = unsafe extern "C" fn(ae::AEGP_FrameReceiptH, *mut ae::AEGP_MemHandle) -> ae::A_Err;
     table(
         stubs_of(ae::kAEGPRenderSuite),
         &[
+            (0, slot!(super::comp_frame::render, RenderComp)),
             (
                 1,
                 if async_slots == 0 {
@@ -708,6 +778,30 @@ fn render_table(async_slots: usize) -> [Stub; STUB_SLOTS] {
     )
 }
 
+/// The Render suite up to version 3: frames of comps alone. (The time a project is at came with
+/// version 2, the ids of frames with version 3.)
+fn old_render_table(version: u32) -> [Stub; STUB_SLOTS] {
+    let mut slots = vec![
+        (0, slot!(super::comp_frame::render, RenderComp)),
+        (1, slot!(checkin, Checkin)),
+        (2, slot!(receipt_world, ReceiptWorld)),
+        (3, slot!(rendered_region, Region)),
+    ];
+    if version >= 2 {
+        slots.push((6, slot!(super::script::current_timestamp, Stamp)));
+    }
+    if version >= 3 {
+        slots.push((10, slot!(receipt_guid, Guid)));
+    }
+    table(stubs_of(ae::kAEGPRenderSuite), &slots)
+}
+
+pub(super) static RENDER_SUITE1: std::sync::LazyLock<[Stub; STUB_SLOTS]> =
+    std::sync::LazyLock::new(|| old_render_table(1));
+pub(super) static RENDER_SUITE2: std::sync::LazyLock<[Stub; STUB_SLOTS]> =
+    std::sync::LazyLock::new(|| old_render_table(2));
+pub(super) static RENDER_SUITE3: std::sync::LazyLock<[Stub; STUB_SLOTS]> =
+    std::sync::LazyLock::new(|| old_render_table(3));
 pub(super) static RENDER_SUITE4: std::sync::LazyLock<[Stub; STUB_SLOTS]> =
     std::sync::LazyLock::new(|| render_table(0));
 pub(super) static RENDER_SUITE5: std::sync::LazyLock<[Stub; STUB_SLOTS]> =
@@ -725,9 +819,29 @@ type GetType = unsafe extern "C" fn(ae::AEGP_WorldH, *mut ae::AEGP_WorldType) ->
 type GetSize = unsafe extern "C" fn(ae::AEGP_WorldH, *mut ae::A_long, *mut ae::A_long) -> ae::A_Err;
 type GetRowBytes = unsafe extern "C" fn(ae::AEGP_WorldH, *mut ae::A_u_long) -> ae::A_Err;
 type BaseAddr = unsafe extern "C" fn(ae::AEGP_WorldH, *mut *mut std::ffi::c_void) -> ae::A_Err;
+type NewPlatformWorld = unsafe extern "C" fn(
+    ae::AEGP_PluginID,
+    ae::AEGP_WorldType,
+    ae::A_long,
+    ae::A_long,
+    *mut ae::AEGP_PlatformWorldH,
+) -> ae::A_Err;
+type DisposePlatformWorld = unsafe extern "C" fn(ae::AEGP_PlatformWorldH) -> ae::A_Err;
+type Reference = unsafe extern "C" fn(
+    ae::AEGP_PluginID,
+    ae::AEGP_PlatformWorldH,
+    *mut ae::AEGP_WorldH,
+) -> ae::A_Err;
+type FastBlur = unsafe extern "C" fn(
+    ae::A_FpLong,
+    ae::PF_ModeFlags,
+    ae::PF_Quality,
+    ae::AEGP_WorldH,
+) -> ae::A_Err;
 type FillOut = unsafe extern "C" fn(ae::AEGP_WorldH, *mut ae::PF_EffectWorld) -> ae::A_Err;
 
-/// The World suite: version 3 added GetBaseAddr32 after GetBaseAddr16.
+/// The World suite: version 2 added the platform worlds, version 3 GetBaseAddr32 after
+/// GetBaseAddr16.
 fn world_table(version: u32) -> [Stub; STUB_SLOTS] {
     let float = usize::from(version >= 3);
     let mut slots = vec![
@@ -739,13 +853,26 @@ fn world_table(version: u32) -> [Stub; STUB_SLOTS] {
         (5, slot!(base_addr::<ARGB32>, BaseAddr)),
         (6, slot!(base_addr::<ARGB64>, BaseAddr)),
         (7 + float, slot!(fill_out, FillOut)),
+        (8 + float, slot!(fast_blur, FastBlur)),
     ];
     if float == 1 {
         slots.push((7, slot!(base_addr::<ARGB128>, BaseAddr)));
     }
+    if version >= 2 {
+        slots.extend([
+            (9 + float, slot!(new_platform_world, NewPlatformWorld)),
+            (
+                10 + float,
+                slot!(dispose_platform_world, DisposePlatformWorld),
+            ),
+            (11 + float, slot!(reference, Reference)),
+        ]);
+    }
     table(stubs_of(ae::kAEGPWorldSuite), &slots)
 }
 
+pub(super) static WORLD_SUITE1: std::sync::LazyLock<[Stub; STUB_SLOTS]> =
+    std::sync::LazyLock::new(|| world_table(1));
 pub(super) static WORLD_SUITE2: std::sync::LazyLock<[Stub; STUB_SLOTS]> =
     std::sync::LazyLock::new(|| world_table(2));
 pub(super) static WORLD_SUITE3: std::sync::LazyLock<[Stub; STUB_SLOTS]> =

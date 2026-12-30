@@ -224,7 +224,7 @@ const SCRIPT: &str = r#"
         if (!comp && kind < 16) kind = 16;
         var layers = comp ? comp.layers : null, count = comp ? comp.numLayers : 0;
         var layer = count ? comp.layer(1 + dice(count)) : null;
-        if (!layer && (kind < 0 || kind > 3 && kind < 16)) kind = 0;
+        if (!layer && (kind < 0 || (kind > 3 && kind < 16))) kind = 0;
         var folders = those(all.items, isFolder);
         switch (kind) {
             case 0: layers.addNull(); break;
@@ -509,8 +509,8 @@ const PARTS: &str = r#"
         if (!member && kind > 4 && kind < 10) kind = 0;
         switch (kind) {
             case 0: case 1:
-                for (var i = 0; i < 4; i++) group.addProperty(group.matchName === "ADBE Mask Parade" ? "Mask" : group.matchName === "ADBE Effect Parade" ? "ADBE Gaussian Blur 2"
-                    : group.matchName === "ADBE Text Animators" ? "ADBE Text Animator" : one(["ADBE Vector Group", "ADBE Vector Shape - Rect", "ADBE Vector Graphic - Fill"]));
+                for (var i = 0; i < 4; i++) group.addProperty(group.matchName === "ADBE Mask Parade" ? "Mask" : (group.matchName === "ADBE Effect Parade" ? "ADBE Gaussian Blur 2"
+                    : (group.matchName === "ADBE Text Animators" ? "ADBE Text Animator" : one(["ADBE Vector Group", "ADBE Vector Shape - Rect", "ADBE Vector Graphic - Fill"]))));
                 break;
             case 2: contents.addProperty("ADBE Vector Group"); break;
             case 5: member.remove(); break;

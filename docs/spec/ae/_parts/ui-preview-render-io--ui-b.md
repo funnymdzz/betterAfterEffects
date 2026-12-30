@@ -1404,7 +1404,7 @@ Sources: Adobe help "Previewing" (previewing.html, 2025/2026 revision), "Memory,
   | Include Audio (包括音频) | bool | |
   | Include Overlays and Layer Controls (包括叠加和图层控件) | bool | overlays per viewer's grid/guide menu; layer controls per View Options; Ctrl/Cmd+Shift+H during playback toggles layer controls without changing this setting |
   | Loop (循环) | enum | Loop (循环) / Play Once / Ping-pong (UNVERIFIED: AE has Loop and Play Once only in 2015+; Ping-pong was removed) |
-  | Cache Before Playback (播放前缓存) | bool | cache whole range first, then play in real time |
+  | Cache Before Playback (播放前缓存) | bool | cache whole range first, then play in real time; it fills from where playback starts (Play From) to the end of the range, then round to its start (26.2.1, by the green of the ruler) |
   | Range (范围) | enum | AE-UI-365 |
   | Play From (播放自) | enum | Range Start (范围开头) / Current Time (当前时间) |
   | Frame Rate (帧速率) | Auto or number | AE-UI-366 |

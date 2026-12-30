@@ -176,19 +176,27 @@ impl bae_model::Command for SetSolidSettings {
         } else {
             (item, users)
         };
-        set(tx, &solid, "name", Value::String(name.clone()))?;
+        if fork {
+            set(tx, &solid, "name", Value::String(name.clone()))?;
+        } else {
+            crate::rename::rename(tx, &solid, &name)?;
+        }
         set(tx, &solid, "width", Value::Int(i64::from(width)))?;
         set(tx, &solid, "height", Value::Int(i64::from(height)))?;
         set(tx, &solid, "pixel_aspect", Value::Float(pixel_aspect))?;
         set(tx, &solid, "solid_color", Value::Color(color))?;
 
-        // The layers follow: a name that was the solid's follows the new name,
-        // and what they keep relative to its size is scaled with it.
+        // The layers follow: a name that was the solid's follows the new name (unless the
+        // layer was given that very name, AE 26.2.1), and what they keep relative to its
+        // size is scaled with it.
         tx.allow_locked(|tx| -> Result<(), CommandError> {
             for l in &affected {
                 let layer_name = tx.stage().prim(l).map(|v| query::display_name(&v));
-                if name != old.name && layer_name.as_deref() == Some(old.name.as_str()) {
-                    set(tx, l, "name", Value::String(name.clone()))?;
+                if name != old.name
+                    && layer_name.as_deref() == Some(old.name.as_str())
+                    && !crate::replace_source::has_own_name(tx.stage(), l)
+                {
+                    crate::rename::rename(tx, l, &name)?;
                 }
             }
             Ok(())

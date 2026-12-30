@@ -6,7 +6,26 @@ pub(crate) const ZH: &[(&str, &str)] = &[
         "Click to select, Shift-click to add, Alt-click to remove",
         "单击选择，Shift 加选，Alt 移除",
     ),
-    ("Source channels unavailable", "当前帧没有可用的素材通道"),
+    (
+        "The channels of an EXR do not come through a precomposition, in After Effects neither. Apply the effect to the layer of the EXR inside it.",
+        "EXR 的通道穿不过预合成，AE 里也一样。请把效果加到预合成里面那个 EXR 图层上。",
+    ),
+    (
+        "The channels of this frame are not read yet: show it in the viewer.",
+        "这一帧的通道还没读到：先让查看器显示这一帧。",
+    ),
+    (
+        "This layer's footage is no OpenEXR file: there are no channels to choose from.",
+        "这个图层的素材不是 OpenEXR 文件，没有通道可选。",
+    ),
+    (
+        "This EXR has no Cryptomatte. Renderers often save it as a file of its own: import that, and apply the effect to its layer.",
+        "这个 EXR 里没有 Cryptomatte。渲染器常把它单独存成一个文件：导入那个文件，把效果加到它的图层上。",
+    ),
+    (
+        "“{name}” is not in this EXR. Choose another here, or click an object in the viewer.",
+        "这个 EXR 里没有“{name}”。在这里换一个，或者在查看器里点一个物体。",
+    ),
     ("Layers", "图层"),
     ("Copy source", "复制源通道"),
     ("No object selected", "尚未选择物体"),
@@ -29,6 +48,10 @@ pub(crate) const ZH: &[(&str, &str)] = &[
     // Effect Controls / Effects & Presets.
     ("Swap Colors", "交换颜色"),
     ("Missing effect", "缺失效果"),
+    (
+        "Why: see Preferences > Plug-in & Script Folders",
+        "原因见“首选项 > 插件和脚本文件夹”",
+    ),
     ("BAE does not support {name}", "BAE 不支持 {name}"),
     ("BAE built-in effect", "BAE 内置效果"),
     ("Not available in BAE yet", "BAE 暂不支持"),
@@ -40,6 +63,11 @@ pub(crate) const ZH: &[(&str, &str)] = &[
     ("Effect", "效果"),
     ("Effects & Presets", "效果和预设"),
     ("Search", "搜索"),
+    ("Scanning…", "正在扫描…"),
+    (
+        "Scanning plug-ins. More effects may appear.",
+        "正在扫描插件，更多效果会陆续显示。",
+    ),
     (
         "Show Effects for All Color Depths",
         "显示所有颜色深度的效果",

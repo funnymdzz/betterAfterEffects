@@ -33,7 +33,7 @@ Windows（PowerShell，把路径换成你解压 BAE 的位置）：
 claude mcp add bae -- "C:\BAE\bae.exe" mcp --attach
 ```
 
-`--attach` 会找到正在运行的 BAE，把 Claude Code 的请求转给它。要让所有项目都能用，加 `--scope user`（`claude mcp add --scope user bae -- …`）。
+`--attach` 会找到正在运行的 BAE，把 Claude Code 的请求转给它。连着窗口的 Agent 和你一样直接改工程，不能限制成只提方案或只读：和 `--permission own-layer`、`--permission read-only` 一起写会报错退出，要限制就[不开窗口](#不开窗口直接处理工程文件)。要让所有项目都能用，加 `--scope user`（`claude mcp add --scope user bae -- …`）。
 
 ### 3. 开始用
 

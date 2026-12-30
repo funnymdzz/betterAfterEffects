@@ -1,4 +1,4 @@
-"""Generates mixed.ttc: tiny original outlines for the font fallback test
+"""Generates mixed.ttc and lacking.ttc: tiny original outlines for the font fallback tests
 (`python3 generate.py`, needs fontTools)."""
 from pathlib import Path
 
@@ -48,3 +48,8 @@ if __name__ == "__main__":
     collection = TTCollection()
     collection.fonts = [face("BAEFixtureLatin", "A"), face("BAEFixtureHan", "中，")]
     collection.save(Path(__file__).with_name("mixed.ttc"))
+    # lacking.ttc: a Latin font, and two for Chinese, of which the first lacks "边".
+    collection = TTCollection()
+    collection.fonts = [face("BAEFixtureLetters", "AB"), face("BAEFixtureJapanese", "山那"),
+                        face("BAEFixtureChinese", "山边")]
+    collection.save(Path(__file__).with_name("lacking.ttc"))

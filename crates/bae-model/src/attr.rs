@@ -46,6 +46,29 @@ impl AttrSpec {
         self.value.is_none() && self.keyframes.is_empty() && self.expression.is_none()
     }
 
+    /// What an agent's sublayer says of a property that is to have nothing,
+    /// whatever is said below it. (An expression that is off, over no value: so
+    /// versions that do not know this show the same.)
+    pub fn nothing() -> Self {
+        AttrSpec {
+            expression: Some(Expression {
+                source: String::new(),
+                enabled: false,
+            }),
+            ..Self::default()
+        }
+    }
+
+    pub fn is_nothing(&self) -> bool {
+        self.value.is_none() && self.keyframes.is_empty() && self.has_nothing()
+    }
+
+    /// The expression is that of [`Self::nothing`], over something or not.
+    pub(crate) fn has_nothing(&self) -> bool {
+        let off = |e: &Expression| !e.enabled && e.source.is_empty();
+        self.expression.as_ref().is_some_and(off)
+    }
+
     pub fn is_animated(&self) -> bool {
         !self.keyframes.is_empty()
     }

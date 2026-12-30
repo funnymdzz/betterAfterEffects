@@ -131,6 +131,9 @@ enum GDrag {
         origin: Pos2,
         grabbed: KeyRef,
         dim: usize,
+        /// Speed graph: the side whose speed the grabbed point is of (dragged inside the
+        /// box, none changes).
+        side: Option<Side>,
         keys: Vec<KeyRef>,
     },
     Handle {
@@ -476,6 +479,8 @@ pub(crate) struct Piece {
 pub(crate) struct Sampled {
     pub pieces: Vec<Piece>,
     key_vals: Vec<(Time, Vec<f64>)>,
+    /// Speed graph: [`arriving_speeds`].
+    arriving: Vec<(Time, Vec<f64>)>,
     /// Data range of `pieces` (computed once, used by every fitted frame).
     range: Option<(f64, f64)>,
 }
@@ -486,6 +491,7 @@ impl Sampled {
         Self {
             pieces,
             key_vals,
+            arriving: Vec::new(),
             range,
         }
     }
@@ -726,13 +732,16 @@ impl VAxis {
 // ---------------------------------------------------------------------------
 // Keys and handles.
 
-/// A key drawn in a graph: one point per drawn curve.
+/// A key drawn in a graph: one point per drawn curve; in the speed graph another one
+/// where it is reached at another speed than it is left with (AE).
 #[derive(Clone, Debug)]
 struct KeyPt {
     key: KeyRef,
     prop: usize,
     dim: usize,
     pos: Pos2,
+    /// That other point: the speed it is reached at.
+    arrives: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -786,27 +795,95 @@ fn key_values(p: &Prop, curve: &Curve, speed: bool) -> Vec<(Time, Vec<f64>)> {
     out
 }
 
-/// Key points of `p` in its graph, from [`key_values`].
-fn key_points(
-    p: &Prop,
-    pi: usize,
-    axis: &TimeAxis,
-    va: &VAxis,
-    values: &[(Time, Vec<f64>)],
-) -> Vec<KeyPt> {
-    let mut out = Vec::new();
-    for (t, ys) in values {
+/// The speeds the keys between two others are reached at (0 next to Hold).
+fn arriving_speeds(p: &Prop, curve: &Curve) -> Vec<(Time, Vec<f64>)> {
+    let keys: Vec<(Time, &Keyframe)> = p.spec.keyframes.iter().map(|(t, k)| (*t, k)).collect();
+    let n = if p.one_ease() { 1 } else { p.dims };
+    let speeds = keys.windows(3).map(|w| {
+        let [(before, from), (t, k), _] = w else {
+            unreachable!("windows of three")
+        };
+        let held = [from.interp_out, k.interp_in].contains(&Interpolation::Hold);
+        let (lo, hi) = sorted(*before, *t);
+        let ys = match held {
+            true => vec![0.0; n],
+            false => speed_at(p, curve, *t, lo, hi),
+        };
+        (*t, ys)
+    });
+    speeds.collect()
+}
+
+/// Key points of `p` in its graph, from [`key_values`] and [`arriving_speeds`].
+fn key_points(p: &Prop, pi: usize, axis: &TimeAxis, va: &VAxis, data: &Sampled) -> Vec<KeyPt> {
+    let points = |(t, ys): &(Time, Vec<f64>), arrives: bool| -> Vec<KeyPt> {
         let x = axis.x(p.comp(*t));
-        for (d, v) in ys.iter().enumerate().take(p.curves()) {
-            out.push(KeyPt {
-                key: KeyRef::new(p.path.clone(), p.attr.clone(), *t),
-                prop: pi,
-                dim: d,
-                pos: pos2(x, va.y(*v)),
-            });
-        }
+        let ys = ys.iter().enumerate().take(p.curves());
+        ys.map(|(dim, v)| KeyPt {
+            key: KeyRef::new(p.path.clone(), p.attr.clone(), *t),
+            prop: pi,
+            dim,
+            pos: pos2(x, va.y(*v)),
+            arrives,
+        })
+        .collect()
+    };
+    let mut out: Vec<KeyPt> = data
+        .key_vals
+        .iter()
+        .flat_map(|v| points(v, false))
+        .collect();
+    for v in &data.arriving {
+        // Only where it is seen beside the other.
+        let beside = |a: &KeyPt| {
+            let same = |b: &&KeyPt| b.key == a.key && b.dim == a.dim;
+            out.iter()
+                .find(same)
+                .is_some_and(|b| (a.pos.y - b.pos.y).abs() > 0.5)
+        };
+        let more: Vec<KeyPt> = points(v, true).into_iter().filter(beside).collect();
+        out.extend(more);
     }
     out
+}
+
+/// The influence a linear key has once it gets a speed of its own (AE 26.2.1), in percent.
+const LINEAR_INFLUENCE: f64 = 100.0 / 6.0;
+
+/// The edit that changes the speed on `side` of key `key` by `by` (graph units) in the
+/// dimensions `moves` names, as dragging its point in the speed graph does (AE 26.2.1):
+/// that side becomes Bezier and keeps its influence; a continuous key has the same speed on
+/// the other side, too, and an automatic one is continuous from then on. A side that holds
+/// has no speed.
+fn speed_edit(
+    p: &Prop,
+    key: Time,
+    side: Side,
+    moves: impl Fn(usize) -> bool,
+    by: f64,
+) -> Option<KeyEdit> {
+    let (_, k, _) = handle_segment(p, key, side).filter(|_| p.has_handles())?;
+    let (interp, stored) = match side {
+        Side::In => (k.interp_in, &k.ease_in),
+        Side::Out => (k.interp_out, &k.ease_out),
+    };
+    let mut eases = Vec::new();
+    for dim in (0..p.ease_dims()).filter(|d| moves(*d)) {
+        let mut ease = ease_of(k, side, dim);
+        if stored.is_empty() {
+            ease.influence = LINEAR_INFLUENCE;
+        }
+        let now = match interp {
+            Interpolation::Hold => return None,
+            Interpolation::Linear => segment_speed(p, key, dim, side)?,
+            Interpolation::Bezier => ease.speed,
+        };
+        let speed = now + by / p.rate();
+        // (Along a path there is no way back.)
+        let speed = if p.one_ease() { speed.max(0.0) } else { speed };
+        eases.push((dim, Ease { speed, ..ease }));
+    }
+    set_handle(p, key, side, false, &eases)
 }
 
 /// Bezier handles of the selected keys of `p` (AE-ANI-060 / AE-ANI-061).
@@ -1050,6 +1127,7 @@ fn curve_color(p: &Prop, dim: usize) -> Color32 {
 fn unit(attr: &str) -> String {
     let u: &str = match attr {
         "transform:scale" | "transform:opacity" | "opacity" | "roundness" => "%",
+        bae_model::effect::OPACITY_ATTR => "%",
         "transform:rotation"
         | "transform:rotation_x"
         | "transform:rotation_y"
@@ -1212,6 +1290,7 @@ impl GraphEditor {
                 origin,
                 grabbed,
                 dim,
+                side,
                 keys,
             }) => {
                 let Some(gi) = find(grabbed) else {
@@ -1277,7 +1356,20 @@ impl GraphEditor {
                     let Some(kf) = p.spec.keyframes.get(&k.time) else {
                         continue;
                     };
-                    let mut e = KeyEdit::new(k.clone());
+                    let picked = |j: usize| {
+                        j == *dim
+                            || (self.sel_dims.contains(&(k.clone(), j))
+                                && self.sel_dims.contains(&(k.clone(), *dim)))
+                    };
+                    // AE: the speed of the grabbed point alone; the others only go along
+                    // in time.
+                    let mut e = side
+                        .filter(|_| p.speed && k == grabbed && dy != 0.0)
+                        .and_then(|side| {
+                            let by = -f64::from(dy) * vaxes[pi].per_point();
+                            speed_edit(p, k.time, side, picked, by)
+                        })
+                        .unwrap_or_else(|| KeyEdit::new(k.clone()));
                     if dct != Time::ZERO {
                         let nt = p.key_time(p.comp(k.time) + dct);
                         e.time = Some(nt);
@@ -1290,9 +1382,7 @@ impl GraphEditor {
                         if let Some(mut c) = comps(&kf.value) {
                             for (j, cj) in c.iter_mut().enumerate().take(p.dims) {
                                 let move_it = if k == grabbed {
-                                    j == *dim
-                                        || (self.sel_dims.contains(&(k.clone(), j))
-                                            && self.sel_dims.contains(&(k.clone(), *dim)))
+                                    picked(j)
                                 } else {
                                     self.picked(k, j)
                                 };
@@ -1304,7 +1394,10 @@ impl GraphEditor {
                             e.value = Some(recompose(&kf.value, &c));
                         }
                     }
-                    if e.time.is_some() || e.value.is_some() {
+                    if e.time.is_some()
+                        || e.value.is_some()
+                        || e.interp_in.or(e.interp_out).is_some()
+                    {
                         edits.push(e);
                     }
                 }
@@ -1321,17 +1414,16 @@ impl GraphEditor {
                     let va = &vaxes[pi];
                     let tp = p.key_time(axis.t(pointer.x));
                     let mut vp = va.v(pointer.y);
-                    if !p.speed && mods.shift {
-                        // Shift keeps the handle level (speed 0).
-                        if let Some(v) = p
-                            .spec
-                            .keyframes
-                            .get(&key.time)
-                            .and_then(|k| comps(&k.value))
-                            .and_then(|c| c.get(*dim).copied())
-                        {
-                            vp = v;
-                        }
+                    if mods.shift {
+                        // Shift keeps the handle level: at the value (speed 0), in the
+                        // speed graph at the speed it had when the drag began. (That one is
+                        // not AE's, where Shift does nothing there; users asked for it.)
+                        let k = p.spec.keyframes.get(&key.time);
+                        let level = match p.speed {
+                            true => k.map(|k| ease_of(k, *side, *dim).speed * p.rate()),
+                            false => k.and_then(|k| comps(&k.value)?.get(*dim).copied()),
+                        };
+                        vp = level.unwrap_or(vp);
                     } else if p.speed && snapping && (pointer.y - va.y(0.0)).abs() <= SNAP_PX {
                         // Snap to the 0 speed line.
                         vp = 0.0;
@@ -1875,7 +1967,8 @@ impl GraphEditor {
                         }
                     }
                 }
-                Hit::Nothing if !mods.shift => {
+                // (AE 26: with Shift or Cmd/Ctrl nothing changes.)
+                Hit::Nothing if !mods.shift && !mods.command => {
                     session.lock().selected_keys.clear();
                     self.sel_dims.clear();
                 }
@@ -1967,8 +2060,16 @@ impl GraphEditor {
                         })
                         .cloned()
                         .collect();
+                    // (The last key's one point is the speed it is reached at.)
+                    let times = &frame.props[k.prop].spec.keyframes;
+                    let last = times.keys().next_back() == Some(&k.key.time);
                     Some(GDrag::Keys {
                         origin,
+                        side: Some(if k.arrives || last {
+                            Side::In
+                        } else {
+                            Side::Out
+                        }),
                         grabbed: k.key,
                         dim: k.dim,
                         keys,
@@ -1982,6 +2083,7 @@ impl GraphEditor {
                         origin,
                         grabbed: kp.key.clone(),
                         dim: kp.dim,
+                        side: None,
                         keys: shown_selected.clone(),
                     }),
                 // AE 26.2.1's Graph Editor: Shift toggles, Cmd/Ctrl adds.
@@ -2145,10 +2247,14 @@ impl GraphEditor {
             return Some(e.data.clone());
         }
         let curve = p.curve()?;
-        let data = std::rc::Rc::new(Sampled::new(
+        let mut data = Sampled::new(
             sample(p, &curve, axis, area.left(), area.right(), speed),
             key_values(p, &curve, speed),
-        ));
+        );
+        if speed {
+            data.arriving = arriving_speeds(p, &curve);
+        }
+        let data = std::rc::Rc::new(data);
         self.cache.insert(
             key,
             CacheEntry {
@@ -2203,7 +2309,7 @@ impl GraphEditor {
                 }
             }
             let va = VAxis::new(range, area);
-            f.keys.extend(key_points(p, pi, axis, &va, &data.key_vals));
+            f.keys.extend(key_points(p, pi, axis, &va, &data));
             f.handles.extend(handle_points(p, pi, axis, &va, selected));
             f.vaxes.push(va);
             f.pieces.push(data);
@@ -2216,7 +2322,12 @@ impl GraphEditor {
                 .filter(|k| selected.contains(&k.key) && self.picked(&k.key, k.dim))
                 .map(|k| k.pos)
                 .collect();
-            let distinct = pts.iter().any(|p| p.distance(pts[0]) > 0.5);
+            // (The two speeds of one key make no box.)
+            let mut main = f
+                .keys
+                .iter()
+                .filter(|k| !k.arrives && selected.contains(&k.key) && self.picked(&k.key, k.dim));
+            let distinct = main.any(|k| k.pos.distance(pts[0]) > 0.5);
             if pts.len() >= 2 && distinct {
                 let r = Rect::from_points(&pts);
                 f.selection_box = Some(r);

@@ -1,5 +1,5 @@
 [Unit]
-Description=betterAfterEffects progress board
+Description=BetterEffects progress board
 After=network.target
 
 [Service]

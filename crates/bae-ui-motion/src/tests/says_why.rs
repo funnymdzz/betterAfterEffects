@@ -78,7 +78,7 @@ impl Scene {
         };
         let layers = |l: Vec<PrimPath>| move |s: &mut Session| s.selected_layers = l.clone();
         let effect = bae_motion::effect::effects_of(&self.h.stage, &self.solid)[0].clone();
-        let mask = crate::props::masks_of(&self.h.stage, &self.solid)[0].clone();
+        let mask = crate::masks::masks_of(&self.h.stage, &self.solid)[0].clone();
         let content = self.first(&self.shape, "contents");
         let animator =
             bae_motion::text_animators::animators_of(&self.h.stage, &self.text)[0].clone();

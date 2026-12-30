@@ -7,8 +7,8 @@
 ## 候选版本与冒烟
 
 - [ ] **版本和说明**。Cargo 工作区和“关于 BAE”显示 0.1.0，macOS 的两个 Bundle 版本为 0.1.0，Windows 文件版本和产品版本为 0.1.0.0。用 `gh pr list --base dev --state merged` 核对从 v0.0.1 到候选版本的合入项，补齐最后一批功能与已知问题。[发布说明](../releases/0.1.0.md)
-- [ ] **完整 CI**。候选版本的 `CI full` 中，macOS arm64 和 Windows x64 的 `full` 作业均为 success，记录运行链接。仅打包的 `package` 作业用于试包。[完整 CI 运行记录](https://github.com/FELIXDAD/betterAfterEffects/actions/workflows/ci.yml)
-- [ ] **P0 清零**。同时检查开放问题的标题和标签。逐项核对修复、复测和关闭状态；在结果为零时记录查询日期。[标题含 P0](https://github.com/FELIXDAD/betterAfterEffects/issues?q=is%3Aissue+is%3Aopen+P0+in%3Atitle) · [标签为 P0](https://github.com/FELIXDAD/betterAfterEffects/issues?q=is%3Aissue+is%3Aopen+label%3AP0)
+- [ ] **完整 CI**。候选版本的 `CI full` 中，macOS arm64 和 Windows x64 的 `full` 作业均为 success，记录运行链接。仅打包的 `package` 作业用于试包。[完整 CI 运行记录](https://github.com/FELIXDAD/BetterEffects/actions/workflows/ci.yml)
+- [ ] **P0 清零**。同时检查开放问题的标题和标签。逐项核对修复、复测和关闭状态；在结果为零时记录查询日期。[标题含 P0](https://github.com/FELIXDAD/BetterEffects/issues?q=is%3Aissue+is%3Aopen+P0+in%3Atitle) · [标签为 P0](https://github.com/FELIXDAD/BetterEffects/issues?q=is%3Aissue+is%3Aopen+label%3AP0)
 - [ ] **看板完成度**。在 0.1.0 里程碑核对 M1、常用效果、音频播放、粒子、绘画和 release 各项的验收状态；记录完成项数、总项数和阻塞项。[BAE 进度看板](https://board.rimlight.studio/)
 - [ ] **测试员复测**。用同一候选的 DMG 和 ZIP 跑双平台冒烟，另测粒子和绘画。Windows、macOS 各填写一行，附已修复 P0 的复测结论。[双平台冒烟清单](smoke-0.1.0.md) · Windows 实机验证现在按 [0.2.0 清单的 Windows 一节](checklist-0.2.0.md#windows-实机验证)
 - [ ] **包与体积**。下载双平台构件，检查下表中的文件、第三方许可证、签名状态和各自的 `size-report.json`。可执行文件预算为 Windows 50 MiB、macOS 38 MiB。[仓库体积预算](../../tools/size-budget/budget.toml)

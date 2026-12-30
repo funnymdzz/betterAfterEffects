@@ -139,6 +139,49 @@ fn blur_horizontal(@builtin(global_invocation_id) id: vec3<u32>) {
 - 4K 一帧要算几百毫秒的效果，在清单里写 `cost`（每个 pass 每像素在 Apple M4 上约多少纳秒，也是下面的表达式）：宿主把目标横着切成几条，每条单独提交给 GPU。不然慢的显卡上一次提交可能超过两秒，Windows 会重置显卡。这时 `frame.target_rect` 是这一条的矩形，所以写目标只能用 `bae_store`，位置只能用 `bae_target_pixel`。
 - 依赖数据的 pass 结构（层数随参数变化的金字塔、迭代求解）不适合声明式，请用原生插件。
 
+## 循环要有上限
+
+写坏的循环停不下来，会把用户的显卡卡死。所以装别人写的效果之前，BAE 会算每个循环最多转多少圈，算不出来就不装，`bae plugin check` 也会查。
+
+能算出来的写法：用一个数来数，每一圈都往同一个方向走，每一圈都和上限比，上限是常数、清单里写了 `range` 的参数，或者用 `min`、`clamp` 卡住的数。
+
+```wgsl
+const MAX_TAPS: i32 = 512;
+let n = clamp(i32(round(bae_scale(params.radius))), 0, MAX_TAPS);
+for (var i = -n; i <= n; i++) { … }
+for (var i = 0; i < 64 && t < far; i++) { … }                       // 提前结束的条件随便加
+```
+
+| 不行的写法 | 改成 |
+|---|---|
+| `while (t < far) { t += d; }`：`d` 可能是 0 | 外面套一个数圈的 `for`，里面 `break` |
+| `for (var y = p.y - r; y <= p.y + r; y++)`：从哪数到哪都随像素变 | 数差多少：`for (var dy = -r; dy <= r; dy++)`，里面用 `p.y + dy` |
+| `i < i32(x)`：`x` 是从画面里读的，可能是任何数 | `i < min(i32(x), 64)` |
+| `i < params.count`，清单里没写 `range` | 写上 `range`，或者用 `min` 卡住 |
+| 循环里又改了 `i`，或者先 `continue` 再加 | 把加的那一步放进 `for` 的括号里 |
+| `for (var t = 0.0; t < 1e9; t += 0.5)`：小数大到一定程度就加不动了 | 数整数 |
+
+一个像素在一个 pass 里，所有循环加起来最多 65536 圈，嵌套的要相乘。
+
+第一次画之前，BAE 还会先画一小块量时间（默认参数一次，滑块拉到头一次）。默认参数下每个像素超过约 7.6 微秒，整幅画出来可能超过两秒，这个插件会被停用，并告诉用户。只在参数很大时才慢的，自动切成几条画。写了 `cost` 的照你写的切，切得更细的那个算数。
+
+## 循环里累计真假，用 `&&`，不用 `&=`
+
+Windows 上的着色器编译器（FXC）会把下面这种循环编错：`whole` 一直是 `true`，不报错，也没有警告。
+
+```wgsl
+var whole = true;
+for (var i = 0; i < 9; i++) {
+    whole &= mark_at(p + near(i)) == own;   // 错：Windows 上永远是 true
+}
+```
+
+写成 `whole = whole && (…)`，或者数个数，循环完了再比。
+
+- 会错的条件：在循环里，`&=`（`r = r & (…)` 也一样），右边是比较（`==`、`!=`）或 `&&` 的结果。先存进 `let` 再 `&=`、套一层 `select` 都没用。
+- 量过没错的：`|=`；不在循环里的 `&`、`&=`；右边直接是一个 `bool`，或者两个 `bool` 用 `&`、`|` 合起来的。
+- Mac 上不会错，所以改了这类代码要在 Windows 上跑一遍。
+
 ## 表达式
 
 `identity_when`、`cost`、pass 的 `when` 和 `[effect.roi]` 的 `read*` 用一种很小的表达式语言，加载时解析，每帧求值不分配内存：
@@ -173,6 +216,7 @@ shaders/box_blur.wgsl:27:21: error: effect "box-blur": no definition in scope fo
 | `pixel function ... not found` / `must have the signature` | 像素函数名或签名不对 |
 | `pixel functions ... read no textures` | 像素函数（或它调用的函数）读了纹理；改用计算式 |
 | `reads ... but the manifest does not list it in reads` | 计算式入口读了没在 `reads` 里声明的源 |
+| `this loop has no limit that can be worked out` / `these loops could go round ... times` | 见上面“循环要有上限” |
 | `reads its own target` | pass 读了自己正在写的纹理 |
 | `invocations per workgroup` | 工作组超过 256 个调用 |
 

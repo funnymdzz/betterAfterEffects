@@ -317,6 +317,59 @@ impl<'de> Deserialize<'de> for Chord {
 #[error("invalid shortcut {0:?}")]
 pub struct ChordError(pub String);
 
+/// Parts of the names of commands that go on by a step each time they run.
+const STEPS: [&str; 15] = [
+    "step",
+    "nudge",
+    "zoom_in",
+    "zoom_out",
+    "next",
+    "prev_",
+    "previous",
+    "increase",
+    "decrease",
+    "cursor_to",
+    "select_to",
+    "text_delete",
+    "order",
+    "undo",
+    "redo",
+];
+
+/// Whether the command `id` runs again and again for as long as its key is held. All others run
+/// once for each press: what is switched on and off by a key would flicker (#2810: Space, held
+/// to move the picture, played and stopped).
+pub fn steps(id: &str) -> bool {
+    let name = id.rsplit('.').next().unwrap_or(id);
+    STEPS.iter().any(|part| name.contains(part))
+}
+
+fn pressed_id() -> egui::Id {
+    egui::Id::new("bae.keys_pressed")
+}
+
+/// Before a frame with `events`: which of its keys go down now, as the system says; the others
+/// are held and come again. egui looks which are down already, and takes one for held that went
+/// up unseen: with Shift let go first (it has another name then), or in a window of the system.
+pub fn note_presses(ctx: &egui::Context, events: &[egui::Event]) {
+    let new = events.iter().filter_map(|event| match event {
+        egui::Event::Key {
+            key,
+            pressed: true,
+            repeat: false,
+            ..
+        } => Some(*key),
+        _ => None,
+    });
+    let new: Vec<Key> = new.collect();
+    ctx.data_mut(|d| d.insert_temp(pressed_id(), new));
+}
+
+/// The keys of [`note_presses`]; `None` where nobody said.
+pub(crate) fn presses(ctx: &egui::Context) -> Option<Vec<Key>> {
+    ctx.data(|d| d.get_temp(pressed_id()))
+}
+
 /// One shortcut: a chord bound to a command id.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Binding {

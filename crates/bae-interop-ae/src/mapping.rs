@@ -11,7 +11,7 @@
 
 pub mod mesh;
 
-use bae_model::{AttrSpec, BezierPath, FeatherPoint, Time, Value};
+use bae_model::{AttrSpec, BezierPath, FeatherPoint, Keyframe, Time, Value};
 
 /// How a value converts from the AE property to the BAE attribute.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -28,6 +28,9 @@ pub enum Conv {
     Seconds,
     /// A 2D value of an older AE → 3D, with this Z.
     Flat(f64),
+    /// Audio Levels: AE stores the right side's first, and scripts see it so (26.2.1, measured
+    /// in what it renders). BAE has the left side's first, as expressions have it in both.
+    Sides,
     /// A mask's path. A variable-width feather radius of AE's is positive to
     /// the right of the path's direction: outside of a path that runs
     /// counterclockwise, inside of one that runs clockwise. BAE's feather
@@ -53,6 +56,7 @@ impl Conv {
                 Value::Vec2([x, y]) | Value::Vec3([x, y, _]) => Some(Value::Vec3([*x, *y, z])),
                 _ => None,
             },
+            Conv::Sides => sides(v),
             Conv::MaskPath => mask_path(v, |f, clockwise| {
                 f.inner = (f.radius < 0.0 || f.inner) != clockwise;
                 f.radius = f.radius.abs();
@@ -86,6 +90,7 @@ impl Conv {
                 Value::Vec3([x, y, _]) => Some(Value::Vec2([*x, *y])),
                 _ => None,
             },
+            Conv::Sides => sides(v),
             Conv::MaskPath => mask_path(v, |f, clockwise| {
                 f.inner = (f.radius < 0.0 || f.inner) != clockwise;
                 f.radius = f.radius.abs() * if f.inner { -1.0 } else { 1.0 };
@@ -98,8 +103,32 @@ impl Conv {
     pub fn keeps_keyframes(self) -> bool {
         matches!(
             self,
-            Conv::Same | Conv::Seconds | Conv::Flat(_) | Conv::MaskPath
+            Conv::Same | Conv::Seconds | Conv::Flat(_) | Conv::Sides | Conv::MaskPath
         )
+    }
+
+    /// `key` with its converted value: the ease of each dimension goes where its number goes.
+    pub fn key(self, key: &Keyframe, value: Value) -> Keyframe {
+        let mut key = Keyframe {
+            value,
+            ..key.clone()
+        };
+        if matches!(self, Conv::Sides) {
+            for ease in [&mut key.ease_in, &mut key.ease_out] {
+                if ease.len() > 1 {
+                    ease.swap(0, 1);
+                }
+            }
+        }
+        key
+    }
+}
+
+/// A pair the other way round. (What is read of a file has a third number.)
+fn sides(v: &Value) -> Option<Value> {
+    match v {
+        Value::Vec2([a, b]) | Value::Vec3([a, b, _]) => Some(Value::Vec2([*b, *a])),
+        _ => None,
     }
 }
 
@@ -170,7 +199,7 @@ const fn p(
     }
 }
 
-use Conv::{Bool, Int, MaskPath, Menu, Same, Seconds};
+use Conv::{Bool, Int, MaskPath, Menu, Same, Seconds, Sides};
 
 const TRANSFORM: &str = "ADBE Transform Group";
 const CAMERA: &str = "ADBE Camera Options Group";
@@ -390,7 +419,7 @@ pub static PROPERTIES: &[PropertyMap] = &[
         "Layer",
         &["ADBE Audio Group", "ADBE Audio Levels"],
         "audio:levels",
-        Same,
+        Sides,
     ),
     // Layer: Text.
     p("Layer", &[TEXT, "ADBE Text Document"], "text:source", Same),
@@ -2311,6 +2340,27 @@ mod tests {
 
     use super::*;
     use crate::names::{Segment, decode};
+
+    /// AE 26.2.1 rendered 440 Hz on the left and 880 Hz on the right with the levels [0, -48]:
+    /// the left was gone. With their ease the numbers change places, there and back.
+    #[test]
+    fn audio_levels_have_the_right_side_first_in_ae() {
+        let conv = property_of_attr("Layer", "audio:levels").unwrap().conv;
+        assert_eq!(conv, Sides);
+        let ours = conv.import(&Value::Vec2([0.0, -48.0])).unwrap();
+        assert_eq!(ours, Value::Vec2([-48.0, 0.0]));
+        let read = conv.import(&Value::Vec3([0.0, -48.0, 0.0])).unwrap();
+        assert_eq!(read, ours, "as a project or a preset is read");
+        let ease = |influence| bae_model::Ease {
+            speed: 0.0,
+            influence,
+        };
+        let mut key = Keyframe::linear(Value::Vec2([0.0, -48.0]));
+        key.ease_out = vec![ease(20.0), ease(70.0)];
+        let turned = conv.key(&key, ours.clone());
+        assert_eq!(turned.ease_out, [ease(70.0), ease(20.0)]);
+        assert_eq!(conv.key(&turned, conv.export(&ours).unwrap()), key);
+    }
 
     /// The area of a path of straight and of curved segments: positive when it
     /// runs clockwise on the screen.

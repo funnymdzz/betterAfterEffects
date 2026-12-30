@@ -229,6 +229,8 @@ const FILE: &[Node] = &[
             it(super::BAE_ONLY, "Lottie (.json)...", "motion.file.export_lottie", "", B, Done),
         ],
     ),
+    // BAE: AE's workspaces and settings.
+    it(super::BAE_ONLY, "Import from After Effects...", "app.import_from_ae", "", B, Done),
     SEP,
     it(131089, "Add Fonts from Adobe...", "motion.file.add_fonts_from_adobe", "", B, Adobe),
     SEP,

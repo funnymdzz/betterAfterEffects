@@ -415,6 +415,34 @@ fn double_clicking_shape_and_text_layers_edits_them() {
     assert_eq!(h.viewer.type_tool.edited_layer(), Some(&text));
 }
 
+/// The box of text on a path is around its characters where they are, along the mask, and not
+/// where they were in a line (AE 26.2.1).
+#[test]
+fn the_box_of_text_on_a_path_goes_with_it() {
+    bae_anim::set_source_bounds(bae_text::render::TextProvider::shared());
+    let mut h = H::new();
+    let made = h.run(
+        "text.create",
+        json!({"comp": h.comp, "text": "Hello", "position": [100.0, 200.0]}),
+    );
+    let text = path(&made["path"]);
+    // Far below the line, and its characters go around it.
+    let mask = h.run(
+        "mask.create",
+        json!({"layer": text, "kind": "ellipse", "position": [0.0, 400.0], "size": [100.0, 100.0]}),
+    );
+    let bounds = |h: &H| {
+        let comp = bae_anim::evaluate_comp(&h.stage, &h.comp, bae_model::Time::ZERO).unwrap();
+        crate::render::layer_bounds(comp.layer(&text).unwrap()).unwrap()
+    };
+    let (_, line) = bounds(&h);
+    assert!(line.y < 100.0, "{line}");
+    let on = json!({"layer": text, "mask": mask["mask"]});
+    h.run("text.set_path", on);
+    let (from, to) = bounds(&h);
+    assert!(from.y > 250.0 && to.y < 550.0, "{from} to {to}");
+}
+
 /// AE 26.2: a double-click on a text layer with the Selection tool edits it
 /// with all of its text selected (typing replaces it), as the Timeline's
 /// double-click does.

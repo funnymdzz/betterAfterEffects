@@ -209,6 +209,23 @@ pub fn window_inset<R>(
     )
 }
 
+/// A responsive Android form that fits the available width and ends in
+/// [`buttons`]. The sheet owns the vertical scroll and reserves the standard
+/// actions before the first layout pass. Only call this in touch mode.
+#[cfg(target_os = "android")]
+pub fn touch_form<R>(
+    ctx: &egui::Context,
+    id: Id,
+    title: &str,
+    add_contents: impl FnOnce(&mut Ui) -> R,
+) -> Option<R> {
+    let mut keep = false;
+    let result = with_contents(add_contents, |add| {
+        keep = mobile::window(ctx, id, title, true, true, add);
+    });
+    keep.then_some(result)
+}
+
 /// [`window`] without an inset and with a close button in its title bar on
 /// every platform: a web page's window (a CEP extension's modal dialog, an
 /// operating-system window with a close button in AE).
@@ -255,7 +272,7 @@ fn show_window_dyn(
 ) -> bool {
     #[cfg(target_os = "android")]
     if phone() {
-        return mobile::window(ctx, id, title, close_button, add_contents);
+        return mobile::window(ctx, id, title, close_button, false, add_contents);
     }
     // Newly opened (not shown in the previous pass): center it again and put
     // it on top.
@@ -1010,7 +1027,7 @@ fn group_box_dyn(ui: &mut Ui, title: GroupTitle<'_>, add: &mut dyn FnMut(&mut Ui
             let enabled = match title {
                 GroupTitle::None => true,
                 GroupTitle::Text(text) => {
-                    ui.label(egui::RichText::new(text).strong());
+                    crate::workbench::touch::section(ui, text);
                     true
                 }
                 GroupTitle::Check(text, on) => {

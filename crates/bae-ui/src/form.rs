@@ -274,6 +274,10 @@ impl Form {
 
     /// A note under the controls, wrapped to the form's width.
     pub fn note(&self, ui: &mut Ui, text: &str) {
+        #[cfg(target_os = "android")]
+        if crate::dialog::touch_controls(ui) {
+            return crate::workbench::touch::note(ui, text);
+        }
         ui.add(egui::Label::new(egui::RichText::new(text).color(color::TEXT_DIM)).wrap());
     }
 }
@@ -303,6 +307,10 @@ pub fn column<R>(ui: &mut Ui, width: f32, add: impl FnOnce(&mut Ui, f32) -> R) -
 
 /// A label above a [`column`]'s control.
 pub fn heading(ui: &mut Ui, text: &str) -> Response {
+    #[cfg(target_os = "android")]
+    if crate::dialog::touch_controls(ui) {
+        return crate::workbench::touch::section(ui, text);
+    }
     let resp = ui.label(text);
     ui.add_space(-2.0);
     resp
@@ -336,6 +344,9 @@ pub fn button_width(ui: &Ui, text: &str) -> f32 {
 
 /// A label whose text ends `width` points from here, greyed in a disabled `ui`.
 pub fn label_to(ui: &mut Ui, width: f32, text: &str) -> Response {
+    if crate::dialog::touch_controls(ui) {
+        return ui.add(egui::Label::new(text).wrap());
+    }
     let height = ui.spacing().interact_size.y;
     let (rect, resp) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
     if ui.is_rect_visible(rect) {

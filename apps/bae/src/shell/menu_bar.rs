@@ -114,7 +114,9 @@ fn line(
     chosen: &mut Option<MenuId>,
 ) {
     let mut button = Button::new(plain(text)).selected(checked);
-    if let Some(chord) = menu.contributed_chord(id.as_ref()) {
+    if touch::enabled() {
+        button = button.min_size(vec2(ui.available_width(), touch::HIT));
+    } else if let Some(chord) = menu.contributed_chord(id.as_ref()) {
         button = button.shortcut_text(chord.display());
     }
     if ui.add_enabled(enabled, button).clicked() {
@@ -126,6 +128,14 @@ fn line(
 /// A native title without its escapes (`&&` is one `&`).
 fn plain(text: &str) -> String {
     text.replace("&&", "&")
+}
+
+/// The interface switcher is another page in the same narrow popup, not a
+/// nested desktop menu that may have no space to open on either side.
+#[derive(Clone, Debug, Default, Hash)]
+struct TouchPath {
+    groups: Vec<usize>,
+    interface: bool,
 }
 
 fn touch_bar(
@@ -154,11 +164,11 @@ fn touch_bar(
     let menu_rect = cell(rect.left(), menu_width);
     let menu_key = touch::icon(ui, menu_rect, Icon::Menu, label("Menu", "菜单"), INK);
     let popup_width = (rect.width() - 16.0).clamp(180.0, 280.0);
-    let room = (ui.ctx().content_rect().height() - HIT - 26.0).max(HIT);
+    let room = (ui.ctx().content_rect().height() - touch::ime_height() - HIT - 26.0).max(HIT);
     let path_id = ui.id().with("android-menu-path");
     if menu_key.clicked() {
         ui.ctx()
-            .data_mut(|d| d.insert_temp(path_id, Vec::<usize>::new()));
+            .data_mut(|d| d.insert_temp(path_id, TouchPath::default()));
     }
     egui::Popup::menu(&menu_key)
         .width(popup_width)
@@ -166,11 +176,11 @@ fn touch_bar(
         .show(|ui| {
             let mut path = ui
                 .ctx()
-                .data(|d| d.get_temp::<Vec<usize>>(path_id))
+                .data(|d| d.get_temp::<TouchPath>(path_id))
                 .unwrap_or_default();
             let mut items = menu.native().items();
             let mut name = String::new();
-            for &idx in &path {
+            for &idx in &path.groups {
                 let Some(MenuItemKind::Submenu(sub)) = items.get(idx) else {
                     break;
                 };
@@ -178,36 +188,53 @@ fn touch_bar(
                 items = sub.items();
             }
             let item_width = (popup_width - 26.0).max(140.0);
-            ui.spacing_mut().interact_size = vec2(item_width, HIT);
+            touch::control_style(ui);
+            ui.set_width(item_width);
             ui.spacing_mut().item_spacing.y = 0.0;
             ScrollArea::vertical()
                 .id_salt(&path)
                 .max_height(room)
+                .auto_shrink([false, true])
                 .show(ui, |ui| {
-                    if path.is_empty() {
+                    let width = ui.available_width();
+                    let interface = label("Interface", "界面");
+                    if path.interface {
+                        let back = touch::disclosure(ui, interface, width, Icon::ChevronLeft, true);
+                        if back.clicked() {
+                            path.interface = false;
+                        }
+                        touch::mode_picker(ui);
+                        return;
+                    }
+                    if path.groups.is_empty() {
                         if ui
-                            .add_sized([item_width, HIT], Button::new(label("Settings", "设置")))
+                            .add_sized([width, HIT], Button::new(label("Settings", "设置")))
                             .clicked()
                         {
                             *quick = Some(Invocation::new(bae_ui::settings::ACTION));
                             ui.close();
                         }
-                        ui.menu_button(label("Interface", "界面"), touch::mode_picker);
-                    } else if ui.button(format!("‹   {name}")).clicked() {
-                        path.pop();
+                        let next = touch::disclosure(ui, interface, width, Icon::ChevronRight, true);
+                        path.interface = next.clicked();
+                    } else {
+                        let back = touch::disclosure(ui, &name, width, Icon::ChevronLeft, true);
+                        if back.clicked() {
+                            path.groups.pop();
+                        }
                     }
                     for (idx, item) in items.iter().enumerate() {
                         match item {
                             MenuItemKind::Submenu(sub) => {
-                                let title = format!("{}   ›", plain(&sub.text()));
-                                if ui
-                                    .add_enabled(
-                                        sub.is_enabled(),
-                                        Button::new(title).min_size(vec2(item_width, HIT)),
-                                    )
-                                    .clicked()
+                                if touch::disclosure(
+                                    ui,
+                                    &plain(&sub.text()),
+                                    width,
+                                    Icon::ChevronRight,
+                                    sub.is_enabled(),
+                                )
+                                .clicked()
                                 {
-                                    path.push(idx);
+                                    path.groups.push(idx);
                                 }
                             }
                             MenuItemKind::MenuItem(it) => line(
@@ -249,7 +276,7 @@ fn touch_bar(
         title.to_owned()
     };
     let width = p
-        .layout_no_wrap(title.clone(), FontId::proportional(18.0), INK)
+        .layout_no_wrap(title.clone(), FontId::proportional(touch::TITLE), INK)
         .size()
         .x;
     if project.width() > 2.0 {
@@ -261,7 +288,7 @@ fn touch_bar(
                 pos2(end.max(project.left() + 1.0) - 8.0, project.bottom()),
             ),
             &title,
-            18.0,
+            touch::TITLE,
             INK,
         );
         bae_ui::icons::paint(
@@ -275,6 +302,9 @@ fn touch_bar(
         );
     }
     egui::Popup::menu(&project_key).show(|ui| {
+        touch::control_style(ui);
+        ui.set_width(popup_width.min(210.0));
+        ui.spacing_mut().item_spacing.y = 0.0;
         ScrollArea::vertical().max_height(room).show(ui, |ui| {
             for (name, action) in [
                 (label("New project", "新建项目"), ids::NEW_PROJECT),
@@ -288,7 +318,7 @@ fn touch_bar(
                 ),
                 (label("Render queue", "渲染队列"), ids::OPEN_PANEL),
             ] {
-                let button_width = ui.available_width().min(190.0).max(140.0);
+                let button_width = ui.available_width();
                 if ui
                     .add_sized([button_width, HIT], Button::new(name))
                     .clicked()
@@ -337,7 +367,7 @@ fn touch_bar(
         export.center(),
         Align2::CENTER_CENTER,
         name,
-        FontId::proportional(17.0),
+        FontId::proportional(touch::SECTION),
         INK,
     );
     if touch::hit(ui, export, "export", name).clicked() {

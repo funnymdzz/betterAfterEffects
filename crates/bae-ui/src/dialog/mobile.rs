@@ -8,18 +8,9 @@ pub(crate) fn viewport(ctx: &egui::Context) -> Rect {
     phone_layout::viewport(ctx.content_rect(), touch::ime_height())
 }
 
-pub(crate) fn style(ui: &mut Ui) {
-    let style = ui.style_mut();
-    style.wrap_mode = Some(egui::TextWrapMode::Wrap);
-    style.spacing.item_spacing = vec2(8.0, 8.0);
-    style.spacing.button_padding = vec2(10.0, 6.0);
-    style.spacing.interact_size.y = HIT;
-    for font in style.text_styles.values_mut() {
-        font.size = font.size.max(15.0);
-    }
-}
+pub(crate) use touch::control_style as style;
 
-pub(crate) fn panel(ctx: &egui::Context, id: Id, rect: Rect, add: impl FnOnce(&mut Ui)) {
+pub(crate) fn panel(ctx: &egui::Context, id: Id, rect: Rect, add: impl FnOnce(&mut Ui, bool)) {
     block_background(ctx, id);
     ctx.layer_painter(blocker_layer(id)).rect_filled(
         ctx.content_rect(),
@@ -50,7 +41,7 @@ pub(crate) fn panel(ctx: &egui::Context, id: Id, rect: Rect, add: impl FnOnce(&m
                 // and one complete 48 pt input in view.
                 body.spacing_mut().item_spacing.y = 0.0;
             }
-            add(&mut body);
+            add(&mut body, fresh);
         })
         .response
         .layer_id;
@@ -96,6 +87,17 @@ pub(crate) fn action(
     ui.add_enabled(enabled, button)
 }
 
+pub(crate) fn close_button(ui: &mut Ui, label: &str, enabled: bool) -> egui::Response {
+    let button = action(ui, "", HIT, enabled, false).labeled(egui::WidgetType::Button, label);
+    crate::icons::paint(
+        ui.painter(),
+        Rect::from_center_size(button.rect.center(), Vec2::splat(20.0)),
+        crate::Icon::Close,
+        if enabled { touch::INK } else { touch::DIM },
+    );
+    button
+}
+
 /// Width inside the sheet, even if a legacy dialog requested a wider UI.
 pub(crate) fn width(ui: &Ui) -> f32 {
     ui.available_width().min(ui.clip_rect().width()).max(1.0)
@@ -111,7 +113,7 @@ pub(crate) fn field(ui: &mut Ui, text: &str, label: &str, requested: f32) -> egu
     } else {
         requested.max(92.0).min(ui.clip_rect().width())
     };
-    ui.add(egui::Button::new(format!("{text}  ▾")).min_size(vec2(width, HIT)))
+    touch::disclosure(ui, text, width, crate::Icon::ChevronDown, true)
         .labeled_value(egui::WidgetType::ComboBox, label, text)
 }
 
@@ -127,7 +129,8 @@ pub(super) fn window(
     ctx: &egui::Context,
     id: Id,
     title: &str,
-    close_button: bool,
+    show_close: bool,
+    form: bool,
     add: &mut dyn FnMut(&mut Ui),
 ) -> bool {
     let room = viewport(ctx);
@@ -139,18 +142,27 @@ pub(super) fn window(
         let pass = ctx.cumulative_pass_nr();
         ctx.data_mut(|d| d.insert_temp(menu_escape_id(), pass));
     }
-    panel(ctx, id, rect, |ui| {
+    panel(ctx, id, rect, |ui, fresh| {
         ui.horizontal(|ui| {
-            if close_button {
-                closed = action(ui, "×", HIT, true, false)
-                    .labeled(egui::WidgetType::Button, tr("Close Window"))
-                    .clicked();
+            if show_close {
+                closed = close_button(ui, tr("Close Window"), true).clicked();
             }
-            ui.add(egui::Label::new(egui::RichText::new(title).size(18.0).strong()).truncate());
+            let title = egui::RichText::new(title).size(touch::TITLE).strong();
+            ui.add(egui::Label::new(title).truncate());
         });
         let bounds = ui.available_rect_before_wrap();
         let key = id.with("touch-actions");
-        let previous = ui.data(|d| d.get_temp::<f32>(key)).unwrap_or(0.0);
+        let previous = if form {
+            let plan = phone_layout::Actions::new(
+                bounds.width(),
+                bounds.height(),
+                button_width(ui, tr("OK"), tr("Cancel")),
+                HIT,
+            );
+            if plan.pinned { plan.height } else { 0.0 }
+        } else {
+            ui.data(|d| d.get_temp::<f32>(key)).unwrap_or(0.0)
+        };
         let reserved = if previous > 0.0 && previous + HIT + 8.0 <= bounds.height() {
             previous + 8.0
         } else {
@@ -167,7 +179,15 @@ pub(super) fn window(
         });
         // Custom host drawings can still ask for desktop dimensions. In that
         // case pan the drawing, never the title or the standard actions.
-        egui::ScrollArea::both()
+        let mut scroll = if form {
+            egui::ScrollArea::vertical()
+        } else {
+            egui::ScrollArea::both()
+        };
+        if form && fresh {
+            scroll = scroll.vertical_scroll_offset(0.0);
+        }
+        scroll
             .id_salt("touch-body")
             .auto_shrink([false, false])
             .min_scrolled_height(1.0)
@@ -183,7 +203,7 @@ pub(super) fn window(
             d.remove::<Footer>(key);
             next.map_or(0.0, |f| f.height)
         });
-        if previous != next {
+        if !form && previous != next {
             ui.data_mut(|d| d.insert_temp(key, next));
             ui.ctx().request_repaint();
         }
@@ -192,14 +212,9 @@ pub(super) fn window(
     !closed
 }
 
-pub(super) fn actions(ui: &mut Ui, enabled: bool, ok: &str, cancel: &str) -> Outcome {
-    let key = ui.layer_id().id.with("touch-actions");
-    let slot = ui
-        .data(|d| d.get_temp::<Footer>(key))
-        .filter(|f| f.height == 0.0);
-    let mut available = slot.map_or_else(|| width(ui), |f| f.bounds.width());
+fn button_width(ui: &Ui, ok: &str, cancel: &str) -> f32 {
     let font = egui::TextStyle::Button.resolve(ui.style());
-    let longest = [ok, cancel]
+    [ok, cancel]
         .into_iter()
         .map(|s| {
             ui.painter()
@@ -208,7 +223,16 @@ pub(super) fn actions(ui: &mut Ui, enabled: bool, ok: &str, cancel: &str) -> Out
                 .x
                 + 26.0
         })
-        .fold(0.0, f32::max);
+        .fold(0.0, f32::max)
+}
+
+pub(super) fn actions(ui: &mut Ui, enabled: bool, ok: &str, cancel: &str) -> Outcome {
+    let key = ui.layer_id().id.with("touch-actions");
+    let slot = ui
+        .data(|d| d.get_temp::<Footer>(key))
+        .filter(|f| f.height == 0.0);
+    let mut available = slot.map_or_else(|| width(ui), |f| f.bounds.width());
+    let longest = button_width(ui, ok, cancel);
     let room = slot.map_or(0.0, |s| s.bounds.height());
     let mut plan = phone_layout::Actions::new(available, room, longest, HIT);
     if !plan.pinned {
@@ -255,7 +279,8 @@ pub(super) fn alert(ctx: &egui::Context, id: Id, alert: &Alert) -> Option<usize>
     let mut chosen = alert.pressed(ctx);
     let room = viewport(ctx);
     let size = vec2(room.width().min(520.0), room.height().min(480.0));
-    panel(ctx, id, Rect::from_center_size(room.center(), size), |ui| {
+    let bounds = Rect::from_center_size(room.center(), size);
+    panel(ctx, id, bounds, |ui, _| {
         let tone = match alert.kind {
             AlertKind::Warning => ALERT_WARNING,
             AlertKind::Error => ALERT_ERROR,
@@ -267,7 +292,7 @@ pub(super) fn alert(ctx: &egui::Context, id: Id, alert: &Alert) -> Option<usize>
                 ui.add_space(8.0);
                 ui.label(
                     egui::RichText::new(&alert.title)
-                        .size(18.0)
+                        .size(touch::TITLE)
                         .strong()
                         .color(tone),
                 );

@@ -115,7 +115,11 @@ pub fn spawn(gpu: Arc<GpuContext>, mut tasks: Vec<Arc<dyn WarmUp>>) {
         tasks.retain(|task| {
             let skip = policy.defer(task.name());
             if skip {
-                tracing::info!(?policy, task = task.name(), "Android Vulkan: deferred until first use");
+                tracing::info!(
+                    ?policy,
+                    task = task.name(),
+                    "Android Vulkan: deferred until first use"
+                );
             }
             !skip
         });
@@ -130,7 +134,10 @@ pub fn spawn(gpu: Arc<GpuContext>, mut tasks: Vec<Arc<dyn WarmUp>>) {
             lower_priority();
             // SAFETY: gettid reads the calling thread's ID without pointers.
             #[cfg(target_os = "android")]
-            tracing::info!(tid = unsafe { libc::gettid() }, "Android GPU warm-up thread");
+            tracing::info!(
+                tid = unsafe { libc::gettid() },
+                "Android GPU warm-up thread"
+            );
             let start = Instant::now();
             let mut times = Vec::with_capacity(tasks.len());
             for task in &tasks {

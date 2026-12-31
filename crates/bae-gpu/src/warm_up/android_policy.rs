@@ -36,10 +36,20 @@ mod tests {
 
     #[test]
     fn reported_devices_defer_only_bulk_effects() {
-        for (vendor, name) in [(20803, "Adreno (TM) 640"), (20803, "Adreno (TM) 650"), (0, "ADRENO"), (20803, "")] {
+        for (vendor, name) in [
+            (20803, "Adreno (TM) 640"),
+            (20803, "Adreno (TM) 650"),
+            (0, "ADRENO"),
+            (20803, ""),
+        ] {
             let policy = Policy::for_adapter(vendor, name);
             assert!(policy.defer("effects"));
-            for task in ["compositor", "compositor (blend modes)", "motion tracker", "font names"] {
+            for task in [
+                "compositor",
+                "compositor (blend modes)",
+                "motion tracker",
+                "font names",
+            ] {
                 assert!(!policy.defer(task));
             }
         }
@@ -47,8 +57,15 @@ mod tests {
 
     #[test]
     fn preserve_other_adapters() {
-        for policy in [Policy::for_adapter(0x1010, ""), Policy::for_adapter(0, "PowerVR D-Series")] {
-            assert!(policy.defer("compositor") && policy.defer("compositor (blend modes)") && policy.defer("effects"));
+        for policy in [
+            Policy::for_adapter(0x1010, ""),
+            Policy::for_adapter(0, "PowerVR D-Series"),
+        ] {
+            assert!(
+                policy.defer("compositor")
+                    && policy.defer("compositor (blend modes)")
+                    && policy.defer("effects")
+            );
             assert!(!policy.defer("disk preview cache"));
         }
         assert!(!Policy::for_adapter(0x13b5, "Mali").defer("effects"));

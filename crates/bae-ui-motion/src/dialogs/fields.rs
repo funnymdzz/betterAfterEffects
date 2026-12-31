@@ -43,8 +43,15 @@ pub(crate) fn timecode_edit(
     let mut state: Editing = ui.data(|d| d.get_temp(id)).unwrap_or_default();
     let format = TimeFormat::timecode_drop(fps, drop_frame);
     let mut text = state.text.take().unwrap_or_else(|| format.format(*frames));
+    let width = 80.0;
+    #[cfg(target_os = "android")]
+    let width = if bae_ui::workbench::touch::enabled() {
+        ui.available_width().min(200.0)
+    } else {
+        width
+    };
     let mut resp = ui
-        .add(dialog::text_edit(&mut text, 80.0).id(id.with("edit")))
+        .add(dialog::text_edit(&mut text, width).id(id.with("edit")))
         .labeled(egui::WidgetType::TextEdit, label);
     if resp.gained_focus() {
         state.select = true;
@@ -161,6 +168,14 @@ pub(crate) fn custom_resolution(ctx: &egui::Context, id: Id, steps: &mut [f64; 2
         ui.spacing_mut().item_spacing.y = 10.0;
         let every = tr("Render every");
         let texts = ["pixel(s) horizontally.", "pixel(s) vertically."].map(tr);
+        #[cfg(target_os = "android")]
+        if bae_ui::workbench::touch::enabled() {
+            for (step, text) in steps.iter_mut().zip(texts) {
+                ui.label(format!("{every} … {text}"));
+                value(ui, step, 1.0..=99.0, 0, "", text, &mut first, 96.0);
+            }
+            return buttons(ui, true);
+        }
         let field = dialog::widest(ui, &[every]) + dialog::LABEL_GAP;
         ui.set_width(field + 61.0 + dialog::widest(ui, &texts).max(96.0));
         for (step, text) in steps.iter_mut().zip(texts) {

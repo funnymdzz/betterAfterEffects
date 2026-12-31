@@ -36,7 +36,7 @@ impl SettingsDialog {
         let editing = ctx
             .memory(|m| m.focused())
             .is_some_and(|id| egui::TextEdit::load_state(ctx, id).is_some());
-        sheet::panel(ctx, Id::new("bae-settings-touch"), bounds, |ui| {
+        sheet::panel(ctx, Id::new("bae-settings-touch"), bounds, |ui, _| {
             if nested {
                 ui.disable();
             }
@@ -50,7 +50,9 @@ impl SettingsDialog {
                 if self.mobile.detail {
                     back = sheet::action(ui, label("Back", "返回"), width, true, false).clicked();
                 } else {
-                    let title = RichText::new(label("Settings", "设置")).strong();
+                    let title = RichText::new(label("Settings", "设置"))
+                        .size(touch::TITLE)
+                        .strong();
                     ui.add_sized([width, HIT], egui::Label::new(title));
                 }
                 cancel = sheet::action(ui, tr("Cancel"), width, true, false).clicked();
@@ -108,10 +110,8 @@ impl SettingsDialog {
             let input = ui
                 .add_sized([width, HIT], edit)
                 .labeled(egui::WidgetType::TextEdit, prompt);
-            if sheet::action(ui, "×", HIT, !self.mobile.query.is_empty(), false)
-                .labeled(egui::WidgetType::Button, label("Clear search", "清空搜索"))
-                .clicked()
-            {
+            let clear = label("Clear search", "清空搜索");
+            if sheet::close_button(ui, clear, !self.mobile.query.is_empty()).clicked() {
                 self.mobile.query.clear();
                 input.surrender_focus();
             }
@@ -147,7 +147,7 @@ impl SettingsDialog {
             }
             any = true;
             if !hits.is_empty() {
-                ui.label(RichText::new(tr(page.title)).strong());
+                touch::section(ui, tr(page.title));
             }
             let entries = hits.len().max(1);
             for n in 0..entries {
@@ -187,7 +187,7 @@ impl SettingsDialog {
                 }
                 Item::Group(title, list) => {
                     ui.separator();
-                    ui.label(RichText::new(tr(title)).size(17.0).strong());
+                    touch::section(ui, tr(title));
                     ui.add_enabled_ui(!Item::unsupported(list), |ui| self.mobile_items(ui, list));
                 }
                 Item::Fold(title, list) => {
@@ -195,9 +195,13 @@ impl SettingsDialog {
                     if let Some(key) = self.mobile.reveal {
                         schema::visit_here(list, &mut |pref| open |= pref.key == key);
                     }
-                    let marker = if open { "−" } else { "+" };
-                    let text = format!("{marker}  {}", tr(title));
-                    if sheet::action(ui, &text, ui.available_width(), true, false).clicked() {
+                    let glyph = if open {
+                        crate::Icon::ChevronDown
+                    } else {
+                        crate::Icon::ChevronRight
+                    };
+                    let width = ui.available_width();
+                    if touch::disclosure(ui, tr(title), width, glyph, true).clicked() {
                         open = !open;
                     }
                     if open {
@@ -335,7 +339,7 @@ impl SettingsDialog {
             }
         });
         if !p.hint.is_empty() {
-            ui.label(RichText::new(tr(p.hint)).color(touch::DIM));
+            touch::note(ui, tr(p.hint));
         }
     }
 }

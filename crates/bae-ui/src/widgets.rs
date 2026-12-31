@@ -229,7 +229,7 @@ impl Widget for HotNumber<'_> {
     fn ui(mut self, ui: &mut Ui) -> Response {
         let large = crate::dialog::touch_controls(ui);
         if large {
-            self.font.size = self.font.size.max(15.0);
+            self.font.size = self.font.size.max(egui::TextStyle::Body.resolve(ui.style()).size);
         }
         crate::read_only::lockable(ui, move |ui| {
             let id = ui.next_auto_id();

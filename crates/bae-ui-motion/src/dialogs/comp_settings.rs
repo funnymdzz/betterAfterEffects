@@ -26,6 +26,9 @@ use super::fields::{self, PIXEL_ASPECTS};
 use super::live::{Commands, LivePreview};
 use crate::session::{Pending, SharedSession};
 
+#[cfg(target_os = "android")]
+mod mobile;
+
 /// A composition preset: English name, width, height, pixel aspect, fps.
 type Preset = (&'static str, u32, u32, f64, f64);
 
@@ -424,9 +427,7 @@ impl CompSettings {
             .fps_question
             .then(|| dialog::alert(ctx, id.with("fps-question"), &fps_question(self.values.fps)))
             .flatten();
-        let title = tr("Composition Settings");
-        let inset = egui::Margin::ZERO;
-        let shown = dialog::window_inset(ctx, id, title, inset, |ui| self.body(ui, id));
+        let shown = self.window(ctx, id);
         if std::mem::take(&mut self.presets_changed) {
             let mut d = dialogs.lock();
             d.comp.presets = self.presets.clone();
@@ -552,14 +553,36 @@ impl CompSettings {
         vec![("comp.set_settings", params)]
     }
 
-    fn body(&mut self, ui: &mut Ui, id: Id) -> Outcome {
+    fn window(&mut self, ctx: &egui::Context, id: Id) -> Option<Outcome> {
+        let title = tr("Composition Settings");
+        #[cfg(target_os = "android")]
+        if bae_ui::workbench::touch::enabled() {
+            return dialog::touch_form(ctx, id, title, |ui| self.mobile_body(ui, id));
+        }
+        dialog::window_inset(ctx, id, title, egui::Margin::ZERO, |ui| self.body(ui, id))
+    }
+
+    fn editing_number(&self, ui: &Ui, id: Id) -> bool {
         // The name accepts the dialog's default button. The other text
         // editors in this form commit a number or timecode first.
-        let editing_number = self.naming.is_none()
+        self.naming.is_none()
             && self.custom_resolution.is_none()
             && ui.memory(|m| m.focused()).is_some_and(|focus| {
                 focus != id.with("name") && egui::TextEdit::load_state(ui.ctx(), focus).is_some()
-            });
+            })
+    }
+
+    fn sub_dialogs(&mut self, ui: &Ui, id: Id, editing_number: bool) {
+        // Sub-dialogs first: they take Enter and Esc before this dialog.
+        self.choose_name(ui.ctx(), id);
+        self.custom_resolution(ui.ctx(), id);
+        if editing_number {
+            ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
+        }
+    }
+
+    fn body(&mut self, ui: &mut Ui, id: Id) -> Outcome {
+        let editing_number = self.editing_number(ui, id);
         // Labels longer than AE's Chinese ones move everything after them to
         // the right and make the dialog that much wider.
         let end = LEFT + widest(ui, BASIC_LABELS);
@@ -586,12 +609,7 @@ impl CompSettings {
             1 => self.advanced(ui),
             _ => self.renderer(ui),
         }
-        // Sub-dialogs first: they take Enter and Esc before this dialog.
-        self.choose_name(ui.ctx(), id);
-        self.custom_resolution(ui.ctx(), id);
-        if editing_number {
-            ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
-        }
+        self.sub_dialogs(ui, id, editing_number);
         let mut out = Outcome::None;
         row_at(ui, 482.0, 24.0, |ui| {
             dialog::at_x(ui, 15.0);
@@ -617,6 +635,13 @@ impl CompSettings {
         };
         let sub = id.with("choose-name");
         let shown = dialog::window(ctx, sub, tr("Choose Name"), |ui| {
+            #[cfg(target_os = "android")]
+            if bae_ui::workbench::touch::enabled() {
+                ui.label(tr("Name:"));
+                let width = ui.available_width();
+                fields::name_field(ui, sub.with("name"), name, width, tr("Name"), focused);
+                return dialog::buttons(ui, !name.trim().is_empty());
+            }
             ui.set_width(320.0);
             ui.horizontal(|ui| {
                 ui.label(tr("Name:"));
@@ -663,10 +688,73 @@ impl CompSettings {
         }
     }
 
+    /// Keep the preset indices (including separators), user presets and
+    /// selection logic identical in the desktop row and the touch form.
+    fn preset_picker(&mut self, ui: &mut Ui, id: Id, width: f32) -> Option<usize> {
+        let v = &mut self.values;
+        let user = self.presets.iter().position(|p| p.matches(v));
+        let label = match (v.preset(), user) {
+            (Some(i), _) => preset_label(i),
+            (None, Some(u)) => self.presets[u].name.clone(),
+            (None, None) => tr("Custom").to_owned(),
+        };
+        let mut items: Vec<Option<String>> = vec![Some(tr("Custom").to_owned())];
+        items.extend(
+            PRESETS
+                .iter()
+                .enumerate()
+                .map(|(i, p)| p.map(|_| preset_label(i))),
+        );
+        if !self.presets.is_empty() {
+            items.push(None);
+            items.extend(self.presets.iter().map(|p| Some(p.name.clone())));
+        }
+        let first_user = PRESETS.len() + 2;
+        if let Some(picked) =
+            menu_dropdown(ui, id.with("preset"), &label, &items, width, tr("Preset"))
+        {
+            let size = if let Some(Some((_, w, h, par, fps))) =
+                picked.checked_sub(1).and_then(|i| PRESETS.get(i))
+            {
+                Some((*w, *h, *par, *fps))
+            } else {
+                picked
+                    .checked_sub(first_user)
+                    .and_then(|u| self.presets.get(u))
+                    .map(|p| (p.width, p.height, p.pixel_aspect, p.fps))
+            };
+            if let Some((w, h, par, fps)) = size {
+                v.width = w;
+                v.height = h;
+                v.pixel_aspect = par;
+                v.set_fps(fps);
+                self.fps_text = None;
+            }
+        }
+        user
+    }
+
+    fn preset_actions(&mut self, ui: &mut Ui, user: Option<usize>) {
+        if icon_button(ui, bae_ui::Icon::Save, "Save Custom Preset", true).clicked() {
+            self.naming = Some((String::new(), false));
+        }
+        if icon_button(
+            ui,
+            bae_ui::Icon::Trash,
+            "Delete Custom Preset",
+            user.is_some(),
+        )
+        .clicked()
+            && let Some(u) = user
+        {
+            self.presets.remove(u);
+            self.presets_changed = true;
+        }
+    }
+
     /// The Basic tab; everything after the labels is `shift` pt further right
     /// than in AE's Chinese dialog.
     fn basic(&mut self, ui: &mut Ui, id: Id, shift: f32) {
-        let v = &mut self.values;
         let field = LABEL_END + shift + LABEL_GAP;
         let labeled = |ui: &mut Ui, label: &str| {
             dialog::label_to(ui, LABEL_END + shift, tr(label));
@@ -674,66 +762,11 @@ impl CompSettings {
         };
         row_at(ui, 93.0, 26.0, |ui| {
             labeled(ui, "Preset:");
-            let user = self.presets.iter().position(|p| p.matches(v));
-            let label = match (v.preset(), user) {
-                (Some(i), _) => preset_label(i),
-                (None, Some(u)) => self.presets[u].name.clone(),
-                (None, None) => tr("Custom").to_owned(),
-            };
-            // Custom, AE's presets (separators between groups), then the
-            // saved ones.
-            let mut items: Vec<Option<String>> = vec![Some(tr("Custom").to_owned())];
-            items.extend(
-                PRESETS
-                    .iter()
-                    .enumerate()
-                    .map(|(i, p)| p.map(|_| preset_label(i))),
-            );
-            if !self.presets.is_empty() {
-                items.push(None);
-                items.extend(self.presets.iter().map(|p| Some(p.name.clone())));
-            }
-            let first_user = PRESETS.len() + 2;
-            if let Some(picked) =
-                menu_dropdown(ui, id.with("preset"), &label, &items, 275.0, tr("Preset"))
-            {
-                let size = if let Some(Some((_, w, h, par, fps))) =
-                    picked.checked_sub(1).and_then(|i| PRESETS.get(i))
-                {
-                    Some((*w, *h, *par, *fps))
-                } else {
-                    picked
-                        .checked_sub(first_user)
-                        .and_then(|u| self.presets.get(u))
-                        .map(|p| (p.width, p.height, p.pixel_aspect, p.fps))
-                };
-                if let Some((w, h, par, fps)) = size {
-                    v.width = w;
-                    v.height = h;
-                    v.pixel_aspect = par;
-                    v.set_fps(fps);
-                    self.fps_text = None;
-                }
-            }
-            // Save Custom Preset is always available; Delete only for a
-            // saved preset.
+            let user = self.preset_picker(ui, id, 275.0);
             dialog::at_x(ui, 397.0 + shift);
-            if icon_button(ui, bae_ui::Icon::Save, "Save Custom Preset", true).clicked() {
-                self.naming = Some((String::new(), false));
-            }
-            if icon_button(
-                ui,
-                bae_ui::Icon::Trash,
-                "Delete Custom Preset",
-                user.is_some(),
-            )
-            .clicked()
-                && let Some(u) = user
-            {
-                self.presets.remove(u);
-                self.presets_changed = true;
-            }
+            self.preset_actions(ui, user);
         });
+        let v = &mut self.values;
         // Width / height with the aspect lock between them at the right. Tab
         // goes from Width to Height, as in AE.
         let (mut w, mut h) = (f64::from(v.width), f64::from(v.height));
@@ -802,21 +835,7 @@ impl CompSettings {
         }
         row_at(ui, 253.0, 26.0, |ui| {
             labeled(ui, "Frame Rate:");
-            let mut text = self.fps_text.clone().unwrap_or_else(|| fps_text(v.fps));
-            let r = ui
-                .add(dialog::text_edit(&mut text, 60.0))
-                .labeled(egui::WidgetType::TextEdit, tr("Frame Rate"));
-            if r.changed() {
-                self.fps_text = Some(text.clone());
-            }
-            if r.lost_focus() {
-                if let Ok(f) = text.trim().parse::<f64>()
-                    && bae_motion::comp::FRAME_RATE_RANGE.contains(&f)
-                {
-                    v.set_fps(f);
-                }
-                self.fps_text = None;
-            }
+            fps_editor(ui, v, &mut self.fps_text, 60.0);
             let items: Vec<Option<String>> =
                 FRAME_RATES.iter().map(|f| Some(fps_text(*f))).collect();
             dialog::at_x(ui, 182.0 + shift);
@@ -1055,11 +1074,7 @@ impl CompSettings {
                 let _ = dialog::button(ui, tr("About..."), 80.0);
             });
         });
-        let (about, lists) = match v.renderer.as_str() {
-            "cinema_4d" => (ABOUT_C4D, Some((ENABLED_C4D, DISABLED_C4D))),
-            "advanced_3d" => (ABOUT_ADVANCED, Some((ENABLED_ADVANCED, DISABLED_ADVANCED))),
-            _ => (ABOUT_CLASSIC, None),
-        };
+        let (about, lists) = renderer_notes(&v.renderer);
         let width = ui.max_rect().width() - RIGHT - field;
         let mut text = child_at(ui, field, 180.0, vec2(width, 290.0));
         text.add(egui::Label::new(tr(about)).wrap());
@@ -1076,6 +1091,36 @@ impl CompSettings {
                 }
             });
         }
+    }
+}
+
+fn renderer_notes(renderer: &str) -> (&'static str, Option<(&'static str, &'static str)>) {
+    match renderer {
+        "cinema_4d" => (ABOUT_C4D, Some((ENABLED_C4D, DISABLED_C4D))),
+        "advanced_3d" => (ABOUT_ADVANCED, Some((ENABLED_ADVANCED, DISABLED_ADVANCED))),
+        _ => (ABOUT_CLASSIC, None),
+    }
+}
+
+fn fps_editor(ui: &mut Ui, v: &mut Values, draft: &mut Option<String>, width: f32) {
+    let mut text = draft.clone().unwrap_or_else(|| fps_text(v.fps));
+    let r = ui
+        .add(dialog::text_edit(&mut text, width))
+        .labeled(egui::WidgetType::TextEdit, tr("Frame Rate"));
+    #[cfg(target_os = "android")]
+    if bae_ui::workbench::touch::enabled() && r.has_focus() {
+        bae_ui::workbench::touch::numeric_field();
+    }
+    if r.changed() {
+        *draft = Some(text.clone());
+    }
+    if r.lost_focus() {
+        if let Ok(f) = text.trim().parse::<f64>()
+            && bae_motion::comp::FRAME_RATE_RANGE.contains(&f)
+        {
+            v.set_fps(f);
+        }
+        *draft = None;
     }
 }
 
@@ -1283,7 +1328,7 @@ fn icon_button(ui: &mut Ui, icon: bae_ui::Icon, label: &str, enabled: bool) -> e
     } else {
         Sense::hover()
     };
-    let size = egui::Vec2::splat(dialog::CONTROL_H);
+    let size = egui::Vec2::splat(ui.spacing().interact_size.y);
     let (rect, resp) = ui.allocate_exact_size(size, sense);
     let resp = resp.labeled(egui::WidgetType::Button, tr(label));
     let fg = if !enabled {
@@ -1293,7 +1338,9 @@ fn icon_button(ui: &mut Ui, icon: bae_ui::Icon, label: &str, enabled: bool) -> e
     } else {
         color::TEXT
     };
-    bae_ui::icons::paint(ui.painter(), rect.shrink(4.0), icon, fg);
+    let edge = (size.x - 8.0).min(24.0);
+    let glyph = egui::Rect::from_center_size(rect.center(), egui::Vec2::splat(edge));
+    bae_ui::icons::paint(ui.painter(), glyph, icon, fg);
     resp.on_hover_text(tr(label))
 }
 
@@ -1366,7 +1413,7 @@ fn anchor_grid(ui: &mut Ui, anchor: &mut ResizeAnchor) {
         "Bottom",
         "Bottom Right",
     ];
-    let cell = 24.0;
+    let cell = ui.spacing().interact_size.y;
     let gap = 1.0;
     let (rect, _) =
         ui.allocate_exact_size(egui::Vec2::splat(cell * 3.0 + gap * 2.0), Sense::hover());

@@ -895,7 +895,12 @@ const SCREENSHOT_PASSES: u64 = 10;
 /// The eyedropper button: click it, then click anywhere in the window to take
 /// that pixel's color. Returns the color in the pass it is sampled.
 pub fn eyedropper_button(ui: &mut Ui, id: Id) -> Option<[f64; 3]> {
-    let (rect, resp) = ui.allocate_exact_size(Vec2::splat(18.0), Sense::click());
+    let (side, inset) = if crate::dialog::touch_controls(ui) {
+        (48.0, 12.0)
+    } else {
+        (18.0, 1.0)
+    };
+    let (rect, resp) = ui.allocate_exact_size(Vec2::splat(side), Sense::click());
     let state: Option<Dropper> = ui.data(|d| d.get_temp(id));
     let resp = resp.labeled_toggle(egui::WidgetType::Button, tr("Eyedropper"), state.is_some());
     if ui.is_rect_visible(rect) {
@@ -903,7 +908,7 @@ pub fn eyedropper_button(ui: &mut Ui, id: Id) -> Option<[f64; 3]> {
         let c = if active { color::ACCENT } else { color::ICON };
         crate::icons::paint(
             ui.painter(),
-            rect.shrink(1.0),
+            rect.shrink(inset),
             crate::icons::Icon::Eyedropper,
             c,
         );

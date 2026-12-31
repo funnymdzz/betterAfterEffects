@@ -10,6 +10,10 @@ pub mod layout;
 
 pub const BAR: f32 = 52.0;
 pub const HIT: f32 = 48.0;
+pub const TITLE: f32 = 18.0;
+pub const SECTION: f32 = 17.0;
+pub const BODY: f32 = 16.0;
+pub const DETAIL: f32 = 14.0;
 pub const BG: Color32 = Color32::from_rgb(20, 21, 25);
 pub const WELL: Color32 = Color32::from_rgb(16, 17, 21);
 pub const FIELD: Color32 = Color32::from_rgb(47, 50, 56);
@@ -116,11 +120,59 @@ pub fn label(en: &'static str, zh: &'static str) -> &'static str {
     }
 }
 
+/// Popups start a new UI and do not inherit the sheet's fonts. Apply this
+/// locally to each touch surface, never to the global desktop/panel style.
+pub fn control_style(ui: &mut Ui) {
+    let style = ui.style_mut();
+    style.wrap_mode = Some(egui::TextWrapMode::Wrap);
+    style.spacing.item_spacing = vec2(8.0, 8.0);
+    style.spacing.button_padding = vec2(10.0, 6.0);
+    style.spacing.interact_size.y = HIT;
+    for (role, font) in &mut style.text_styles {
+        font.size = match role {
+            egui::TextStyle::Heading => TITLE,
+            egui::TextStyle::Small => DETAIL,
+            _ => BODY,
+        };
+    }
+}
+
+pub fn section(ui: &mut Ui, title: &str) -> Response {
+    ui.label(egui::RichText::new(title).size(SECTION).strong())
+}
+
+pub fn note(ui: &mut Ui, text: impl Into<String>) {
+    let text: String = text.into();
+    let note = egui::RichText::new(text).size(DETAIL).color(DIM);
+    ui.add(egui::Label::new(note).wrap());
+}
+
+/// A labelled button with a separate vector chevron. Android UI fonts don't
+/// necessarily include the triangle or angle glyphs used by desktop menus.
+pub fn disclosure(ui: &mut Ui, text: &str, width: f32, glyph: Icon, enabled: bool) -> Response {
+    let padding = ui.spacing().button_padding.x;
+    ui.spacing_mut().button_padding.x = 28.0;
+    let response = ui.add_enabled(enabled, egui::Button::new(text).min_size(vec2(width, HIT)));
+    ui.spacing_mut().button_padding.x = padding;
+    let center = if glyph == Icon::ChevronLeft {
+        response.rect.left_center() + vec2(14.0, 0.0)
+    } else {
+        response.rect.right_center() - vec2(14.0, 0.0)
+    };
+    icons::paint(
+        ui.painter(),
+        Rect::from_center_size(center, Vec2::splat(16.0)),
+        glyph,
+        if enabled { INK } else { DIM },
+    );
+    response
+}
+
 /// The device rows at the top of the phone Settings page: which way the screen
 /// faces, and which workspace to draw. Both are remembered across launches.
 pub fn device_options(ui: &mut Ui) {
     ui.add_space(4.0);
-    ui.strong(label("Screen direction", "屏幕方向"));
+    section(ui, label("Screen direction", "屏幕方向"));
     ui.add_space(4.0);
     for (id, title) in [
         (0_u8, label("Landscape (default)", "横屏（默认）")),
@@ -139,7 +191,7 @@ pub fn device_options(ui: &mut Ui) {
         }
     }
     ui.add_space(8.0);
-    ui.strong(label("Interface", "界面"));
+    section(ui, label("Interface", "界面"));
     ui.add_space(4.0);
     for (id, title) in [
         (0_u8, label("Automatic", "自动")),
@@ -177,6 +229,11 @@ pub fn device_options(ui: &mut Ui) {
 }
 
 pub fn mode_picker(ui: &mut Ui) {
+    let width = if enabled() {
+        ui.available_width()
+    } else {
+        132.0
+    };
     for (id, (name, title)) in [
         ("auto", label("Automatic", "自动")),
         ("touch", label("Touch UI", "触控界面")),
@@ -190,7 +247,7 @@ pub fn mode_picker(ui: &mut Ui) {
             .add(
                 egui::Button::new(title)
                     .selected(selected)
-                    .min_size(vec2(132.0, HIT)),
+                    .min_size(vec2(width, HIT)),
             )
             .clicked()
         {
@@ -404,7 +461,7 @@ impl View {
                 self.open(PanelId::new(page));
                 set_expanded(ui.ctx(), 0);
             }
-            let font = FontId::proportional(if width < 90.0 { 14.0 } else { 16.0 });
+            let font = FontId::proportional(if width < 90.0 { DETAIL } else { BODY });
             let galley = ui.painter().layout_no_wrap(title.to_owned(), font, ink);
             let has_icon = width >= galley.size().x + 38.0;
             let center = r.center() + vec2(if has_icon { 13.0 } else { 0.0 }, 0.0);

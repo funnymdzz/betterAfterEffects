@@ -50,10 +50,18 @@ jobs:
               if one.get(ns + 'name') == 'dev.bae.port.BaeActivity'
           )
           assert activity.get(ns + 'screenOrientation') == 'fullUser'
+          assert activity.get(ns + 'exported') == 'false'
+          assert ns + 'appComponentFactory' not in application.attrib
+          launchers = [a for a in application.findall('activity') if a.find('intent-filter/category') is not None]
+          assert [a.get(ns + 'name') for a in launchers] == ['dev.bae.port.RecoveryActivity']
           assert {'orientation', 'screenSize', 'smallestScreenSize'} <= set(activity.get(ns + 'configChanges').split('|'))
           PY
           rustc --edition 2024 --test crates/bae-ui/src/workbench/touch/layout.rs -o "$RUNNER_TEMP/layout-tests"
           "$RUNNER_TEMP/layout-tests"
+          cargo test --locked -p bae-i18n --lib locale_detection
+          printf '#[path="%s/crates/bae-gpu/src/warm_up/android_policy.rs"] mod android_policy;\n' "$PWD" > "$RUNNER_TEMP/policy.rs"
+          rustc --edition 2024 --test "$RUNNER_TEMP/policy.rs" -o "$RUNNER_TEMP/policy-tests"
+          "$RUNNER_TEMP/policy-tests"
 
       - name: Collect formatting changes without changing the build inputs
         run: |

@@ -19,6 +19,17 @@ static WAKER: OnceLock<Box<dyn Fn() + Send + Sync>> = OnceLock::new();
 static EDITING: AtomicBool = AtomicBool::new(false);
 /// The screen was touched since the last frame.
 static TAPPED: AtomicBool = AtomicBool::new(false);
+static LOCALE_DIRTY: AtomicBool = AtomicBool::new(false);
+
+/// The Java callback only schedules work. Rebuild translated menus on the UI thread.
+pub fn locale_changed() {
+    LOCALE_DIRTY.store(true, Ordering::Release);
+    wake();
+}
+
+pub(crate) fn take_locale_change() -> bool {
+    LOCALE_DIRTY.swap(false, Ordering::AcqRel)
+}
 
 /// Starts BAE in the activity; the `apps/bae-android` library exports this for
 /// android-activity.
@@ -116,6 +127,7 @@ mod native_crash {
                     });
                     out.number("\nunix_time=", libc::time(ptr::null_mut()));
                     out.number("\npid=", libc::getpid());
+                    out.number("\ntid=", libc::gettid());
                     out.number("\nsignal=", signal);
                     if let Some(info) = info.as_ref() {
                         out.number("\nsi_code=", info.si_code);

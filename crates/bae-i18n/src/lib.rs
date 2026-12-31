@@ -150,6 +150,10 @@ mod tests {
     fn locale_detection() {
         assert_eq!(Lang::from_locale("zh_CN.UTF-8"), Lang::Zh);
         assert_eq!(Lang::from_locale("zh-Hans"), Lang::Zh);
+        assert_eq!(Lang::from_locale("zh-Hans-CN"), Lang::Zh);
+        assert_eq!(Lang::from_locale("zh-Hant-TW"), Lang::Zh);
+        assert_eq!(Lang::from_locale("en-US"), Lang::En);
+        assert_eq!(Lang::from_locale("ja-JP"), Lang::En);
         assert_eq!(Lang::from_locale("en_US"), Lang::En);
     }
 }

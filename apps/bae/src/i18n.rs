@@ -891,11 +891,14 @@ pub fn register_tables() {
 /// app opened from Finder or the Start menu has no locale variables).
 pub fn init_from_env() {
     register_tables();
+    #[cfg(not(target_os = "android"))]
     let locale = [LANG_ENV, "LC_ALL", "LC_MESSAGES", "LANG"]
         .iter()
         .find_map(|v| std::env::var(v).ok().filter(|s| !s.is_empty()))
         .or_else(system_locale)
         .unwrap_or_default();
+    #[cfg(target_os = "android")]
+    let locale = android_locale().unwrap_or_default();
     let lang = Lang::from_locale(&locale);
     i18n::set_system_lang(lang);
     set(lang);
@@ -930,7 +933,27 @@ fn system_locale() -> Option<String> {
     (n > 1).then(|| String::from_utf16_lossy(&name[..n as usize - 1]))
 }
 
-#[cfg(not(any(target_os = "macos", windows)))]
+#[cfg(target_os = "android")]
+fn android_locale() -> Option<String> {
+    // NativeActivity may inherit LANG=C regardless of Android's actual UI language.
+    std::env::var(LANG_ENV)
+        .ok()
+        .filter(|v| !v.is_empty())
+        .or_else(bae_android_host::system_locale)
+}
+
+#[cfg(target_os = "android")]
+pub fn refresh_android_language(setting: &str) {
+    if let Some(locale) = android_locale() {
+        let lang = Lang::from_locale(&locale);
+        if lang != i18n::system_lang() {
+            i18n::set_system_lang(lang);
+            apply_setting(setting);
+        }
+    }
+}
+
+#[cfg(not(any(target_os = "macos", windows, target_os = "android")))]
 fn system_locale() -> Option<String> {
     None
 }

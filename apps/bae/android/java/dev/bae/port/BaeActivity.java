@@ -42,6 +42,24 @@ public final class BaeActivity extends NativeActivity {
 
     static native void nativeInput(int kind, String text);
     static native void nativeIme(int height);
+    static native void nativeLocaleChanged();
+
+    static String systemLocale() {
+        BaeActivity activity = current;
+        if (activity != null) {
+            android.os.LocaleList locales = activity.getResources().getConfiguration().getLocales();
+            if (!locales.isEmpty()) {
+                return locales.get(0).toLanguageTag();
+            }
+        }
+        return java.util.Locale.getDefault().toLanguageTag();
+    }
+
+    @Override
+    public void onConfigurationChanged(android.content.res.Configuration config) {
+        super.onConfigurationChanged(config);
+        nativeLocaleChanged();
+    }
 
     /** A dialog another thread waits for. */
     static final class Waiting {

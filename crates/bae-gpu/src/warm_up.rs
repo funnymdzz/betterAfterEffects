@@ -16,6 +16,9 @@ use std::time::{Duration, Instant};
 
 use crate::GpuContext;
 
+#[cfg(target_os = "android")]
+mod android_policy;
+
 static RUNNING: AtomicBool = AtomicBool::new(false);
 
 type Redraw = Arc<dyn Fn() + Send + Sync>;
@@ -105,25 +108,18 @@ pub trait WarmUp: Send + Sync {
 /// wait for the user last, logs the time of each and the total, and requests a
 /// redraw after each task.
 pub fn spawn(gpu: Arc<GpuContext>, mut tasks: Vec<Arc<dyn WarmUp>>) {
-    // Pixel 10: PowerVR's fragment compiler can segfault in vkCreateGraphicsPipelines.
-    // Avoid speculative batches; leave the on-demand pipeline caches and service
-    // initialization (audio, fonts, tracking, etc.) intact.
     #[cfg(target_os = "android")]
-    if gpu.adapter_info().backend == wgpu::Backend::Vulkan
-        && (gpu.adapter_info().vendor == 0x1010
-            || gpu
-                .adapter_info()
-                .name
-                .to_ascii_lowercase()
-                .contains("powervr"))
-    {
-        tracing::info!("PowerVR: using on-demand compositor and effect pipelines");
+    if gpu.adapter_info().backend == wgpu::Backend::Vulkan {
+        let info = gpu.adapter_info();
+        let policy = android_policy::Policy::for_adapter(info.vendor, &info.name);
         tasks.retain(|task| {
-            !matches!(
-                task.name(),
-                "compositor" | "compositor (blend modes)" | "effects"
-            )
+            let skip = policy.defer(task.name());
+            if skip {
+                tracing::info!(?policy, task = task.name(), "Android Vulkan: deferred until first use");
+            }
+            !skip
         });
+        bae_platform::logging::flush();
     }
 
     tasks.sort_by_key(|t| (t.waits(), t.priority()));
@@ -132,6 +128,9 @@ pub fn spawn(gpu: Arc<GpuContext>, mut tasks: Vec<Arc<dyn WarmUp>>) {
         .name("bae-warm-up".into())
         .spawn(move || {
             lower_priority();
+            // SAFETY: gettid reads the calling thread's ID without pointers.
+            #[cfg(target_os = "android")]
+            tracing::info!(tid = unsafe { libc::gettid() }, "Android GPU warm-up thread");
             let start = Instant::now();
             let mut times = Vec::with_capacity(tasks.len());
             for task in &tasks {

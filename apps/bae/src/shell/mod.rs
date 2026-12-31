@@ -4319,6 +4319,10 @@ impl Shell {
     }
 
     fn redraw(&mut self, event_loop: &ActiveEventLoop) {
+        #[cfg(target_os = "android")]
+        if crate::android::take_locale_change() {
+            crate::i18n::refresh_android_language(self.prefs.current().str(bae_prefs::keys::LANGUAGE));
+        }
         // Floating windows on: every window asking draws one frame (it draws
         // them all).
         if self.view.as_ref().is_some_and(|v| v.native)

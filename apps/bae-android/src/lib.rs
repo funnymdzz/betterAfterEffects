@@ -38,3 +38,11 @@ extern "system" fn Java_dev_bae_port_BaeActivity_nativeIme(
 ) {
     bae_shell::android::ime_height_changed(height);
 }
+
+#[unsafe(no_mangle)]
+extern "system" fn Java_dev_bae_port_BaeActivity_nativeLocaleChanged(
+    _env: JNIEnv<'_>,
+    _class: JClass<'_>,
+) {
+    bae_shell::android::locale_changed();
+}

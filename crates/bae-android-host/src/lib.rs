@@ -127,6 +127,11 @@ pub fn set_orientation(mode: i32) {
     });
 }
 
+/// The effective Android configuration, including a per-app language override.
+pub fn system_locale() -> Option<String> {
+    string("systemLocale").filter(|v| !v.is_empty())
+}
+
 /// Where Android unpacked the APK's `lib*.so`.
 pub fn library_dir() -> Option<String> {
     string("libraryDir")
